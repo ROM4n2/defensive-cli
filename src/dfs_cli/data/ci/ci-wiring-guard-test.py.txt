@@ -1,0 +1,33 @@
+"""CI gate wiring guard test (paste into tests/ as test_ci_gate_wiring.py)."""
+from pathlib import Path
+import unittest
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci.yml"
+STRUCTURE = "scripts/check_repo_structure.py"
+HYGIENE = "scripts/check_repo_hygiene.py"
+
+
+class TestRepoGateCiWiring(unittest.TestCase):
+    def test_workflow_exists(self) -> None:
+        self.assertTrue(WORKFLOW.is_file(), f"missing workflow: {WORKFLOW}")
+
+    def test_structure_audit_step_is_wired(self) -> None:
+        text = WORKFLOW.read_text(encoding="utf-8", errors="replace")
+        self.assertIn(f"{STRUCTURE} --all", text)
+
+    def test_structure_ratchet_guard_step_is_wired(self) -> None:
+        text = WORKFLOW.read_text(encoding="utf-8", errors="replace")
+        self.assertIn(f"{STRUCTURE} --ratchet-guard", text)
+
+    def test_hygiene_audit_step_is_wired(self) -> None:
+        text = WORKFLOW.read_text(encoding="utf-8", errors="replace")
+        self.assertIn(f"{HYGIENE} --all", text)
+
+    def test_hygiene_ratchet_guard_step_is_wired(self) -> None:
+        text = WORKFLOW.read_text(encoding="utf-8", errors="replace")
+        self.assertIn(f"{HYGIENE} --ratchet-guard", text)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

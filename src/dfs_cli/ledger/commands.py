@@ -1,0 +1,325 @@
+"""Ledger lifecycle subcommands: init, start, amend-scope, eval-pass, pause, resume, status, reset."""
+from __future__ import annotations
+
+import argparse
+import json
+import pathlib
+import sys
+from typing import Any
+
+from ..common.gitops import current_branch
+from .store import (
+    PASS_VERDICTS,
+    SCHEMA_VERSION,
+    SUMMARY_CHAR_CAP,
+    find_item,
+    get_items,
+    get_ledger_path,
+    item_passed,
+    load_ledger,
+    make_milestone,
+    normalize_rel,
+    now_iso,
+    parse_csv,
+    parse_plan_markdown,
+    parse_spec_json,
+    save_ledger,
+    trim_summary,
+)
+
+
+def _workdir(args: argparse.Namespace) -> pathlib.Path:
+    raw = getattr(args, "workdir", None) or getattr(args, "global_cwd", None)
+    return pathlib.Path(raw).resolve() if raw else pathlib.Path.cwd()
+
+
+def _resolve_spec_rel(spec_path_str: str | None, workdir: pathlib.Path) -> str | None:
+    if not spec_path_str:
+        return None
+    p = pathlib.Path(spec_path_str)
+    if not p.is_absolute():
+        p = workdir / p
+    try:
+        return normalize_rel(str(p.resolve().relative_to(workdir.resolve())))
+    except ValueError:
+        return None
+
+
+def _build_ledger(args: argparse.Namespace, workdir: pathlib.Path) -> tuple[dict[str, Any] | None, str | None]:
+    if args.spec_json:
+        sp = pathlib.Path(args.spec_json)
+        if not sp.is_absolute():
+            sp = workdir / sp
+        return parse_spec_json(sp, branch=args.branch, gate_cmd=args.gate_cmd, rework_limit=args.rework_limit)
+
+    ids = parse_csv(args.milestones or getattr(args, "tasks", None))
+    files_allow = parse_csv(args.files_allow)
+    if ids:
+        milestones = [
+            make_milestone(
+                m_id=m_id,
+                files_allow=files_allow,
+                test_cmd=args.test_cmd,
+                risk_tags=parse_csv(args.risk_tags),
+                eval_required=args.eval_required,
+            )
+            for m_id in ids
+        ]
+    elif args.plan_file:
+        pf = pathlib.Path(args.plan_file)
+        if not pf.is_absolute():
+            pf = workdir / pf
+        milestones, plan_err = parse_plan_markdown(pf)
+        if plan_err:
+            return None, plan_err
+        for m in milestones:
+            if files_allow:
+                m["files_allow"] = list(files_allow)
+            if args.test_cmd:
+                m["test_cmd"] = args.test_cmd.strip()
+    else:
+        milestones = []
+
+    if not milestones:
+        return None, "No milestones provided. Use --spec-json, --milestones, or --plan-file."
+
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "branch": (args.branch or "").strip() or None,
+        "gate_cmd": (args.gate_cmd or "").strip() or None,
+        "rework_limit": int(args.rework_limit),
+        "active_milestone_id": None,
+        "created_at": now_iso(),
+        "last_updated": now_iso(),
+        "milestones": milestones,
+    }, None
+
+
+def cmd_init(args: argparse.Namespace) -> int:
+    workdir = _workdir(args)
+    existing, err = load_ledger(workdir)
+    if err:
+        print(f"[ERROR] {err}", file=sys.stderr)
+        return 2
+    if existing and not args.force:
+        pending = [i["id"] for i in get_items(existing) if not item_passed(i)]
+        if pending:
+            print(
+                f"[ERROR] Active incomplete ledger exists ({', '.join(pending)}). Pass --force to overwrite.",
+                file=sys.stderr,
+            )
+            return 2
+
+    ledger, build_err = _build_ledger(args, workdir)
+    if build_err or ledger is None:
+        print(f"[ERROR] {build_err}", file=sys.stderr)
+        return 2
+
+    spec_rel = _resolve_spec_rel(args.spec_json, workdir)
+    if spec_rel:
+        ledger["spec_file"] = spec_rel
+
+    save_ledger(ledger, workdir)
+    print(f"[OK] Initialized DFS {SCHEMA_VERSION} contract ledger at .dfs/ledger.json ({len(ledger['milestones'])} milestone(s)).")
+    return 0
+
+
+def cmd_status(args: argparse.Namespace) -> int:
+    workdir = _workdir(args)
+    data, err = load_ledger(workdir)
+    if err:
+        print(f"[ERROR] {err}", file=sys.stderr)
+        return 2
+    if not data:
+        print(json.dumps({"active": False}) if args.json else "[INFO] No active ledger found.")
+        return 0
+    if args.json:
+        print(json.dumps(data, ensure_ascii=False, indent=2))
+        return 0
+    items = get_items(data)
+    passed = sum(1 for i in items if item_passed(i))
+    print(f"[LEDGER v{data.get('schema_version', '?')}] {passed}/{len(items)} passed | branch={data.get('branch') or '-'}")
+    for item in items:
+        mark = "PASS" if item_passed(item) else str(item.get("status", "pending")).upper()
+        rework = item.get("rework_count", 0)
+        ev = item.get("eval_verdict") or "-"
+        reason = item.get("pause_reason")
+        suffix = f" | reason={reason}" if reason else ""
+        print(f"  - {item.get('id')}: {mark} | rework={rework} | eval={ev}{suffix}")
+    return 0
+
+
+def cmd_start(args: argparse.Namespace) -> int:
+    workdir = _workdir(args)
+    data, err = load_ledger(workdir)
+    if err or not data:
+        print(f"[ERROR] {err or 'Ledger not initialized.'}", file=sys.stderr)
+        return 2
+    target_id = (args.milestone or "").strip()
+    if not target_id:
+        print("[ERROR] --milestone is required.", file=sys.stderr)
+        return 2
+    item = find_item(data, target_id)
+    if not item:
+        print(f"[ERROR] Milestone not found: {target_id}", file=sys.stderr)
+        return 2
+
+    declared_branch = data.get("branch")
+    cur_branch = current_branch(workdir)
+    if declared_branch and cur_branch in {"main", "master"} and declared_branch not in {"main", "master"}:
+        print(
+            f"[BRANCH_ISOLATION] Refusing start on '{cur_branch}'; checkout '{declared_branch}' first.",
+            file=sys.stderr,
+        )
+        return 1
+
+    item["status"] = "in_progress"
+    item.pop("pause_reason", None)
+    item["passes"] = False
+    item["gate_receipt"] = None
+    item["eval_verdict"] = None
+    data["active_milestone_id"] = item["id"]
+    save_ledger(data, workdir)
+    print(f"[OK] Started '{item['id']}' (passes=false, cleared stale receipts).")
+    return 0
+
+
+def cmd_amend_scope(args: argparse.Namespace) -> int:
+    workdir = _workdir(args)
+    data, err = load_ledger(workdir)
+    if err or not data:
+        print(f"[ERROR] {err or 'Ledger not initialized.'}", file=sys.stderr)
+        return 2
+    item = find_item(data, args.milestone)
+    if not item:
+        print(f"[ERROR] Milestone not found: {args.milestone}", file=sys.stderr)
+        return 2
+    existing = set(item.get("files_allow") or [])
+    for path in parse_csv(args.add_files):
+        existing.add(normalize_rel(path))
+    item["files_allow"] = sorted(existing)
+    save_ledger(data, workdir)
+    print(f"[OK] Updated files_allow for '{item['id']}' ({len(item['files_allow'])} entries).")
+    return 0
+
+
+def cmd_eval_pass(args: argparse.Namespace) -> int:
+    workdir = _workdir(args)
+    data, err = load_ledger(workdir)
+    if err or not data:
+        print(f"[ERROR] {err or 'Ledger not initialized.'}", file=sys.stderr)
+        return 2
+    item = find_item(data, args.milestone)
+    if not item:
+        print(f"[ERROR] Milestone not found: {args.milestone}", file=sys.stderr)
+        return 2
+
+    verdict = args.verdict.strip().upper()
+    if verdict == "REVISE":
+        item["eval_verdict"] = "REVISE"
+        item["rework_count"] = int(item.get("rework_count", 0)) + 1
+        item["passes"] = False
+        save_ledger(data, workdir)
+        print(f"[EVAL_REVISE] '{item['id']}' rejected by evaluator (rework={item['rework_count']}).", file=sys.stderr)
+        return 1
+    if verdict not in PASS_VERDICTS:
+        print(f"[ERROR] Invalid verdict '{args.verdict}'. Expected PASS, CLEAN_PASS, or REVISE.", file=sys.stderr)
+        return 2
+
+    receipt = item.get("gate_receipt") or {}
+    if not receipt.get("passed"):
+        print(f"[ERROR] Refusing eval-pass: mechanical gate has not passed for '{item['id']}'.", file=sys.stderr)
+        return 1
+
+    item["eval_verdict"] = verdict
+    item["passes"] = True
+    item["status"] = "completed"
+    if args.commit:
+        item["commit_hash"] = args.commit.strip()
+    data["active_milestone_id"] = None
+    save_ledger(data, workdir)
+    print(f"[PASS] '{item['id']}' locked passes=true (eval={verdict}).")
+    return 0
+
+
+def cmd_pause(args: argparse.Namespace) -> int:
+    workdir = _workdir(args)
+    data, err = load_ledger(workdir)
+    if err or not data:
+        print(f"[ERROR] {err or 'Ledger not initialized.'}", file=sys.stderr)
+        return 2
+
+    target_id = (args.milestone or "").strip()
+    if target_id:
+        item = find_item(data, target_id)
+        if not item:
+            print(f"[ERROR] Milestone not found: {target_id}", file=sys.stderr)
+            return 2
+        if item_passed(item):
+            print(f"[ERROR] Cannot pause already passed milestone: {item['id']}", file=sys.stderr)
+            return 1
+        targets = [item]
+    else:
+        items = get_items(data)
+        targets = [i for i in items if not item_passed(i) and i.get("status") == "in_progress"]
+        if not targets:
+            targets = [i for i in items if not item_passed(i) and i.get("status") == "paused"]
+        if not targets:
+            print("[ERROR] No in-progress milestone to pause. Specify --milestone <id>.", file=sys.stderr)
+            return 1
+
+    raw_reason = (args.reason or "").strip()
+    reason = trim_summary(raw_reason, SUMMARY_CHAR_CAP) if raw_reason else ""
+    for t in targets:
+        t["status"] = "paused"
+        if reason:
+            t["pause_reason"] = reason
+        else:
+            t.pop("pause_reason", None)
+    data["active_milestone_id"] = None
+    save_ledger(data, workdir)
+    ids = ", ".join(t["id"] for t in targets)
+    suffix = f" (reason: {reason})" if reason else ""
+    print(f"[PAUSED] Milestone(s) {ids} marked paused{suffix}.")
+    return 0
+
+
+def cmd_resume(args: argparse.Namespace) -> int:
+    workdir = _workdir(args)
+    data, err = load_ledger(workdir)
+    if err:
+        print(f"[ERROR] {err}", file=sys.stderr)
+        return 2
+    if not data:
+        print(json.dumps({"active": False}) if args.json else "[INFO] No active ledger.")
+        return 0
+    items = get_items(data)
+    nxt = next((i for i in items if not item_passed(i) and i.get("status") == "in_progress"), None)
+    if nxt is None:
+        nxt = next((i for i in items if not item_passed(i) and i.get("status") == "paused"), None)
+    if nxt is None:
+        nxt = next((i for i in items if not item_passed(i)), None)
+    if nxt is None:
+        print(json.dumps({"completed": True}) if args.json else "[OK] All milestones passed.")
+        return 0
+    if args.json:
+        print(json.dumps(nxt, ensure_ascii=False, indent=2))
+    else:
+        reason = nxt.get("pause_reason")
+        suffix = f" | reason={reason}" if reason else ""
+        print(
+            f"[RESUME] {nxt['id']} | status={nxt.get('status')} "
+            f"| passes={item_passed(nxt)} | rework={nxt.get('rework_count', 0)}{suffix}"
+        )
+    return 0
+
+
+def cmd_reset(args: argparse.Namespace) -> int:
+    workdir = _workdir(args)
+    l_path = get_ledger_path(workdir)
+    if l_path.is_file():
+        l_path.unlink()
+        print(f"[OK] Removed {l_path.as_posix()}.")
+    else:
+        print("[INFO] No ledger to remove.")
+    return 0
