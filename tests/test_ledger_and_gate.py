@@ -194,7 +194,8 @@ def test_verify_stop_hook_active_loop_guard(
     assert run_cli_inproc(["-C", str(git_repo), "ledger", "init", "--milestones", "M1"], capsys)[0] == 0
     assert run_cli_inproc(["-C", str(git_repo), "ledger", "start", "--milestone", "M1"], capsys)[0] == 0
     monkeypatch.setattr(sys, "stdin", io.StringIO('{"stop_hook_active": true}'))
-    rc, _, _ = run_cli_inproc(["-C", str(git_repo), "verify-stop"], capsys)
+    assert run_cli_inproc(["-C", str(git_repo), "verify-stop"], capsys)[0] == 2
+    rc, _, _ = run_cli_inproc(["-C", str(git_repo), "verify-stop", "--hook-stdin"], capsys)
     assert rc == 0
 
 

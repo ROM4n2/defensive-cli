@@ -8,6 +8,7 @@ import pathlib
 import re
 import subprocess
 import sys
+import threading
 import time
 from typing import Any
 
@@ -264,13 +265,27 @@ def cmd_gate(args: argparse.Namespace) -> int:
     return 0
 
 
+_HOOK_STDIN_TIMEOUT_S = 0.2
+
+
 def _stop_hook_active() -> bool:
-    if sys.stdin is None or sys.stdin.isatty():
+    stdin = sys.stdin
+    if stdin is None or stdin.isatty():
         return False
-    try:
-        raw = sys.stdin.read().strip()
-    except Exception:
+    chunks: list[str] = []
+
+    def _read() -> None:
+        try:
+            chunks.append(stdin.read())
+        except Exception:
+            chunks.append("")
+
+    reader = threading.Thread(target=_read, daemon=True)
+    reader.start()
+    reader.join(_HOOK_STDIN_TIMEOUT_S)
+    if reader.is_alive() or not chunks:
         return False
+    raw = chunks[0].strip()
     if not raw:
         return False
     try:
@@ -310,7 +325,7 @@ def _check_post_ledger_drift(workdir: pathlib.Path, data: dict[str, Any], block_
 
 
 def cmd_verify_stop(args: argparse.Namespace) -> int:
-    if _stop_hook_active():
+    if getattr(args, "hook_stdin", False) and _stop_hook_active():
         return 0
     workdir = _workdir(args)
     block_code = 1 if args.ci else 2

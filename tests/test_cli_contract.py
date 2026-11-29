@@ -22,7 +22,7 @@ CONTRACT_MIRROR: list[tuple[list[str], list[str]]] = [
     (["ledger", "close"], []),
     (["ledger", "reset"], []),
     (["gate"], ["--milestone"]),
-    (["verify-stop"], ["--ci"]),
+    (["verify-stop"], ["--ci", "--hook-stdin"]),
     (["bench"], ["--dir", "--lang", "--race", "--bench"]),
     (["repo", "init"], ["--target", "--mode", "--dry-run", "--no-gates", "--adopt", "--force-hook", "--take-hooks-path"]),
     (["repo", "doctor"], ["--target", "--mode", "--verify"]),

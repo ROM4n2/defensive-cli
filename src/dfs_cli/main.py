@@ -219,6 +219,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_vs = sub.add_parser("verify-stop", help="Zero-token stop-hook verifier")
     p_vs.add_argument("--workdir", help="Target repository directory")
     p_vs.add_argument("--ci", action="store_true", help="Exit 1 instead of 2 on block")
+    p_vs.add_argument(
+        "--hook-stdin", action="store_true", help="Read stop-hook JSON from stdin with a 0.2s timeout"
+    )
     p_vs.set_defaults(func=cmd_verify_stop)
 
     p_bench = sub.add_parser("bench", help="Multi-language benchmark and race detector")
