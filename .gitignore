@@ -7,3 +7,13 @@ dist/
 build/
 evals/reports/
 .env
+
+# Sensitive credentials & local secrets
+config.local.yaml
+.env.*
+*.env
+*.secret
+*.pem
+*.key
+*.local.json
+credentials.json

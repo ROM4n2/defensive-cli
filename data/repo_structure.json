@@ -1,0 +1,5 @@
+{
+  "allowed_fanout": 1,
+  "allowed_func_len": 8,
+  "allowed_nest": 4
+}

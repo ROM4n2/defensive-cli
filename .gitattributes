@@ -4,3 +4,6 @@
 *.md text eol=lf
 *.yml text eol=lf
 *.toml text eol=lf
+
+# Deterministic LF line endings for hooks and shell scripts
+.githooks/** text eol=lf
