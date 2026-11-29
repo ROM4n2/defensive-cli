@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import datetime
 import json
+import os
 import pathlib
 import sys
 from typing import Any
@@ -89,8 +90,29 @@ def _run_l2(args: argparse.Namespace) -> tuple[bool, dict[str, Any], str]:
     return passed, {"summary": summary, "diff": diff, "records": records}, md
 
 
+def _load_dotenv(env_path: pathlib.Path) -> None:
+    """Load key=value pairs from `.env` into `os.environ` without overwriting existing vars."""
+    if not env_path.is_file():
+        return
+    for raw in env_path.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        if line.startswith("export "):
+            line = line[7:].strip()
+        key, val = line.split("=", 1)
+        key = key.strip()
+        val = val.strip()
+        if not key:
+            continue
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
+            val = val[1:-1]
+        os.environ.setdefault(key, val)
+
+
 def main(argv: list[str] | None = None) -> int:
     """CLI entrypoint returning 0 on pass and 1 on failure."""
+    _load_dotenv(REPO_ROOT / ".env")
     args = build_parser().parse_args(argv)
     all_passed = True
     report_data: dict[str, Any] = {}

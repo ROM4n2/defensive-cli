@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import pathlib
 import sys
 import urllib.error
@@ -165,3 +166,22 @@ def test_l2_grader_metrics_and_baseline_diff(tmp_path: pathlib.Path) -> None:
     assert diff["regression_failed"] is True
     assert set(diff["regressed_cases"]) == {"fp-1", "cmp-1"}
     assert "Baseline Comparison" in format_l2_markdown(summary_bad, diff)
+
+
+def test_run_eval_load_dotenv(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from evals.run_eval import _load_dotenv
+
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        '# comment\n\nDFS_EVAL_API_KEY="sk-from-dotenv"\nexport DFS_EVAL_MODEL=\'deepseek-chat\'\nEXISTING=ignored\n',
+        encoding="utf-8",
+        newline="\n",
+    )
+    monkeypatch.delenv("DFS_EVAL_API_KEY", raising=False)
+    monkeypatch.delenv("DFS_EVAL_MODEL", raising=False)
+    monkeypatch.setenv("EXISTING", "keep-me")
+
+    _load_dotenv(env_file)
+    assert os.environ["DFS_EVAL_API_KEY"] == "sk-from-dotenv"
+    assert os.environ["DFS_EVAL_MODEL"] == "deepseek-chat"
+    assert os.environ["EXISTING"] == "keep-me"
