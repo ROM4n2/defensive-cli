@@ -9,7 +9,7 @@ import sys
 
 from ..common.fsio import atomic_replace
 from ..common.gitops import current_branch, head_sha, is_ignored, is_tracked, toplevel
-from ..ledger.store import active_milestone_id, load_ledger
+from ..ledger.store import active_milestone_id, ledger_state_label, load_ledger
 
 HANDOFF_REL = pathlib.Path(".dfs") / "handoff.md"
 HANDOFF_PREV_REL = pathlib.Path(".dfs") / "handoff.prev.md"
@@ -47,9 +47,9 @@ def cmd_handoff_rotate(args: argparse.Namespace) -> int:
         print(f"[ERROR] {ledger_err}", file=sys.stderr)
         return 2
 
-    milestone = active_milestone_id(ledger_data)
     sha = head_sha(root) or "none"
     branch = current_branch(root) or "detached"
+    milestone = ledger_state_label(ledger_data, branch)
 
     handoff_path = root / HANDOFF_REL
     prev_path = root / HANDOFF_PREV_REL
@@ -104,7 +104,10 @@ def cmd_handoff_verify(args: argparse.Namespace) -> int:
 
     fm = _parse_frontmatter(handoff_path.read_text(encoding="utf-8", errors="replace"))
     expected_sha = head_sha(root) or "none"
-    expected_milestone = active_milestone_id(ledger_data)
+    branch = current_branch(root) or "detached"
+    expected_milestone = ledger_state_label(ledger_data, branch)
+    # Legacy handoffs carry a bare milestone id; accept it alongside the exact state label.
+    accepted_milestones = {expected_milestone, active_milestone_id(ledger_data)}
 
     actual_sha = fm.get("head_sha", "")
     actual_milestone = fm.get("ledger_milestone", "")
@@ -115,7 +118,7 @@ def cmd_handoff_verify(args: argparse.Namespace) -> int:
 
     if not actual_milestone:
         issues.append("missing 'ledger_milestone' in frontmatter")
-    elif actual_milestone != expected_milestone:
+    elif actual_milestone not in accepted_milestones:
         issues.append(f"ledger_milestone mismatch: handoff={actual_milestone} live={expected_milestone}")
 
     if issues:

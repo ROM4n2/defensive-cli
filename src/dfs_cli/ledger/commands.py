@@ -12,9 +12,11 @@ from .store import (
     PASS_VERDICTS,
     SCHEMA_VERSION,
     SUMMARY_CHAR_CAP,
+    archive_ledger,
     find_item,
     get_items,
     get_ledger_path,
+    is_ledger_sealed,
     item_passed,
     load_ledger,
     make_milestone,
@@ -101,14 +103,17 @@ def cmd_init(args: argparse.Namespace) -> int:
     if err:
         print(f"[ERROR] {err}", file=sys.stderr)
         return 2
-    if existing and not args.force:
-        pending = [i["id"] for i in get_items(existing) if not item_passed(i)]
-        if pending:
+    if existing:
+        if not is_ledger_sealed(existing) and not getattr(args, "force", False):
+            pending = [i["id"] for i in get_items(existing) if not item_passed(i)]
             print(
-                f"[ERROR] Active incomplete ledger exists ({', '.join(pending)}). Pass --force to overwrite.",
+                f"[ERROR] Active incomplete ledger exists ({', '.join(pending) or 'unknown'}). "
+                "Close it with `dfs-cli ledger close` once reviewed, or pass --force to archive and reinitialize.",
                 file=sys.stderr,
             )
-            return 2
+            return 1
+        archived = archive_ledger(existing, workdir, fallback_branch=current_branch(workdir) or "")
+        print(f"[ARCHIVED] {archived.relative_to(workdir).as_posix()}")
 
     ledger, build_err = _build_ledger(args, workdir)
     if build_err or ledger is None:

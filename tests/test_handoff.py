@@ -9,6 +9,35 @@ import pytest
 from conftest import git, init_git_repo, run_cli_inproc
 
 
+def _ms(m_id: str, passed: bool, status: str = "pending") -> dict:
+    return {"id": m_id, "passes": passed, "status": "completed" if passed else status}
+
+
+def _write_ledger(
+    repo: pathlib.Path,
+    milestones: list[dict],
+    *,
+    branch: str = "main",
+    active: str | None = None,
+    closed: bool = False,
+) -> None:
+    data = {
+        "schema_version": "4.0.0",
+        "branch": branch,
+        "gate_cmd": None,
+        "rework_limit": 2,
+        "active_milestone_id": active,
+        "created_at": "2026-01-01T00:00:00",
+        "last_updated": "2026-01-01T00:00:00",
+        "milestones": milestones,
+    }
+    if closed:
+        data["status"] = "closed"
+    path = repo / ".dfs" / "ledger.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data), encoding="utf-8", newline="\n")
+
+
 def test_handoff_ledger_optional_rotate_and_verify(
     tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -73,3 +102,43 @@ def test_handoff_with_active_ledger_and_mismatch_detection(
     (repo / ".git" / "info" / "exclude").write_text("", encoding="utf-8")
     rc_ign, _, err_ign = run_cli_inproc(["handoff", "verify", "--target", str(repo)], capsys)
     assert rc_ign == 1 and "not ignored by git" in err_ign
+
+
+def test_handoff_rotate_reports_exact_ledger_state(
+    tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = init_git_repo(tmp_path / "handoff_state")
+    assert run_cli_inproc(["repo", "init", "--target", str(repo)], capsys)[0] == 0
+
+    def label() -> str:
+        rc, out, err = run_cli_inproc(["handoff", "rotate", "--target", str(repo), "--json"], capsys)
+        assert rc == 0, err
+        return json.loads(out)["ledger_milestone"]
+
+    assert label() == "none"
+
+    _write_ledger(repo, [_ms("M1", True)], branch="feat/state")
+    assert label() == "off-branch (feat/state != main, 1/1)"
+
+    assert git(repo, "checkout", "-b", "feat/state").returncode == 0
+    assert label() == "completed (1/1, unclosed)"
+
+    _write_ledger(repo, [_ms("M1", True), _ms("M2", False, "in_progress")], branch="feat/state", active="M2")
+    assert label() == "M2 (1/2)"
+
+    _write_ledger(
+        repo, [_ms("M1", True), _ms("M2", False, "in_progress")], branch="feat/state", active="M2", closed=True
+    )
+    closed_label = label()
+    assert closed_label == "closed (feat/state)"
+
+    # The emitted state label must round-trip through handoff verify
+    sha = git(repo, "rev-parse", "HEAD").stdout.strip()
+    (repo / ".dfs" / "handoff.md").write_text(
+        f"---\nhead_sha: {sha}\nbranch: feat/state\nledger_milestone: {closed_label}\n---\n# Handoff\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    rc_v, out_v, err_v = run_cli_inproc(["handoff", "verify", "--target", str(repo)], capsys)
+    assert rc_v == 0, err_v
+    assert "ledger_milestone=closed (feat/state)" in out_v

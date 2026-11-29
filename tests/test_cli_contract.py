@@ -12,7 +12,7 @@ CONTRACT_PATH = pathlib.Path.home() / ".config" / "dfs" / "CLI-CONTRACT.md"
 
 # Explicit in-repo mirror of all 21 commands & canonical flags from CLI-CONTRACT.md
 CONTRACT_MIRROR: list[tuple[list[str], list[str]]] = [
-    (["ledger", "init"], ["--spec-json", "--milestones", "--branch", "--files-allow", "--test-cmd", "--gate-cmd"]),
+    (["ledger", "init"], ["--spec-json", "--milestones", "--branch", "--files-allow", "--test-cmd", "--gate-cmd", "--force"]),
     (["ledger", "start"], ["--milestone"]),
     (["ledger", "amend-scope"], ["--milestone", "--add-files"]),
     (["ledger", "eval-pass"], ["--milestone", "--verdict", "--commit"]),

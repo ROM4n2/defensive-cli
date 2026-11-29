@@ -12,6 +12,7 @@ from typing import Any
 from ..common.fsio import atomic_replace
 
 LEDGER_REL_PATH = pathlib.Path(".dfs") / "ledger.json"
+ARCHIVE_REL_DIR = pathlib.Path(".dfs") / "archive"
 CONTRACT_FILENAMES = {".dfs/ledger.json", "contract.json", ".dfs/contract.json"}
 SCHEMA_VERSION = "4.0.0"
 SUMMARY_CHAR_CAP = 200
@@ -110,6 +111,57 @@ def active_milestone_id(data: dict[str, Any] | None) -> str:
         if not item_passed(item):
             return str(item.get("id"))
     return "none"
+
+
+def is_ledger_sealed(data: dict[str, Any] | None) -> bool:
+    """A ledger is sealed when explicitly closed or when every milestone already passed."""
+    if not data:
+        return False
+    if str(data.get("status") or "").strip().lower() == "closed":
+        return True
+    items = get_items(data)
+    return bool(items) and all(item_passed(item) for item in items)
+
+
+def sanitize_ref(raw: str) -> str:
+    """Reduce a branch name to a filename-safe fragment (never empty)."""
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "-", (raw or "").strip())
+    return cleaned.strip("-._") or "unknown"
+
+
+def archive_ledger(
+    data: dict[str, Any], workdir: pathlib.Path, fallback_branch: str = ""
+) -> pathlib.Path:
+    """Move `.dfs/ledger.json` into `.dfs/archive/ledger-<UTC>-<branch>.json`; return the archive path."""
+    branch = str(data.get("branch") or "").strip() or fallback_branch
+    stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    stem = f"ledger-{stamp}-{sanitize_ref(branch)}"
+    archive_dir = workdir / ARCHIVE_REL_DIR
+    archive_dir.mkdir(parents=True, exist_ok=True)
+    dest = archive_dir / f"{stem}.json"
+    counter = 2
+    while dest.exists():
+        dest = archive_dir / f"{stem}-{counter}.json"
+        counter += 1
+    get_ledger_path(workdir).replace(dest)
+    return dest
+
+
+def ledger_state_label(data: dict[str, Any] | None, current: str) -> str:
+    """Exact ledger snapshot for handoff frontmatter: none | closed | off-branch | completed | <milestone>."""
+    if not data:
+        return "none"
+    items = get_items(data)
+    passed = sum(1 for item in items if item_passed(item))
+    total = len(items)
+    ledger_branch = str(data.get("branch") or "").strip()
+    if str(data.get("status") or "").strip().lower() == "closed":
+        return f"closed ({ledger_branch or '-'})"
+    if ledger_branch and ledger_branch != current:
+        return f"off-branch ({ledger_branch} != {current}, {passed}/{total})"
+    if items and passed == total:
+        return f"completed ({passed}/{total}, unclosed)"
+    return f"{active_milestone_id(data)} ({passed}/{total})"
 
 
 def make_milestone(

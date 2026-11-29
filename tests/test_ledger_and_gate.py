@@ -4,6 +4,7 @@ from __future__ import annotations
 import io
 import json
 import pathlib
+import re
 import sys
 
 import pytest
@@ -29,8 +30,13 @@ def test_ledger_init_uses_private_dfs_path(git_repo: pathlib.Path, capsys: pytes
 
     # Refuses overwrite without --force when pending milestones exist
     rc2, _, err2 = run_cli_inproc(["-C", str(git_repo), "ledger", "init", "--milestones", "M3"], capsys)
-    assert rc2 == 2
+    assert rc2 == 1
     assert "--force" in err2
+    assert "dfs-cli ledger close" in err2
+    # Refusal must not destroy or archive the active ledger
+    kept = json.loads((git_repo / ".dfs" / "ledger.json").read_text(encoding="utf-8"))
+    assert [m["id"] for m in kept["milestones"]] == ["M1", "M2"]
+    assert not (git_repo / ".dfs" / "archive").exists()
 
 
 def test_start_enforces_branch_isolation(git_repo: pathlib.Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -226,3 +232,63 @@ def test_verify_stop_post_ledger_drift_and_close(
     assert rc_cl == 0
     assert "status=closed" in out_cl
     assert run_cli_inproc(["-C", str(git_repo), "verify-stop"], capsys)[0] == 0
+
+
+def _archives(repo: pathlib.Path) -> list[pathlib.Path]:
+    return sorted((repo / ".dfs" / "archive").glob("ledger-*.json"))
+
+
+def test_ledger_init_archives_closed_ledger(git_repo: pathlib.Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert run_cli_inproc(
+        ["-C", str(git_repo), "ledger", "init", "--milestones", "M1", "--branch", "feat/old"], capsys
+    )[0] == 0
+    assert run_cli_inproc(["-C", str(git_repo), "ledger", "close"], capsys)[0] == 0
+
+    rc, out, err = run_cli_inproc(["-C", str(git_repo), "ledger", "init", "--milestones", "M2"], capsys)
+    assert rc == 0, err
+    assert "[ARCHIVED] .dfs/archive/ledger-" in out
+
+    archives = _archives(git_repo)
+    assert len(archives) == 1
+    assert re.fullmatch(r"ledger-\d{8}T\d{6}Z-feat-old\.json", archives[0].name)
+    archived = json.loads(archives[0].read_text(encoding="utf-8"))
+    assert archived["status"] == "closed"
+    assert [m["id"] for m in archived["milestones"]] == ["M1"]
+
+    fresh = json.loads((git_repo / ".dfs" / "ledger.json").read_text(encoding="utf-8"))
+    assert [m["id"] for m in fresh["milestones"]] == ["M2"]
+    assert "status" not in fresh
+
+
+def test_ledger_init_archives_completed_unclosed_ledger(
+    git_repo: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _init_passed_ledger(git_repo, capsys, branch="feat/done")
+
+    rc, out, err = run_cli_inproc(["-C", str(git_repo), "ledger", "init", "--milestones", "M9"], capsys)
+    assert rc == 0, err
+    assert "[ARCHIVED] .dfs/archive/ledger-" in out
+
+    archived = json.loads(_archives(git_repo)[0].read_text(encoding="utf-8"))
+    assert archived.get("status") != "closed"
+    assert archived["milestones"] and all(m["passes"] for m in archived["milestones"])
+
+
+def test_ledger_init_force_archives_active_ledger(
+    git_repo: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert run_cli_inproc(
+        ["-C", str(git_repo), "ledger", "init", "--milestones", "M1", "--branch", "feat/busy"], capsys
+    )[0] == 0
+
+    rc, out, err = run_cli_inproc(
+        ["-C", str(git_repo), "ledger", "init", "--milestones", "M2", "--force"], capsys
+    )
+    assert rc == 0, err
+    assert "[ARCHIVED] .dfs/archive/ledger-" in out
+
+    archives = _archives(git_repo)
+    assert len(archives) == 1
+    assert [m["id"] for m in json.loads(archives[0].read_text(encoding="utf-8"))["milestones"]] == ["M1"]
+    fresh = json.loads((git_repo / ".dfs" / "ledger.json").read_text(encoding="utf-8"))
+    assert [m["id"] for m in fresh["milestones"]] == ["M2"]
