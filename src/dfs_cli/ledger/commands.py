@@ -12,6 +12,8 @@ from .store import (
     PASS_VERDICTS,
     SCHEMA_VERSION,
     SUMMARY_CHAR_CAP,
+    CONTRACT_REL_PATH,
+    archive_contract,
     archive_ledger,
     find_item,
     get_items,
@@ -128,6 +130,13 @@ def cmd_init(args: argparse.Namespace) -> int:
     sha = head_sha(workdir)
     if sha:
         ledger["last_evaluated_sha"] = sha
+
+    # Archive a stale .dfs/contract.json unless this init targets that exact file as --spec-json.
+    contract_path = workdir / CONTRACT_REL_PATH
+    if contract_path.is_file() and spec_rel != CONTRACT_REL_PATH.as_posix():
+        branch_for_archive = str(ledger.get("branch") or "").strip() or (current_branch(workdir) or "")
+        archived_contract = archive_contract(workdir, fallback_branch=branch_for_archive)
+        print(f"[ARCHIVED] {archived_contract.relative_to(workdir).as_posix()}")
 
     save_ledger(ledger, workdir)
     print(f"[OK] Initialized DFS {SCHEMA_VERSION} contract ledger at .dfs/ledger.json ({len(ledger['milestones'])} milestone(s)).")

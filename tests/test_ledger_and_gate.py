@@ -292,3 +292,143 @@ def test_ledger_init_force_archives_active_ledger(
     assert [m["id"] for m in json.loads(archives[0].read_text(encoding="utf-8"))["milestones"]] == ["M1"]
     fresh = json.loads((git_repo / ".dfs" / "ledger.json").read_text(encoding="utf-8"))
     assert [m["id"] for m in fresh["milestones"]] == ["M2"]
+
+
+# ---------------------------------------------------------------------------
+# Fix 1: stale .dfs/contract.json is archived on track S/M ledger init
+# ---------------------------------------------------------------------------
+
+
+def _write_dfs_contract(repo: pathlib.Path, spec: dict) -> pathlib.Path:
+    contract = repo / ".dfs" / "contract.json"
+    contract.parent.mkdir(parents=True, exist_ok=True)
+    contract.write_text(json.dumps(spec), encoding="utf-8", newline="\n")
+    return contract
+
+
+def test_ledger_init_archives_stale_dfs_contract(git_repo: pathlib.Path, capsys: pytest.CaptureFixture[str]) -> None:
+    contract = _write_dfs_contract(git_repo, {"milestones": [{"id": "OLD"}]})
+
+    rc, out, err = run_cli_inproc(["-C", str(git_repo), "ledger", "init", "--milestones", "M1"], capsys)
+    assert rc == 0, err
+    assert "[ARCHIVED] .dfs/archive/contract-" in out
+    # Stale contract removed from the active SSOT slot; ledger.json is the sole active truth.
+    assert not contract.exists()
+    assert (git_repo / ".dfs" / "ledger.json").is_file()
+
+    archives = sorted((git_repo / ".dfs" / "archive").glob("contract-*.json"))
+    assert len(archives) == 1
+    assert re.fullmatch(r"contract-\d{8}T\d{6}Z-.+\.json", archives[0].name)
+    assert json.loads(archives[0].read_text(encoding="utf-8"))["milestones"] == [{"id": "OLD"}]
+
+
+def test_ledger_init_spec_json_dfs_contract_is_preserved(
+    git_repo: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    spec = {"branch": "main", "milestones": [{"id": "M1"}]}
+    contract = _write_dfs_contract(git_repo, spec)
+
+    rc, out, err = run_cli_inproc(
+        ["-C", str(git_repo), "ledger", "init", "--spec-json", ".dfs/contract.json"], capsys
+    )
+    assert rc == 0, err
+    # The exact file passed as --spec-json is the active contract, so it must NOT be archived.
+    assert "[ARCHIVED] .dfs/archive/contract-" not in out
+    assert contract.is_file()
+    contract_archives = list((git_repo / ".dfs" / "archive").glob("contract-*.json"))
+    assert contract_archives == []
+    assert json.loads((git_repo / ".dfs" / "ledger.json").read_text(encoding="utf-8"))["spec_file"] == ".dfs/contract.json"
+
+
+# ---------------------------------------------------------------------------
+# Fix 3: gate byte-decoding fallback + narrow single Windows file-lock retry
+# ---------------------------------------------------------------------------
+
+
+def test_gate_decode_uses_locale_fallback_without_mojibake(monkeypatch: pytest.MonkeyPatch) -> None:
+    from dfs_cli.ledger import gate as gate_mod
+
+    # UTF-8 stays first choice.
+    assert gate_mod._decode_subprocess_bytes("héllo".encode("utf-8")) == "héllo"
+    assert gate_mod._decode_subprocess_bytes(b"") == ""
+    assert gate_mod._decode_subprocess_bytes(None) == ""
+
+    # Non-UTF-8 (GBK) Windows OS message must decode via the locale fallback, not mojibake.
+    monkeypatch.setattr(gate_mod.locale, "getpreferredencoding", lambda do_setlocale=True: "cp936")
+    gbk = "另一个程序正在使用此文件".encode("gbk")
+    decoded = gate_mod._decode_subprocess_bytes(gbk)
+    assert decoded == "另一个程序正在使用此文件"
+    assert "\ufffd" not in decoded
+
+
+def test_gate_retries_once_on_simulated_windows_file_lock(
+    git_repo: pathlib.Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dfs_cli.ledger import gate as gate_mod
+
+    monkeypatch.setattr(gate_mod, "_lock_retry_enabled", lambda: True)
+    monkeypatch.setattr(gate_mod, "_LOCK_RETRY_BACKOFF_S", 0.0)
+
+    script = git_repo / "gate_lock_sim.py"
+    script.write_text(
+        "import pathlib, sys\n"
+        "c = pathlib.Path(sys.argv[1])\n"
+        "n = int(c.read_text()) if c.exists() else 0\n"
+        "c.write_text(str(n + 1))\n"
+        "if n == 0:\n"
+        "    sys.stderr.write('The file is being used by another process\\n')\n"
+        "    sys.exit(1)\n"
+        "sys.stdout.write('1 passed\\n')\n"
+        "sys.exit(0)\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    counter = git_repo / "lockcount.txt"
+    test_cmd = f'"{sys.executable}" "{script}" "{counter}"'
+    assert run_cli_inproc(
+        ["-C", str(git_repo), "ledger", "init", "--milestones", "M1", "--test-cmd", test_cmd], capsys
+    )[0] == 0
+    assert run_cli_inproc(["-C", str(git_repo), "ledger", "start", "--milestone", "M1"], capsys)[0] == 0
+
+    rc, out, err = run_cli_inproc(["-C", str(git_repo), "gate", "--milestone", "M1"], capsys)
+    assert rc == 0, (out, err)
+    assert "[GATE_RETRY] transient Windows file lock detected; retrying once (retried=true)" in err
+    assert "[GATE_PASS]" in out
+    # Exactly one retry -> the command ran twice.
+    assert counter.read_text() == "2"
+    # The transient lock attempt must NOT burn rework; gate still passed.
+    data = json.loads((git_repo / ".dfs" / "ledger.json").read_text(encoding="utf-8"))
+    assert data["milestones"][0]["rework_count"] == 0
+    assert data["milestones"][0]["gate_receipt"]["passed"] is True
+
+
+def test_gate_does_not_retry_ordinary_failure(
+    git_repo: pathlib.Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dfs_cli.ledger import gate as gate_mod
+
+    monkeypatch.setattr(gate_mod, "_lock_retry_enabled", lambda: True)
+    monkeypatch.setattr(gate_mod, "_LOCK_RETRY_BACKOFF_S", 0.0)
+
+    script = git_repo / "gate_fail_sim.py"
+    script.write_text(
+        "import pathlib, sys\n"
+        "c = pathlib.Path(sys.argv[1])\n"
+        "c.write_text(str(int(c.read_text()) + 1) if c.exists() else '1')\n"
+        "print('1 failed, 0 passed')\n"
+        "sys.exit(1)\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    counter = git_repo / "failcount.txt"
+    fail_cmd = f'"{sys.executable}" "{script}" "{counter}"'
+    assert run_cli_inproc(
+        ["-C", str(git_repo), "ledger", "init", "--milestones", "M1", "--test-cmd", fail_cmd], capsys
+    )[0] == 0
+    assert run_cli_inproc(["-C", str(git_repo), "ledger", "start", "--milestone", "M1"], capsys)[0] == 0
+
+    rc, _, err = run_cli_inproc(["-C", str(git_repo), "gate", "--milestone", "M1"], capsys)
+    assert rc == 1
+    assert "[GATE_RETRY]" not in err
+    # Ordinary failure runs exactly once (no retry).
+    assert counter.read_text() == "1"

@@ -61,6 +61,10 @@ def cmd_handoff_rotate(args: argparse.Namespace) -> int:
         handoff_path.unlink()
         rotated = True
 
+    # Scaffold a fresh live handoff with the canonical header so verify has ground truth.
+    header = f"---\nhead_sha: {sha}\nbranch: {branch}\nledger_milestone: {milestone}\n---\n"
+    atomic_replace(handoff_path, header.encode("utf-8"))
+
     payload = {
         "head_sha": sha,
         "branch": branch,
@@ -108,6 +112,10 @@ def cmd_handoff_verify(args: argparse.Namespace) -> int:
     expected_milestone = ledger_state_label(ledger_data, branch)
     # Legacy handoffs carry a bare milestone id; accept it alongside the exact state label.
     accepted_milestones = {expected_milestone, active_milestone_id(ledger_data)}
+    # A closed ledger label is `closed (<branch>)`; accept the concise `closed` too since the
+    # branch is verified independently in the handoff header.
+    if expected_milestone.startswith("closed"):
+        accepted_milestones.add("closed")
 
     actual_sha = fm.get("head_sha", "")
     actual_milestone = fm.get("ledger_milestone", "")

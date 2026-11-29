@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import locale
 import os
 import pathlib
 import re
@@ -51,24 +52,59 @@ def _normalize_windows_cmd(cmd: str) -> str:
     return re.sub(r'(^|(?:&&|\|\|)\s*)("[^"]+"|\'[^\']+\'|[^\s"\']+)', _fix_exe, stripped)
 
 
-def _run_shell_gate(cmd: str, workdir: pathlib.Path) -> dict[str, Any]:
+_LOCK_SIGNATURES = (
+    "being used by another process",
+    "另一个程序正在使用此文件",
+    "0x80070020",
+    "ERROR_SHARING_VIOLATION",
+)
+_LOCK_RETRY_BACKOFF_S = 1.0
+
+
+def _lock_retry_enabled() -> bool:
+    """Windows-only transient file-lock retry guard (monkeypatchable for cross-platform tests)."""
+    return os.name == "nt"
+
+
+def _decode_subprocess_bytes(raw: bytes | None) -> str:
+    """Decode captured bytes as UTF-8, falling back to the locale encoding for localised OS messages."""
+    if not raw:
+        return ""
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return raw.decode(locale.getpreferredencoding(False), errors="replace")
+
+
+def _is_windows_lock_output(text: str) -> bool:
+    lowered = (text or "").lower()
+    return any(sig.lower() in lowered for sig in _LOCK_SIGNATURES)
+
+
+def _invoke_shell_gate_once(cmd: str, workdir: pathlib.Path) -> tuple[int, str]:
+    """Run the gate command once, returning (exit_code, decoded combined output)."""
     exec_cmd = _normalize_windows_cmd(cmd) if os.name == "nt" else cmd
+    proc = subprocess.run(exec_cmd, cwd=workdir, shell=True, capture_output=True, check=False)
+    stdout = _decode_subprocess_bytes(proc.stdout)
+    stderr = _decode_subprocess_bytes(proc.stderr)
+    combined = ((stdout or "") + "\n" + (stderr or "")).strip()
+    return proc.returncode, combined
+
+
+def _run_shell_gate(cmd: str, workdir: pathlib.Path) -> dict[str, Any]:
     t0 = time.monotonic()
-    proc = subprocess.run(
-        exec_cmd,
-        cwd=workdir,
-        shell=True,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        check=False,
-    )
+    exit_code, combined = _invoke_shell_gate_once(cmd, workdir)
+    if exit_code != 0 and _lock_retry_enabled() and _is_windows_lock_output(combined):
+        print(
+            "[GATE_RETRY] transient Windows file lock detected; retrying once (retried=true)",
+            file=sys.stderr,
+        )
+        time.sleep(_LOCK_RETRY_BACKOFF_S)
+        exit_code, combined = _invoke_shell_gate_once(cmd, workdir)
     elapsed_ms = int((time.monotonic() - t0) * 1000)
-    combined = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
     return {
         "cmd": cmd,
-        "exit_code": proc.returncode,
+        "exit_code": exit_code,
         "duration_ms": elapsed_ms,
         "output_sha256": sha256_text(combined),
         "summary": trim_summary(combined),

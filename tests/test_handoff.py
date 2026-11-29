@@ -70,7 +70,9 @@ def test_handoff_ledger_optional_rotate_and_verify(
     assert rc2 == 0
     data2 = json.loads(out2)
     assert data2["rotated"] is True
-    assert not handoff.exists()
+    # rotate scaffolds a fresh live handoff carrying the canonical header
+    assert handoff.is_file()
+    assert "ledger_milestone: none" in handoff.read_text(encoding="utf-8")
     assert "# Handoff 1" in (repo / ".dfs" / "handoff.prev.md").read_text(encoding="utf-8")
 
 
@@ -142,3 +144,46 @@ def test_handoff_rotate_reports_exact_ledger_state(
     rc_v, out_v, err_v = run_cli_inproc(["handoff", "verify", "--target", str(repo)], capsys)
     assert rc_v == 0, err_v
     assert "ledger_milestone=closed (feat/state)" in out_v
+
+
+def test_handoff_rotate_scaffolds_live_header_and_verify_closed_variants(
+    tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = init_git_repo(tmp_path / "handoff_scaffold")
+    assert run_cli_inproc(["repo", "init", "--target", str(repo)], capsys)[0] == 0
+    assert git(repo, "checkout", "-b", "feat/scaf").returncode == 0
+
+    # Active ledger: rotate must embed the live milestone directly into the handoff header.
+    _write_ledger(repo, [_ms("M1", True), _ms("M2", False, "in_progress")], branch="feat/scaf", active="M2")
+    rc, out, err = run_cli_inproc(["handoff", "rotate", "--target", str(repo)], capsys)
+    assert rc == 0, err
+    handoff = repo / ".dfs" / "handoff.md"
+    assert handoff.is_file()
+    text = handoff.read_text(encoding="utf-8")
+    assert "ledger_milestone: M2 (1/2)" in text
+    assert "branch: feat/scaf" in text
+    # Freshly scaffolded header verifies cleanly (no manual authoring needed).
+    assert run_cli_inproc(["handoff", "verify", "--target", str(repo)], capsys)[0] == 0
+
+    # Closed ledger: verify accepts BOTH the exact `closed (<branch>)` and the concise `closed`.
+    _write_ledger(repo, [_ms("M1", True), _ms("M2", True)], branch="feat/scaf", closed=True)
+    sha = git(repo, "rev-parse", "HEAD").stdout.strip()
+    for label in ("closed (feat/scaf)", "closed"):
+        handoff.write_text(
+            f"---\nhead_sha: {sha}\nbranch: feat/scaf\nledger_milestone: {label}\n---\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        rc_v, _, err_v = run_cli_inproc(["handoff", "verify", "--target", str(repo)], capsys)
+        assert rc_v == 0, f"label={label!r} err={err_v}"
+
+    # A mismatched active milestone must still fail with the clear handoff/live diagnostic.
+    _write_ledger(repo, [_ms("M1", True), _ms("M2", False, "in_progress")], branch="feat/scaf", active="M2")
+    handoff.write_text(
+        f"---\nhead_sha: {sha}\nbranch: feat/scaf\nledger_milestone: M1\n---\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    rc_bad, _, err_bad = run_cli_inproc(["handoff", "verify", "--target", str(repo)], capsys)
+    assert rc_bad == 1 and "ledger_milestone mismatch" in err_bad
+    assert "handoff=M1" in err_bad and "live=M2 (1/2)" in err_bad

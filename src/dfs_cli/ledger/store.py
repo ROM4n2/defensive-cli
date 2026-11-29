@@ -13,6 +13,7 @@ from ..common.fsio import atomic_replace
 
 LEDGER_REL_PATH = pathlib.Path(".dfs") / "ledger.json"
 ARCHIVE_REL_DIR = pathlib.Path(".dfs") / "archive"
+CONTRACT_REL_PATH = pathlib.Path(".dfs") / "contract.json"
 CONTRACT_FILENAMES = {".dfs/ledger.json", "contract.json", ".dfs/contract.json"}
 SCHEMA_VERSION = "4.0.0"
 SUMMARY_CHAR_CAP = 200
@@ -144,6 +145,22 @@ def archive_ledger(
         dest = archive_dir / f"{stem}-{counter}.json"
         counter += 1
     get_ledger_path(workdir).replace(dest)
+    return dest
+
+
+def archive_contract(workdir: pathlib.Path, fallback_branch: str = "") -> pathlib.Path:
+    """Move `.dfs/contract.json` into `.dfs/archive/contract-<UTC>-<branch>.json`; return the archive path."""
+    branch = fallback_branch
+    stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    stem = f"contract-{stamp}-{sanitize_ref(branch)}"
+    archive_dir = workdir / ARCHIVE_REL_DIR
+    archive_dir.mkdir(parents=True, exist_ok=True)
+    dest = archive_dir / f"{stem}.json"
+    counter = 2
+    while dest.exists():
+        dest = archive_dir / f"{stem}-{counter}.json"
+        counter += 1
+    (workdir / CONTRACT_REL_PATH).replace(dest)
     return dest
 
 
