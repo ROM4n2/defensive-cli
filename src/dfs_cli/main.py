@@ -65,7 +65,7 @@ def _add_ledger_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser])
     p_init.add_argument("--risk-tags", help="Comma-separated risk tags")
     p_init.add_argument("--rework-limit", type=int, default=2, help="Escalation rework threshold (default: 2)")
     p_init.add_argument("--eval-required", action=argparse.BooleanOptionalAction, default=True)
-    p_init.add_argument("--force", action="store_true", help="Overwrite existing incomplete ledger")
+    p_init.add_argument("--force", action="store_true", help="Archive existing ledger (even active) and reinitialize")
     p_init.set_defaults(func=cmd_init)
 
     p_start = lsub.add_parser("start", help="Start a milestone and verify branch isolation")
