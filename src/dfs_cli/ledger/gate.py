@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import pathlib
 import re
@@ -10,7 +11,7 @@ import sys
 import time
 from typing import Any
 
-from ..common.gitops import dirty_files
+from ..common.gitops import current_branch, dirty_files, head_sha, run_git
 from .store import (
     find_item,
     get_items,
@@ -18,6 +19,7 @@ from .store import (
     item_passed,
     load_ledger,
     matches_whitelist,
+    normalize_rel,
     preceding_passed_allow,
     save_ledger,
     sha256_text,
@@ -251,25 +253,78 @@ def cmd_gate(args: argparse.Namespace) -> int:
         item["passes"] = True
         item["status"] = "completed"
         data["active_milestone_id"] = None
+    cur_branch = current_branch(workdir)
+    if cur_branch:
+        data["branch"] = cur_branch
+    sha = head_sha(workdir)
+    if sha:
+        data["last_evaluated_sha"] = sha
     save_ledger(data, workdir)
     print(f"[GATE_PASS] '{item['id']}' passed {len(receipts)} check(s) (sha={last['output_sha256']}).")
     return 0
 
 
+def _stop_hook_active() -> bool:
+    if sys.stdin is None or sys.stdin.isatty():
+        return False
+    try:
+        raw = sys.stdin.read().strip()
+    except Exception:
+        return False
+    if not raw:
+        return False
+    try:
+        payload = json.loads(raw)
+    except Exception:
+        return False
+    return isinstance(payload, dict) and payload.get("stop_hook_active") is True
+
+
+def _check_post_ledger_drift(workdir: pathlib.Path, data: dict[str, Any], block_code: int) -> int:
+    ledger_branch = data.get("branch")
+    cur_branch = current_branch(workdir)
+    if ledger_branch and cur_branch and cur_branch != ledger_branch:
+        return 0
+    last_sha = data.get("last_evaluated_sha")
+    if not last_sha:
+        return 0
+    diff_proc = run_git(workdir, "diff", "--name-only", f"{last_sha}..HEAD")
+    if diff_proc.returncode != 0:
+        return 0
+    changed: set[str] = set()
+    for line in diff_proc.stdout.splitlines():
+        rel = normalize_rel(line)
+        if rel and rel != ".dfs" and not rel.startswith(".dfs/"):
+            changed.add(rel)
+    dirty, git_err = dirty_files(workdir)
+    if git_err is None and dirty:
+        changed.update(dirty)
+    if len(changed) <= 1:
+        return 0
+    print(
+        f"[STOP BLOCKED] {len(changed)} files changed since gated commit {last_sha[:7]}. "
+        "Lock a delta milestone via dfs-plan + dfs-cli ledger init/gate, or run dfs-cli ledger close after review.",
+        file=sys.stderr,
+    )
+    return block_code
+
+
 def cmd_verify_stop(args: argparse.Namespace) -> int:
+    if _stop_hook_active():
+        return 0
     workdir = _workdir(args)
     block_code = 1 if args.ci else 2
     data, err = load_ledger(workdir)
     if err:
         print(f"[STOP_BLOCKED] {err}", file=sys.stderr)
         return 2
-    if not data:
+    if not data or data.get("status") in {"paused", "closed"}:
         return 0
 
     items = get_items(data)
     unpassed = [i for i in items if not item_passed(i)]
     if not unpassed:
-        return 0
+        return _check_post_ledger_drift(workdir, data, block_code)
 
     in_prog = [i["id"] for i in unpassed if i.get("status") == "in_progress"]
     if in_prog:

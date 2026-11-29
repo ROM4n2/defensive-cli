@@ -19,6 +19,7 @@ CONTRACT_MIRROR: list[tuple[list[str], list[str]]] = [
     (["ledger", "pause"], ["--milestone", "--reason"]),
     (["ledger", "resume"], ["--json"]),
     (["ledger", "status"], ["--json"]),
+    (["ledger", "close"], []),
     (["ledger", "reset"], []),
     (["gate"], ["--milestone"]),
     (["verify-stop"], ["--ci"]),
@@ -66,7 +67,7 @@ def test_external_cli_contract_markdown_parity(capsys: pytest.CaptureFixture[str
     assert len(found) >= 15, "Expected >= 15 commands in CLI-CONTRACT.md"
     seen: set[tuple[str, ...]] = set()
     for top, sub in found:
-        if sub in ("", "init", "start", "amend-scope", "eval-pass", "pause", "resume", "status",
+        if sub in ("", "init", "start", "amend-scope", "eval-pass", "pause", "resume", "status", "close",
                    "doctor", "emit-ci", "emit-checks", "hygiene", "structure", "scan", "map-status",
                    "ddl-lint", "changelog", "rotate", "verify"):
             parts = (top, sub) if sub else (top,)

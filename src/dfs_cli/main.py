@@ -14,6 +14,7 @@ from .leak.push import run_push_check
 from .leak.staged import run_staged_check
 from .ledger.commands import (
     cmd_amend_scope,
+    cmd_close,
     cmd_eval_pass,
     cmd_init,
     cmd_pause,
@@ -100,6 +101,10 @@ def _add_ledger_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser])
     p_st.add_argument("--workdir", help="Target repository directory")
     p_st.add_argument("--json", action="store_true")
     p_st.set_defaults(func=cmd_status)
+
+    p_cl = lsub.add_parser("close", help="Close and seal completed ledger after review")
+    p_cl.add_argument("--workdir", help="Target repository directory")
+    p_cl.set_defaults(func=cmd_close)
 
     p_rst = lsub.add_parser("reset", help="Delete .dfs/ledger.json")
     p_rst.add_argument("--workdir", help="Target repository directory")

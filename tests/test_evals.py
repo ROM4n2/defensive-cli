@@ -29,6 +29,7 @@ from evals.graders.static_budget import (  # noqa: E402
 )
 from evals.runners.api_tool_sim import (  # noqa: E402
     call_chat_completions,
+    format_user_message,
     load_routing_cases,
     parse_tool_decision,
     run_dry_run,
@@ -56,12 +57,12 @@ def _create_mock_harness(root: pathlib.Path, *, dirty: bool = False) -> tuple[pa
 def test_routing_cases_dataset_schema_and_buckets() -> None:
     cases_path = REPO_ROOT / "evals" / "cases" / "routing_cases.jsonl"
     cases = load_routing_cases(cases_path)
-    assert len(cases) == 34
+    assert len(cases) == 35
     counts = Counter(c["category"] for c in cases)
     assert counts == {
         "l1_positive": 10,
         "fast_path": 6,
-        "compound": 6,
+        "compound": 7,
         "confusable": 6,
         "l2_explicit": 6,
     }
@@ -69,6 +70,11 @@ def test_routing_cases_dataset_schema_and_buckets() -> None:
         assert isinstance(c["prompt"], str) and c["prompt"].strip()
         assert isinstance(c["repo_signals"], dict)
         assert isinstance(c["forbidden_skills"], list)
+    cmp07 = next(c for c in cases if c["id"] == "cmp-07")
+    msg = format_user_message(cmp07)
+    assert "ledger_status=6/6 passed (sealed)" in msg
+    pos01 = next(c for c in cases if c["id"] == "pos-01")
+    assert "ledger_status=" not in format_user_message(pos01)
 
 
 def test_l1_static_budget_clean_and_dirty_fixtures(tmp_path: pathlib.Path) -> None:
@@ -120,7 +126,7 @@ def test_l2_dry_run_offline(tmp_path: pathlib.Path) -> None:
     entry, skills, _ = _create_mock_harness(tmp_path / "dry")
     cases = load_routing_cases(REPO_ROOT / "evals" / "cases" / "routing_cases.jsonl")
     dry = run_dry_run(cases, entry, skills, "deepseek-flash", 0.0)
-    assert dry["case_count"] == 34
+    assert dry["case_count"] == 35
     assert dry["system_prompt_approx_tokens"] > 0
     assert len(dry["sample_payloads"]) == 2
 

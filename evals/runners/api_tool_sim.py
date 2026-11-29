@@ -102,7 +102,10 @@ def format_user_message(case: dict[str, Any]) -> str:
     branch = sig.get("branch", "main")
     has_plan = str(bool(sig.get("has_plan", False))).lower()
     has_ledger = str(bool(sig.get("has_ledger", False))).lower()
-    return f"[Repo Context: branch={branch}, has_plan={has_plan}, has_ledger={has_ledger}]\n\n{case['prompt']}"
+    parts = [f"branch={branch}", f"has_plan={has_plan}", f"has_ledger={has_ledger}"]
+    if sig.get("ledger_status"):
+        parts.append(f"ledger_status={sig['ledger_status']}")
+    return f"[Repo Context: {', '.join(parts)}]\n\n{case['prompt']}"
 
 
 def build_payload(

@@ -1,4 +1,4 @@
-"""Ledger lifecycle subcommands: init, start, amend-scope, eval-pass, pause, resume, status, reset."""
+"""Ledger lifecycle subcommands: init, start, amend-scope, eval-pass, pause, resume, status, close, reset."""
 from __future__ import annotations
 
 import argparse
@@ -7,7 +7,7 @@ import pathlib
 import sys
 from typing import Any
 
-from ..common.gitops import current_branch
+from ..common.gitops import current_branch, head_sha
 from .store import (
     PASS_VERDICTS,
     SCHEMA_VERSION,
@@ -118,6 +118,11 @@ def cmd_init(args: argparse.Namespace) -> int:
     spec_rel = _resolve_spec_rel(args.spec_json, workdir)
     if spec_rel:
         ledger["spec_file"] = spec_rel
+    if not ledger.get("branch"):
+        ledger["branch"] = current_branch(workdir)
+    sha = head_sha(workdir)
+    if sha:
+        ledger["last_evaluated_sha"] = sha
 
     save_ledger(ledger, workdir)
     print(f"[OK] Initialized DFS {SCHEMA_VERSION} contract ledger at .dfs/ledger.json ({len(ledger['milestones'])} milestone(s)).")
@@ -236,6 +241,12 @@ def cmd_eval_pass(args: argparse.Namespace) -> int:
     item["status"] = "completed"
     if args.commit:
         item["commit_hash"] = args.commit.strip()
+    cur_branch = current_branch(workdir)
+    if cur_branch:
+        data["branch"] = cur_branch
+    sha = head_sha(workdir)
+    if sha:
+        data["last_evaluated_sha"] = sha
     data["active_milestone_id"] = None
     save_ledger(data, workdir)
     print(f"[PASS] '{item['id']}' locked passes=true (eval={verdict}).")
@@ -311,6 +322,23 @@ def cmd_resume(args: argparse.Namespace) -> int:
             f"[RESUME] {nxt['id']} | status={nxt.get('status')} "
             f"| passes={item_passed(nxt)} | rework={nxt.get('rework_count', 0)}{suffix}"
         )
+    return 0
+
+
+def cmd_close(args: argparse.Namespace) -> int:
+    workdir = _workdir(args)
+    data, err = load_ledger(workdir)
+    if err or not data:
+        print(f"[ERROR] {err or 'Ledger not initialized.'}", file=sys.stderr)
+        return 2
+    data["status"] = "closed"
+    data["closed_at"] = now_iso()
+    sha = head_sha(workdir)
+    if sha:
+        data["closed_sha"] = sha
+    data["active_milestone_id"] = None
+    save_ledger(data, workdir)
+    print(f"[OK] Closed ledger (status=closed, sha={sha or 'none'}).")
     return 0
 
 
