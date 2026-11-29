@@ -242,7 +242,7 @@ def test_ledger_init_archives_closed_ledger(git_repo: pathlib.Path, capsys: pyte
     assert run_cli_inproc(
         ["-C", str(git_repo), "ledger", "init", "--milestones", "M1", "--branch", "feat/old"], capsys
     )[0] == 0
-    assert run_cli_inproc(["-C", str(git_repo), "ledger", "close"], capsys)[0] == 0
+    assert run_cli_inproc(["-C", str(git_repo), "ledger", "close", "--force"], capsys)[0] == 0
 
     rc, out, err = run_cli_inproc(["-C", str(git_repo), "ledger", "init", "--milestones", "M2"], capsys)
     assert rc == 0, err
@@ -432,3 +432,155 @@ def test_gate_does_not_retry_ordinary_failure(
     assert "[GATE_RETRY]" not in err
     # Ordinary failure runs exactly once (no retry).
     assert counter.read_text() == "1"
+
+
+# ---------------------------------------------------------------------------
+# Fix 1: amend-scope no-op guard + loud invalidation after a prior pass
+# Fix 2: ledger close refuses incomplete ledgers (with --force escape hatch)
+# ---------------------------------------------------------------------------
+
+
+def _read_ledger(repo: pathlib.Path) -> dict:
+    return json.loads((repo / ".dfs" / "ledger.json").read_text(encoding="utf-8"))
+
+
+def _init_completed_m1(
+    git_repo: pathlib.Path, capsys: pytest.CaptureFixture[str], branch: str, files_allow: str | None = None
+) -> None:
+    assert git(git_repo, "checkout", "-b", branch).returncode == 0
+    pass_cmd = f'"{sys.executable}" -c "print(\'1 passed\')"'
+    argv = ["-C", str(git_repo), "ledger", "init", "--milestones", "M1", "--branch", branch, "--test-cmd", pass_cmd]
+    if files_allow:
+        argv += ["--files-allow", files_allow]
+    assert run_cli_inproc(argv, capsys)[0] == 0
+    assert run_cli_inproc(["-C", str(git_repo), "ledger", "start", "--milestone", "M1"], capsys)[0] == 0
+    assert run_cli_inproc(["-C", str(git_repo), "gate", "--milestone", "M1"], capsys)[0] == 0
+    assert run_cli_inproc(
+        ["-C", str(git_repo), "ledger", "eval-pass", "--milestone", "M1", "--verdict", "PASS"], capsys
+    )[0] == 0
+
+
+def test_amend_scope_after_pass_resets_state_and_warns(
+    git_repo: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _init_completed_m1(git_repo, capsys, branch="feat/amend")
+    data = _read_ledger(git_repo)
+    assert data["milestones"][0]["passes"] is True
+
+    rc, out, err = run_cli_inproc(
+        ["-C", str(git_repo), "ledger", "amend-scope", "--milestone", "M1", "--add-files", "newfile.py"],
+        capsys,
+    )
+    assert rc == 0
+    combined = out + err
+    assert "[WARN]" in combined
+    assert "scope changed after prior pass" in combined
+    assert "reset to IN_PROGRESS (eval=-)" in combined
+    assert "Re-run 'dfs-cli gate --milestone M1'" in combined
+
+    m = _read_ledger(git_repo)["milestones"][0]
+    assert m["status"] == "in_progress"
+    assert m["passes"] is False
+    assert m["eval_verdict"] is None
+    assert "newfile.py" in m["files_allow"]
+
+
+def test_amend_scope_noop_preserves_passed_state(
+    git_repo: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _init_completed_m1(git_repo, capsys, branch="feat/noop", files_allow="existing.py")
+
+    rc, out, err = run_cli_inproc(
+        ["-C", str(git_repo), "ledger", "amend-scope", "--milestone", "M1", "--add-files", "existing.py"],
+        capsys,
+    )
+    assert rc == 0
+    combined = out + err
+    assert "[NOOP]" in combined
+    assert "status unchanged" in combined
+
+    m = _read_ledger(git_repo)["milestones"][0]
+    assert m["status"] == "completed"
+    assert m["passes"] is True
+    assert m["eval_verdict"] == "PASS"
+    assert m["files_allow"] == ["existing.py"]
+
+
+def test_close_blocks_incomplete_ledger(
+    git_repo: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert git(git_repo, "checkout", "-b", "feat/incomplete").returncode == 0
+    assert run_cli_inproc(
+        ["-C", str(git_repo), "ledger", "init", "--milestones", "M1", "--branch", "feat/incomplete"], capsys
+    )[0] == 0
+    assert run_cli_inproc(["-C", str(git_repo), "ledger", "start", "--milestone", "M1"], capsys)[0] == 0
+
+    rc, _, err = run_cli_inproc(["-C", str(git_repo), "ledger", "close"], capsys)
+    assert rc == 1
+    assert "[BLOCKED]" in err
+    assert "0/1 milestones passed" in err
+    assert "M1: status=IN_PROGRESS" in err
+    assert "--force" in err
+
+    # Ledger must remain unmutated/unclosed.
+    data = _read_ledger(git_repo)
+    assert data.get("status") != "closed"
+    assert "closed_at" not in data
+    assert data["milestones"][0]["status"] == "in_progress"
+
+
+def test_eval_pass_then_amend_then_close_is_blocked(
+    git_repo: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _init_completed_m1(git_repo, capsys, branch="feat/combo")
+
+    # A post-pass scope amendment invalidates completion, so M1 is no longer passed.
+    rc_am, out_am, err_am = run_cli_inproc(
+        ["-C", str(git_repo), "ledger", "amend-scope", "--milestone", "M1", "--add-files", "extra.py"],
+        capsys,
+    )
+    assert rc_am == 0
+    assert "[WARN]" in (out_am + err_am)
+
+    # close must now refuse the incomplete ledger until re-gated/re-evaluated.
+    rc, _, err = run_cli_inproc(["-C", str(git_repo), "ledger", "close"], capsys)
+    assert rc == 1
+    assert "[BLOCKED]" in err
+    assert "0/1 milestones passed" in err
+
+
+def test_close_force_records_reason_on_incomplete_ledger(
+    git_repo: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert git(git_repo, "checkout", "-b", "feat/force").returncode == 0
+    assert run_cli_inproc(
+        ["-C", str(git_repo), "ledger", "init", "--milestones", "M1", "--branch", "feat/force"], capsys
+    )[0] == 0
+
+    rc, out, err = run_cli_inproc(
+        ["-C", str(git_repo), "ledger", "close", "--force", "--reason", "abandoned"], capsys
+    )
+    assert rc == 0
+    combined = out + err
+    assert "[WARN]" in combined
+    assert "Force-closed incomplete ledger (0/1 passed)" in combined
+
+    data = _read_ledger(git_repo)
+    assert data["status"] == "closed"
+    assert data["forced"] is True
+    assert data["close_reason"] == "abandoned"
+
+
+def test_close_fully_passed_ledger_ok(
+    git_repo: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _init_completed_m1(git_repo, capsys, branch="feat/complete")
+
+    rc, out, err = run_cli_inproc(["-C", str(git_repo), "ledger", "close"], capsys)
+    assert rc == 0, err
+    assert "[OK]" in out
+    assert "status=closed" in out
+
+    data = _read_ledger(git_repo)
+    assert data["status"] == "closed"
+    assert "forced" not in data

@@ -104,6 +104,8 @@ def _add_ledger_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser])
 
     p_cl = lsub.add_parser("close", help="Close and seal completed ledger after review")
     p_cl.add_argument("--workdir", help="Target repository directory")
+    p_cl.add_argument("--force", action="store_true", help="Close even if not all milestones passed")
+    p_cl.add_argument("--reason", help="Reason recorded when force-closing an incomplete ledger")
     p_cl.set_defaults(func=cmd_close)
 
     p_rst = lsub.add_parser("reset", help="Delete .dfs/ledger.json")

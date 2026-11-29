@@ -19,7 +19,7 @@ CONTRACT_MIRROR: list[tuple[list[str], list[str]]] = [
     (["ledger", "pause"], ["--milestone", "--reason"]),
     (["ledger", "resume"], ["--json"]),
     (["ledger", "status"], ["--json"]),
-    (["ledger", "close"], []),
+    (["ledger", "close"], ["--force", "--reason"]),
     (["ledger", "reset"], []),
     (["gate"], ["--milestone"]),
     (["verify-stop"], ["--ci", "--hook-stdin"]),

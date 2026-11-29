@@ -203,6 +203,18 @@ def cmd_start(args: argparse.Namespace) -> int:
     return 0
 
 
+def _has_prior_pass(item: dict[str, Any]) -> bool:
+    """True when a milestone already carries a passed gate/eval state under the v4.0 schema."""
+    if item_passed(item):
+        return True
+    if str(item.get("status") or "").strip().lower() == "completed":
+        return True
+    if str(item.get("eval_verdict") or "").strip().upper() in PASS_VERDICTS:
+        return True
+    receipt = item.get("gate_receipt") or {}
+    return bool(receipt.get("passed"))
+
+
 def cmd_amend_scope(args: argparse.Namespace) -> int:
     workdir = _workdir(args)
     data, err = load_ledger(workdir)
@@ -213,10 +225,34 @@ def cmd_amend_scope(args: argparse.Namespace) -> int:
     if not item:
         print(f"[ERROR] Milestone not found: {args.milestone}", file=sys.stderr)
         return 2
-    existing = set(item.get("files_allow") or [])
-    for path in parse_csv(args.add_files):
-        existing.add(normalize_rel(path))
-    item["files_allow"] = sorted(existing)
+
+    current_allow = set(item.get("files_allow") or [])
+    requested = {normalize_rel(p) for p in parse_csv(args.add_files)}
+    new_files = requested - current_allow
+    if not new_files:
+        # No-op: never invalidate a passed milestone when the whitelist is unchanged.
+        print(f"[NOOP] Milestone {item['id']} already allows all requested files; status unchanged.")
+        return 0
+
+    prev_status = item.get("status") or "pending"
+    prev_eval = item.get("eval_verdict") or "-"
+    prior_pass = _has_prior_pass(item)
+
+    item["files_allow"] = sorted(current_allow | new_files)
+    if prior_pass:
+        # New files were never gated/evaluated -> invalidate the prior pass loudly.
+        item["status"] = "in_progress"
+        item["passes"] = False
+        item["gate_receipt"] = None
+        item["eval_verdict"] = None
+        save_ledger(data, workdir)
+        print(
+            f"[WARN] Milestone {item['id']} scope changed after prior pass "
+            f"({prev_status}, eval={prev_eval}) -> reset to IN_PROGRESS (eval=-). "
+            f"Re-run 'dfs-cli gate --milestone {item['id']}' and 'dfs-cli ledger eval-pass' before closing."
+        )
+        return 0
+
     save_ledger(data, workdir)
     print(f"[OK] Updated files_allow for '{item['id']}' ({len(item['files_allow'])} entries).")
     return 0
@@ -345,6 +381,42 @@ def cmd_close(args: argparse.Namespace) -> int:
     if err or not data:
         print(f"[ERROR] {err or 'Ledger not initialized.'}", file=sys.stderr)
         return 2
+
+    items = get_items(data)
+    total = len(items)
+    passed = sum(1 for i in items if item_passed(i))
+    force = bool(getattr(args, "force", False))
+
+    if not (total > 0 and passed == total):
+        if not force:
+            incomplete = []
+            for i in items:
+                if not item_passed(i):
+                    st = str(i.get("status") or "pending").upper()
+                    ev = i.get("eval_verdict") or "-"
+                    incomplete.append(f"{i.get('id')}: status={st}, eval={ev}")
+            detail = f" ({'; '.join(incomplete)})" if incomplete else ""
+            print(
+                f"[BLOCKED] Cannot close ledger: {passed}/{total} milestones passed{detail}. "
+                "Complete remaining milestones or pass --force to close an incomplete ledger.",
+                file=sys.stderr,
+            )
+            return 1
+        # Explicit --force escape hatch: seal the ledger but record that it was forced.
+        data["status"] = "closed"
+        data["closed_at"] = now_iso()
+        sha = head_sha(workdir)
+        if sha:
+            data["closed_sha"] = sha
+        data["active_milestone_id"] = None
+        data["forced"] = True
+        reason = (getattr(args, "reason", None) or "").strip()
+        if reason:
+            data["close_reason"] = reason
+        save_ledger(data, workdir)
+        print(f"[WARN] Force-closed incomplete ledger ({passed}/{total} passed).")
+        return 0
+
     data["status"] = "closed"
     data["closed_at"] = now_iso()
     sha = head_sha(workdir)
