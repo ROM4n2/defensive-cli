@@ -70,6 +70,7 @@ def cmd_handoff_rotate(args: argparse.Namespace) -> int:
         "branch": branch,
         "ledger_milestone": milestone,
         "rotated": rotated,
+        "header_scaffolded": True,
         "handoff_path": HANDOFF_REL.as_posix(),
         "prev_path": HANDOFF_PREV_REL.as_posix() if rotated else None,
     }
@@ -80,6 +81,7 @@ def cmd_handoff_rotate(args: argparse.Namespace) -> int:
         print(f"branch: {branch}")
         print(f"ledger_milestone: {milestone}")
         print(f"rotated: {str(rotated).lower()}")
+        print("header_scaffolded: true")
     return 0
 
 

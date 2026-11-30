@@ -53,6 +53,7 @@ def test_handoff_ledger_optional_rotate_and_verify(
     assert data["head_sha"] == sha
     assert data["ledger_milestone"] == "none"
     assert data["rotated"] is False
+    assert data["header_scaffolded"] is True
 
     # Write matching .dfs/handoff.md with ledger_milestone: none -> verify exits 0
     handoff = repo / ".dfs" / "handoff.md"
@@ -70,6 +71,7 @@ def test_handoff_ledger_optional_rotate_and_verify(
     assert rc2 == 0
     data2 = json.loads(out2)
     assert data2["rotated"] is True
+    assert data2["header_scaffolded"] is True
     # rotate scaffolds a fresh live handoff carrying the canonical header
     assert handoff.is_file()
     assert "ledger_milestone: none" in handoff.read_text(encoding="utf-8")
@@ -157,6 +159,8 @@ def test_handoff_rotate_scaffolds_live_header_and_verify_closed_variants(
     _write_ledger(repo, [_ms("M1", True), _ms("M2", False, "in_progress")], branch="feat/scaf", active="M2")
     rc, out, err = run_cli_inproc(["handoff", "rotate", "--target", str(repo)], capsys)
     assert rc == 0, err
+    assert "rotated: false" in out
+    assert "header_scaffolded: true" in out
     handoff = repo / ".dfs" / "handoff.md"
     assert handoff.is_file()
     text = handoff.read_text(encoding="utf-8")
