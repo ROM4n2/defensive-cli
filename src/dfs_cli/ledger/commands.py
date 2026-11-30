@@ -157,7 +157,17 @@ def cmd_status(args: argparse.Namespace) -> int:
         return 0
     items = get_items(data)
     passed = sum(1 for i in items if item_passed(i))
-    print(f"[LEDGER v{data.get('schema_version', '?')}] {passed}/{len(items)} passed | branch={data.get('branch') or '-'}")
+    ledger_status = str(data.get("status") or "").strip().lower()
+    status_part = " | status=closed" if ledger_status == "closed" else ""
+    ledger_branch = str(data.get("branch") or "").strip()
+    cur_branch = current_branch(workdir)
+    branch_display = ledger_branch or "-"
+    if ledger_branch and cur_branch and ledger_branch != cur_branch:
+        branch_display = f"{ledger_branch} (off-branch; current={cur_branch})"
+    print(
+        f"[LEDGER v{data.get('schema_version', '?')}] {passed}/{len(items)} passed"
+        f"{status_part} | branch={branch_display}"
+    )
     for item in items:
         mark = "PASS" if item_passed(item) else str(item.get("status", "pending")).upper()
         rework = item.get("rework_count", 0)

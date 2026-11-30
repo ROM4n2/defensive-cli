@@ -584,3 +584,25 @@ def test_close_fully_passed_ledger_ok(
     data = _read_ledger(git_repo)
     assert data["status"] == "closed"
     assert "forced" not in data
+
+
+def test_status_shows_closed_and_off_branch_hint(
+    git_repo: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _init_completed_m1(git_repo, capsys, branch="feat/closed-status")
+    rc, _, err = run_cli_inproc(["-C", str(git_repo), "ledger", "close"], capsys)
+    assert rc == 0, err
+
+    # Closed ledger on same branch displays status=closed without off-branch hint.
+    rc_same, out_same, err_same = run_cli_inproc(["-C", str(git_repo), "ledger", "status"], capsys)
+    assert rc_same == 0, err_same
+    assert "status=closed" in out_same
+    assert "branch=feat/closed-status" in out_same
+    assert "off-branch" not in out_same
+
+    # Switching to main keeps status=closed and appends off-branch hint.
+    assert git(git_repo, "checkout", "main").returncode == 0
+    rc_main, out_main, err_main = run_cli_inproc(["-C", str(git_repo), "ledger", "status"], capsys)
+    assert rc_main == 0, err_main
+    assert "status=closed" in out_main
+    assert "off-branch; current=main" in out_main
