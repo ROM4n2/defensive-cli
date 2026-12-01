@@ -11,9 +11,9 @@ from conftest import git, init_git_repo, run_cli_inproc
 
 
 FORBIDDEN_PUBLIC_TOKENS = (
-    "WORKMEMORY",
-    "coding-vault-search",
-    ".vault-exec-ledger.json",
+    "WORKMEMORY",  # dfs-leak-ignore
+    "coding-vault-search",  # dfs-leak-ignore
+    ".vault-exec-ledger.json",  # dfs-leak-ignore
     "AGENTS.dfs.md",
     "WIKI_PATH",
     "dfs-cli",
@@ -115,6 +115,78 @@ def test_owner_alias_and_subdirectory_refusal_and_adopt(
     rc, _, _ = run_cli_inproc(["repo", "init", "--target", str(git_repo), "--mode", "owner", "--adopt"], capsys)
     assert rc == 0
     assert (gh / "pre-commit.adopted").is_file()
+
+
+def _owned_repo(tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]) -> pathlib.Path:
+    repo = init_git_repo(tmp_path / "owned")
+    rc, _, err = run_cli_inproc(["repo", "init", "--target", str(repo), "--mode", "owned"], capsys)
+    assert rc == 0, err
+    return repo
+
+
+def _stage_benign(repo: pathlib.Path) -> None:
+    (repo / "benign.txt").write_text("benign\n", encoding="utf-8", newline="\n")
+    assert git(repo, "add", "benign.txt").returncode == 0
+
+
+def test_adopted_hook_not_executable_fails_closed(tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]) -> None:
+    repo = _owned_repo(tmp_path, capsys)
+    adopted = repo / ".githooks" / "pre-commit.adopted"
+    adopted.write_bytes(b"#!/usr/bin/env sh\nprintf 'adopted-ran\\n'\nexit 0\n")
+    assert git(repo, "add", ".githooks/pre-commit.adopted").returncode == 0
+    assert git(repo, "ls-files", "-s", ".githooks/pre-commit.adopted").stdout.startswith("100644")
+
+    _stage_benign(repo)
+    proc = git(repo, "commit", "-m", "probe")
+    assert proc.returncode != 0
+    assert "not executable" in (proc.stdout + proc.stderr)
+
+    rc_doc, out_doc, err_doc = run_cli_inproc(["repo", "doctor", "--target", str(repo), "--mode", "owned"], capsys)
+    assert rc_doc != 0
+    assert "not executable" in (out_doc + err_doc)
+
+
+def test_legacy_adopted_suffix_orphan_fails_closed(tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]) -> None:
+    repo = _owned_repo(tmp_path, capsys)
+    orphan = repo / ".githooks" / "pre-commit.dfsadopted"
+    orphan.write_bytes(b"#!/usr/bin/env sh\nprintf 'legacy-ran\\n'\nexit 0\n")
+    assert git(repo, "add", ".githooks/pre-commit.dfsadopted").returncode == 0
+    git(repo, "update-index", "--chmod=+x", "--", ".githooks/pre-commit.dfsadopted")
+
+    _stage_benign(repo)
+    proc = git(repo, "commit", "-m", "probe")
+    assert proc.returncode != 0
+    assert "Orphaned adopted hook" in (proc.stdout + proc.stderr)
+
+    rc_doc, out_doc, err_doc = run_cli_inproc(["repo", "doctor", "--target", str(repo), "--mode", "owned"], capsys)
+    assert rc_doc != 0
+    assert "orphan" in (out_doc + err_doc).lower()
+
+
+def test_adopted_hook_100755_is_executed_and_passes_doctor_verify(
+    tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = _owned_repo(tmp_path, capsys)
+    adopted = repo / ".githooks" / "pre-commit.adopted"
+    adopted.write_bytes(
+        b"#!/usr/bin/env sh\n"
+        b"printf 'adopted-ran\\n' > \"$(git rev-parse --show-toplevel)/adopted-marker\"\n"
+        b"exit 0\n"
+    )
+    assert git(repo, "add", ".githooks/pre-commit.adopted").returncode == 0
+    git(repo, "update-index", "--chmod=+x", "--", ".githooks/pre-commit.adopted")
+    assert git(repo, "ls-files", "-s", ".githooks/pre-commit.adopted").stdout.startswith("100755")
+
+    _stage_benign(repo)
+    proc = git(repo, "commit", "-m", "probe")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert (repo / "adopted-marker").is_file()
+
+    rc_doc, out_doc, err_doc = run_cli_inproc(
+        ["repo", "doctor", "--target", str(repo), "--mode", "owned", "--verify"], capsys
+    )
+    assert rc_doc == 0, out_doc + err_doc
+    assert "adopted chain probe" in out_doc
 
 
 def test_emit_ci_and_emit_checks(capsys: pytest.CaptureFixture[str]) -> None:

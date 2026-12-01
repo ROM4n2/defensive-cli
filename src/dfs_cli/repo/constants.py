@@ -50,8 +50,9 @@ NEUTRAL_AGENTS_BODY = (
 )
 
 OWNED_HOOK_VERSION_MARKER = "# repo-hook-version:"
-OWNED_HOOK_VERSION = "7"
+OWNED_HOOK_VERSION = "8"
 ADOPTED_SUFFIX = ".adopted"
+LEGACY_ADOPTED_SUFFIXES = (".dfsadopted",)
 
 GATE_VERSION_MARKER = "# repo-gate-version:"
 GATE_VERSION = "4"

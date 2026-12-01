@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import pathlib
 import sys
 import tempfile
@@ -11,15 +12,19 @@ from ..common.report import say
 from ..leak.patterns import Allowlist
 from ..leak.staged import run_staged_check
 from .constants import (
+    ADOPTED_SUFFIX,
     GATE_VERSION,
     GATE_VERSION_MARKER,
+    LEGACY_ADOPTED_SUFFIXES,
     OVERLAY_HOOK_DIR,
+    OVERLAY_HOOK_VERSION,
     OVERLAY_HOOK_VERSION_MARKER,
     OVERLAY_MODE,
+    OWNED_HOOK_VERSION,
     OWNED_HOOK_VERSION_MARKER,
     OWNED_MODE,
 )
-from .hooks import read_marker, version_key
+from .hooks import adopted_path, is_executable, read_marker, rel_to_target, version_key
 
 
 def _resolve_mode(target: pathlib.Path, mode: str) -> str:
@@ -54,6 +59,67 @@ def _run_synthetic_secret_probe(mode: str, hook: pathlib.Path) -> tuple[bool, st
         return False, f"owned hook probe unexpected result (rc={proc.returncode})"
 
 
+def _scan_adopted_chain(target: pathlib.Path, hook: pathlib.Path) -> int:
+    """Fail on legacy-suffix adopted siblings and on non-executable canonical adopted hooks."""
+    gaps = 0
+    hooks_dir = hook.parent
+    if not hooks_dir.is_dir():
+        return 0
+    for path in sorted(hooks_dir.iterdir()):
+        if not path.is_file():
+            continue
+        rel = rel_to_target(target, path)
+        legacy_suffix = next((s for s in LEGACY_ADOPTED_SUFFIXES if path.name.endswith(s)), None)
+        if legacy_suffix is not None:
+            expected = path.name[: -len(legacy_suffix)] + ADOPTED_SUFFIX
+            say("GAP", f"orphaned adopted hook '{rel}' uses legacy suffix; expected '{expected}'")
+            gaps += 1
+        elif path.name.endswith(ADOPTED_SUFFIX):
+            if is_executable(target, path):
+                say("OK", f"adopted hook '{rel}' present and executable (100755)")
+            else:
+                mode = gitops.index_mode(target, rel) or "filesystem bit missing"
+                say("GAP", f"adopted hook '{rel}' is not executable ({mode}); run 'git update-index --chmod=+x {rel}'")
+                gaps += 1
+    return gaps
+
+
+def _run_adopted_chain_probe(hook: pathlib.Path) -> tuple[bool, str]:
+    """Prove the wrapper invokes the canonical adopted sibling using a scratch repo + marker."""
+    adopted_name = hook.name + ADOPTED_SUFFIX
+    with tempfile.TemporaryDirectory() as tmp:
+        scratch = pathlib.Path(tmp)
+        gitops.run_git(scratch, "init", "-q")
+        gitops.run_git(scratch, "config", "user.email", "probe@example.invalid")
+        gitops.run_git(scratch, "config", "user.name", "probe")
+        hooks_dir = scratch / ".githooks"
+        hooks_dir.mkdir(parents=True, exist_ok=True)
+        wrapper = hooks_dir / hook.name
+        wrapper.write_bytes(hook.read_bytes())
+        adopted = hooks_dir / adopted_name
+        adopted.write_bytes(
+            b"#!/usr/bin/env sh\n"
+            b"printf 'chain-ok\\n' > \"$(git rev-parse --show-toplevel)/adopted-chain-marker\"\n"
+            b"exit 0\n"
+        )
+        for path in (wrapper, adopted):
+            try:
+                os.chmod(path, 0o755)
+            except OSError:
+                pass
+        adopted_rel = f".githooks/{adopted_name}"
+        gitops.run_git(scratch, "add", adopted_rel)
+        gitops.run_git(scratch, "update-index", "--chmod=+x", "--", adopted_rel)
+        (scratch / "probe.txt").write_text("adopted chain probe\n", encoding="utf-8")
+        gitops.run_git(scratch, "add", "probe.txt")
+        gitops.run_git(scratch, "config", "core.hooksPath", ".githooks")
+        proc = gitops.run_git(scratch, "commit", "-m", "adopted-chain-probe")
+        if proc.returncode == 0 and (scratch / "adopted-chain-marker").is_file():
+            return True, "adopted hook executed through wrapper chain (marker written)"
+        out = ((proc.stdout or "") + (proc.stderr or "")).strip().replace("\n", " ")[:200]
+        return False, f"adopted hook not invoked through wrapper (rc={proc.returncode}): {out}"
+
+
 def cmd_repo_doctor(args: argparse.Namespace) -> int:
     raw_target = args.target if args.target != "." else (getattr(args, "global_cwd", None) or ".")
     target = pathlib.Path(raw_target).expanduser()
@@ -75,9 +141,15 @@ def cmd_repo_doctor(args: argparse.Namespace) -> int:
         return 1
 
     marker = OVERLAY_HOOK_VERSION_MARKER if resolved == OVERLAY_MODE else OWNED_HOOK_VERSION_MARKER
+    wanted_version = OVERLAY_HOOK_VERSION if resolved == OVERLAY_MODE else OWNED_HOOK_VERSION
     ver = read_marker(hook, marker)
     if ver:
-        say("OK", f"hook marker present (v{ver})")
+        cur_k, want_k = version_key(ver), version_key(wanted_version)
+        if cur_k is not None and want_k is not None and cur_k < want_k:
+            say("GAP", f"hook marker v{ver} < v{wanted_version} (outdated fail-open wrapper); re-run 'dfs-cli repo init'")
+            gaps += 1
+        else:
+            say("OK", f"hook marker present (v{ver})")
     else:
         say("INFO", "hook has no managed version marker (project-owned)")
 
@@ -112,10 +184,18 @@ def cmd_repo_doctor(args: argparse.Namespace) -> int:
             else:
                 say("OK", f"scripts/{fname} present ({f'v{gv}' if gv else 'project-owned'})")
 
+    gaps += _scan_adopted_chain(target, hook)
+
     if args.verify:
         ok, detail = _run_synthetic_secret_probe(resolved, hook)
         say("OK" if ok else "GAP", f"verify probe: {detail}")
         if not ok:
             gaps += 1
+        adopted = adopted_path(hook)
+        if adopted.is_file() and is_executable(target, adopted):
+            ok_chain, detail_chain = _run_adopted_chain_probe(hook)
+            say("OK" if ok_chain else "GAP", f"verify adopted chain probe: {detail_chain}")
+            if not ok_chain:
+                gaps += 1
 
     return 1 if gaps else 0

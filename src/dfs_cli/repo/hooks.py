@@ -14,6 +14,7 @@ from ..common.report import say
 from .constants import (
     ADOPTED_SUFFIX,
     HOOKS_PATH_BACKUP_KEY,
+    LEGACY_ADOPTED_SUFFIXES,
     OVERLAY_HOOK_DIR,
     OWNED_HOOK_VERSION,
     OWNED_HOOK_VERSION_MARKER,
@@ -21,6 +22,45 @@ from .constants import (
 )
 
 STANDARD_UPSTREAM_DIRS = (".githooks", ".husky", ".git/hooks")
+
+
+def adopted_path(hook: pathlib.Path) -> pathlib.Path:
+    """Canonical adopted sibling for `hook` (for example `.githooks/pre-commit.adopted`)."""
+    return hook.with_name(hook.name + ADOPTED_SUFFIX)
+
+
+def adopted_orphans(hook: pathlib.Path) -> list[pathlib.Path]:
+    """Legacy-suffix adopted siblings that no fail-closed wrapper will chain."""
+    return [
+        hook.with_name(hook.name + suffix)
+        for suffix in LEGACY_ADOPTED_SUFFIXES
+        if hook.with_name(hook.name + suffix).exists()
+    ]
+
+
+def rel_to_target(target: pathlib.Path, path: pathlib.Path) -> str:
+    try:
+        return path.resolve().relative_to(target.resolve()).as_posix()
+    except ValueError:
+        return path.as_posix()
+
+
+def is_executable(target: pathlib.Path, path: pathlib.Path) -> bool:
+    """Shared executability policy: a tracked file must be index mode 100755."""
+    mode = gitops.index_mode(target, rel_to_target(target, path))
+    if mode is not None:
+        return mode == "100755"
+    return os.access(path, os.X_OK)
+
+
+def ensure_executable(target: pathlib.Path, hook: pathlib.Path) -> str | None:
+    """Set filesystem `+x` where supported and force index mode 100755 when tracked."""
+    try:
+        os.chmod(hook, 0o755)
+    except OSError:
+        pass
+    rel = rel_to_target(target, hook)
+    return gitops.record_exec_bit(target, rel) if gitops.is_tracked(target, rel) else None
 
 
 def version_key(value: str) -> tuple[int, ...] | None:
@@ -138,26 +178,29 @@ def install_owned_hook(
             keep_backup(hook)
         wrote = write_bytes(hook, body, dry_run, planned="would force-install .githooks/pre-commit")
         if wrote:
-            os.chmod(hook, 0o755)
+            ensure_executable(target, hook)
             say("OK", "force-installed neutral .githooks/pre-commit (previous kept as pre-commit.bak)")
     elif not hook.exists():
         wrote = write_bytes(hook, body, dry_run, planned="would install .githooks/pre-commit")
         if wrote:
-            os.chmod(hook, 0o755)
+            ensure_executable(target, hook)
             say("OK", "installed neutral .githooks/pre-commit (LF, 0755)")
     else:
         installed = read_marker(hook, OWNED_HOOK_VERSION_MARKER)
         if installed is None:
             if adopt:
-                adopted = hook.with_name(hook.name + ADOPTED_SUFFIX)
+                adopted = adopted_path(hook)
+                for legacy in adopted_orphans(hook):
+                    say("WARN", f"legacy adopted hook '{legacy.name}' found; expected '{adopted.name}' (repo doctor fails until renamed)")
                 if dry_run:
                     say("DRY", f"would adopt .githooks/pre-commit -> {adopted.name}")
                 else:
                     if adopted.exists():
                         keep_backup(adopted)
-                    hook.rename(adopted)
+                    shutil.copy2(hook, adopted)
                     wrote = write_bytes(hook, body, False)
-                    os.chmod(hook, 0o755)
+                    ensure_executable(target, adopted)
+                    ensure_executable(target, hook)
                     say("OK", f"adopted .githooks/pre-commit (original chained at {adopted.name})")
             else:
                 say("OK", "existing .githooks/pre-commit preserved (project-owned; use --adopt to chain)")
@@ -168,7 +211,7 @@ def install_owned_hook(
                     keep_backup(hook)
                 wrote = write_bytes(hook, body, dry_run, planned=f"would upgrade .githooks/pre-commit v{installed} -> v{OWNED_HOOK_VERSION}")
                 if wrote:
-                    os.chmod(hook, 0o755)
+                    ensure_executable(target, hook)
                     say("OK", f"upgraded .githooks/pre-commit v{installed} -> v{OWNED_HOOK_VERSION}")
             else:
                 say("OK", f"existing .githooks/pre-commit already at v{installed}")
@@ -189,5 +232,5 @@ def install_owned_hook(
     if not dry_run and hook.is_file():
         mode = gitops.index_mode(target, ".githooks/pre-commit")
         if mode and mode != "100755":
-            new_mode = gitops.record_exec_bit(target, ".githooks/pre-commit")
+            new_mode = ensure_executable(target, hook)
             say("GIT", f".githooks/pre-commit index mode {mode} -> {new_mode}")
