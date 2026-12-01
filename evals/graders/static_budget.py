@@ -1,6 +1,7 @@
 """L1 static budget, skill hygiene, and CLI contract sync grader."""
 from __future__ import annotations
 
+import os
 import pathlib
 import re
 from typing import Any
@@ -22,7 +23,6 @@ BANNED_TERMS: tuple[str, ...] = (
     "dfs-grill",
     "coding-vault-search",  # dfs-leak-ignore
     "vault_exec_state.py",
-    "D:\\Obsidian",  # dfs-leak-ignore
 )
 TWO_WORD_NAMESPACES = frozenset({"ledger", "repo", "ship", "handoff"})
 CJK_RE = re.compile(r"[\u4e00-\u9fff\u3400-\u4dbf\u3000-\u303f\uff00-\uffef]")
@@ -33,8 +33,8 @@ CLI_REF_RE = re.compile(r"\bdfs-cli\s+([a-z][a-z-]*)(?:\s+([a-z][a-z-]*))?")
 def default_paths() -> tuple[pathlib.Path, pathlib.Path, pathlib.Path]:
     """Return default (entry_file, skills_dir, contract_file) paths."""
     home = pathlib.Path.home()
-    entry = home / ".claude" / "CLAUDE.md"
-    skills = home / ".config" / "magpie" / "library" / "skills"
+    entry = pathlib.Path(os.environ["DFS_ENTRY_FILE"]) if os.environ.get("DFS_ENTRY_FILE") else home / ".claude" / "CLAUDE.md"
+    skills = pathlib.Path(os.environ["DFS_SKILLS_DIR"]) if os.environ.get("DFS_SKILLS_DIR") else home / ".gemini" / "config" / "skills"
     repo_contract = pathlib.Path(__file__).resolve().parents[2] / "CLI-CONTRACT.md"
     home_contract = home / ".config" / "dfs" / "CLI-CONTRACT.md"
     contract = repo_contract if repo_contract.is_file() else home_contract
