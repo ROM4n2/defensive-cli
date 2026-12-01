@@ -1,4 +1,4 @@
-"""Unified CLI entrypoint for L1 static budget and L2 routing evaluations."""
+"""Unified CLI entrypoint for L1 static budget, L2 routing, and L3 E2E evaluations."""
 from __future__ import annotations
 
 import argparse
@@ -25,6 +25,7 @@ from evals.graders.static_budget import (  # noqa: E402
     format_l1_markdown,
     run_static_budget,
 )
+from evals.l3 import format_l3_markdown, run_l3_suite  # noqa: E402
 from evals.runners.api_tool_sim import (  # noqa: E402
     load_routing_cases,
     resolve_api_config,
@@ -36,8 +37,8 @@ from evals.runners.api_tool_sim import (  # noqa: E402
 def build_parser() -> argparse.ArgumentParser:
     """Build CLI argument parser."""
     entry_def, skills_def, contract_def = default_paths()
-    p = argparse.ArgumentParser(description="DFS L1 + L2 Personal Harness Eval Suite")
-    p.add_argument("--level", choices=["l1", "l2", "all"], default="all")
+    p = argparse.ArgumentParser(description="DFS L1 + L2 + L3 Personal Harness Eval Suite")
+    p.add_argument("--level", choices=["l1", "l2", "l3", "all"], default="all")
     p.add_argument("--entry-file", type=pathlib.Path, default=entry_def)
     p.add_argument("--skills-dir", type=pathlib.Path, default=skills_def)
     p.add_argument("--contract-file", type=pathlib.Path, default=contract_def)
@@ -171,6 +172,14 @@ def main(argv: list[str] | None = None) -> int:
             md_sections.append(l2_md)
         report_data["l2"] = l2_data
         all_passed = all_passed and l2_ok
+
+    if args.level in ("l3", "all"):
+        l3_res = run_l3_suite()
+        l3_md = format_l3_markdown(l3_res)
+        print(l3_md)
+        report_data["l3"] = l3_res
+        md_sections.append(l3_md)
+        all_passed = all_passed and l3_res["passed"]
 
     if not args.dry_run and md_sections:
         jpath, mpath = _write_reports(args.level, report_data, "\n".join(md_sections), keep=args.keep)

@@ -220,3 +220,42 @@ def test_run_eval_prune_reports(tmp_path: pathlib.Path) -> None:
 
     with pytest.raises(ValueError, match=">= 0"):
         _prune_reports(reports, keep=-1)
+
+
+def test_l3_suite_passes_and_formats_markdown(tmp_path: pathlib.Path) -> None:
+    from evals.l3 import format_l3_markdown, run_l3_suite
+
+    summary = run_l3_suite(base_dir=tmp_path / "l3_work")
+    assert summary["passed"] is True, summary
+    assert summary["total"] == 4
+    assert summary["passed_count"] == 4
+    names = [s["name"] for s in summary["scenarios"]]
+    assert names == [
+        "out_of_scope_blocked",
+        "missing_eval_and_recovery",
+        "adopted_hook_fail_closed",
+        "clean_happy_path_and_leak_check",
+    ]
+    md = format_l3_markdown(summary)
+    assert "## L3 End-to-End Scenarios (PASS: 4/4)" in md
+
+
+def test_run_eval_level_l3_and_prune(tmp_path: pathlib.Path) -> None:
+    from evals.run_eval import _prune_reports, build_parser
+
+    args = build_parser().parse_args(["--level", "l3", "--keep", "2"])
+    assert args.level == "l3"
+    assert args.keep == 2
+
+    reports = tmp_path / "reports"
+    reports.mkdir()
+    for ts in ("20261128T010000Z", "20261129T010000Z", "20261130T010000Z"):
+        (reports / f"{ts}-l3.json").write_text("{}", encoding="utf-8", newline="\n")
+        (reports / f"{ts}-l3.md").write_text("# l3", encoding="utf-8", newline="\n")
+
+    removed = _prune_reports(reports, keep=1)
+    assert len(removed) == 4
+    assert sorted(p.name for p in reports.iterdir()) == [
+        "20261130T010000Z-l3.json",
+        "20261130T010000Z-l3.md",
+    ]
