@@ -146,4 +146,4 @@ dfs-cli ledger close
 ## 配套项目与许可证
 
 - **配套技能集**：[`ROM4n2/defensive-skills`](https://github.com/ROM4n2/defensive-skills) — 9 个面向编码代理的正交 Markdown 技能（`dfs-spec`、`dfs-plan`、`dfs-exec`、`dfs-debug`、`dfs-review`、`dfs-repo`、`dfs-ship`、`dfs-handoff`、`dfs-interview`）。
-- **许可证**：MIT License。
+- **许可证**：MIT License，见 [`LICENSE`](LICENSE)。

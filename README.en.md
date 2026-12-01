@@ -146,4 +146,4 @@ Synchronized with `CLI-CONTRACT.md` (all commands support `-C <dir>` to run agai
 ## Companion & License
 
 - **Companion Skills**: [`ROM4n2/defensive-skills`](https://github.com/ROM4n2/defensive-skills) — 9 orthogonal Markdown skills for coding agents (`dfs-spec`, `dfs-plan`, `dfs-exec`, `dfs-debug`, `dfs-review`, `dfs-repo`, `dfs-ship`, `dfs-handoff`, `dfs-interview`).
-- **License**: MIT License.
+- **License**: MIT License; see [`LICENSE`](LICENSE).
