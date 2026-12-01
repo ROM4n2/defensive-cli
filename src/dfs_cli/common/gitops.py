@@ -18,6 +18,14 @@ def run_git(target: pathlib.Path, *args: str, input_text: str | None = None) -> 
     )
 
 
+def run_git_bytes(target: pathlib.Path, *args: str) -> subprocess.CompletedProcess[bytes]:
+    return subprocess.run(
+        ["git", "-C", str(target), *args],
+        capture_output=True,
+        check=False,
+    )
+
+
 def toplevel(target: pathlib.Path) -> pathlib.Path | None:
     """Return resolved Git repository root containing `target`, or None."""
     proc = run_git(target, "rev-parse", "--show-toplevel")

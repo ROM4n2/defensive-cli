@@ -45,8 +45,8 @@ def test_start_enforces_branch_isolation(git_repo: pathlib.Path, capsys: pytest.
         capsys,
     )
     rc, _, err = run_cli_inproc(["-C", str(git_repo), "ledger", "start", "--milestone", "M1"], capsys)
-    assert rc == 1
-    assert "BRANCH_ISOLATION" in err
+    assert rc == 2
+    assert "[BRANCH_MISMATCH] Ledger expects branch 'feat/isolated', current HEAD is 'main'." in err
 
     assert git(git_repo, "checkout", "-b", "feat/isolated").returncode == 0
     rc2, out2, _ = run_cli_inproc(["-C", str(git_repo), "ledger", "start", "--milestone", "M1"], capsys)
@@ -72,10 +72,12 @@ def test_gate_rework_escalation_exit_3_and_banner(git_repo: pathlib.Path, capsys
     rc1, out1, _ = run_cli_inproc(["-C", str(git_repo), "gate", "--milestone", "M1"], capsys)
     assert rc1 == 1
     assert "[ESCALATION REQUIRED]" not in out1
+    assert _read_ledger(git_repo)["milestones"][0]["rework_count"] == 1
 
     # Second failure -> exit 3 + exact unmistakable escalation banner on stdout
     rc2, out2, _ = run_cli_inproc(["-C", str(git_repo), "gate", "--milestone", "M1"], capsys)
     assert rc2 == 3
+    assert _read_ledger(git_repo)["milestones"][0]["rework_count"] == 2
     expected_banner = (
         "[ESCALATION REQUIRED] rework_count=2 on M1. Stop single-thread patching immediately. "
         "Read dfs-exec/references/orchestrate.md and isolate via a fresh subagent."
@@ -98,8 +100,9 @@ def test_gate_scope_violation_and_amend_scope(git_repo: pathlib.Path, capsys: py
     )
     (git_repo / "outside.py").write_text("x = 1\n", encoding="utf-8")
     rc, _, err = run_cli_inproc(["-C", str(git_repo), "gate", "--milestone", "M1"], capsys)
-    assert rc == 1
+    assert rc == 2
     assert "SCOPE_VIOLATION" in err
+    assert _read_ledger(git_repo)["milestones"][0]["rework_count"] == 0
 
     rc_am, _, _ = run_cli_inproc(
         ["-C", str(git_repo), "ledger", "amend-scope", "--milestone", "M1", "--add-files", "outside.py"],
@@ -129,13 +132,15 @@ def test_eval_pass_pause_resume_and_verify_stop(git_repo: pathlib.Path, capsys: 
         "milestones": [
             {
                 "id": "M1",
-                "files_allow": ["mod.py"],
+                "files_allow": ["mod.py", "contract.json"],
                 "test_cmd": f'"{sys.executable}" -c "print(\'3 passed\')"',
                 "eval_required": True,
             }
         ],
     }
     (git_repo / "contract.json").write_text(json.dumps(spec), encoding="utf-8")
+    assert git(git_repo, "add", "contract.json").returncode == 0
+    assert git(git_repo, "commit", "-m", "chore: add contract").returncode == 0
     assert git(git_repo, "checkout", "-b", "feat/flow").returncode == 0
     assert run_cli_inproc(["-C", str(git_repo), "ledger", "init", "--spec-json", "contract.json"], capsys)[0] == 0
 
@@ -156,7 +161,7 @@ def test_eval_pass_pause_resume_and_verify_stop(git_repo: pathlib.Path, capsys: 
 
     # eval-pass refuses before gate passes
     rc_ev_fail, _, _ = run_cli_inproc(
-        ["-C", str(git_repo), "ledger", "eval-pass", "--milestone", "M1", "--verdict", "PASS"],
+        ["-C", str(git_repo), "ledger", "eval-pass", "--milestone", "M1", "--verdict", "PASS", "--commit", "HEAD"],
         capsys,
     )
     assert rc_ev_fail == 1
@@ -165,7 +170,7 @@ def test_eval_pass_pause_resume_and_verify_stop(git_repo: pathlib.Path, capsys: 
     assert run_cli_inproc(["-C", str(git_repo), "gate", "--milestone", "M1"], capsys)[0] == 0
     assert (
         run_cli_inproc(
-            ["-C", str(git_repo), "ledger", "eval-pass", "--milestone", "M1", "--verdict", "PASS", "--commit", "abc1234"],
+            ["-C", str(git_repo), "ledger", "eval-pass", "--milestone", "M1", "--verdict", "PASS", "--commit", "HEAD"],
             capsys,
         )[0]
         == 0
@@ -189,7 +194,7 @@ def _init_passed_ledger(git_repo: pathlib.Path, capsys: pytest.CaptureFixture[st
     assert run_cli_inproc(["-C", str(git_repo), "ledger", "start", "--milestone", "M1"], capsys)[0] == 0
     assert run_cli_inproc(["-C", str(git_repo), "gate", "--milestone", "M1"], capsys)[0] == 0
     assert run_cli_inproc(
-        ["-C", str(git_repo), "ledger", "eval-pass", "--milestone", "M1", "--verdict", "PASS"],
+        ["-C", str(git_repo), "ledger", "eval-pass", "--milestone", "M1", "--verdict", "PASS", "--commit", "HEAD"],
         capsys,
     )[0] == 0
 
@@ -456,7 +461,7 @@ def _init_completed_m1(
     assert run_cli_inproc(["-C", str(git_repo), "ledger", "start", "--milestone", "M1"], capsys)[0] == 0
     assert run_cli_inproc(["-C", str(git_repo), "gate", "--milestone", "M1"], capsys)[0] == 0
     assert run_cli_inproc(
-        ["-C", str(git_repo), "ledger", "eval-pass", "--milestone", "M1", "--verdict", "PASS"], capsys
+        ["-C", str(git_repo), "ledger", "eval-pass", "--milestone", "M1", "--verdict", "PASS", "--commit", "HEAD"], capsys
     )[0] == 0
 
 

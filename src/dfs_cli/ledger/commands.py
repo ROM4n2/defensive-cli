@@ -7,7 +7,7 @@ import pathlib
 import sys
 from typing import Any
 
-from ..common.gitops import current_branch, head_sha
+from ..common.gitops import current_branch, head_sha, run_git
 from .store import (
     PASS_VERDICTS,
     SCHEMA_VERSION,
@@ -15,11 +15,13 @@ from .store import (
     CONTRACT_REL_PATH,
     archive_contract,
     archive_ledger,
+    branch_mismatch,
     find_item,
     get_items,
     get_ledger_path,
     is_ledger_sealed,
     item_passed,
+    ledger_lock,
     load_ledger,
     make_milestone,
     normalize_rel,
@@ -54,7 +56,13 @@ def _build_ledger(args: argparse.Namespace, workdir: pathlib.Path) -> tuple[dict
         sp = pathlib.Path(args.spec_json)
         if not sp.is_absolute():
             sp = workdir / sp
-        return parse_spec_json(sp, branch=args.branch, gate_cmd=args.gate_cmd, rework_limit=args.rework_limit)
+        return parse_spec_json(
+            sp,
+            branch=args.branch,
+            test_cmd=args.test_cmd,
+            gate_cmd=args.gate_cmd,
+            rework_limit=args.rework_limit,
+        )
 
     ids = parse_csv(args.milestones or getattr(args, "tasks", None))
     files_allow = parse_csv(args.files_allow)
@@ -90,6 +98,7 @@ def _build_ledger(args: argparse.Namespace, workdir: pathlib.Path) -> tuple[dict
     return {
         "schema_version": SCHEMA_VERSION,
         "branch": (args.branch or "").strip() or None,
+        "test_cmd": (args.test_cmd or "").strip() or None,
         "gate_cmd": (args.gate_cmd or "").strip() or None,
         "rework_limit": int(args.rework_limit),
         "active_milestone_id": None,
@@ -128,6 +137,7 @@ def cmd_init(args: argparse.Namespace) -> int:
     if not ledger.get("branch"):
         ledger["branch"] = current_branch(workdir)
     sha = head_sha(workdir)
+    ledger["base_sha"] = sha
     if sha:
         ledger["last_evaluated_sha"] = sha
 
@@ -193,20 +203,21 @@ def cmd_start(args: argparse.Namespace) -> int:
         print(f"[ERROR] Milestone not found: {target_id}", file=sys.stderr)
         return 2
 
-    declared_branch = data.get("branch")
-    cur_branch = current_branch(workdir)
-    if declared_branch and cur_branch in {"main", "master"} and declared_branch not in {"main", "master"}:
-        print(
-            f"[BRANCH_ISOLATION] Refusing start on '{cur_branch}'; checkout '{declared_branch}' first.",
-            file=sys.stderr,
-        )
-        return 1
+    mismatch = branch_mismatch(workdir, data.get("branch"))
+    if mismatch:
+        print(mismatch, file=sys.stderr)
+        return 2
 
+    if item.get("status") != "in_progress" or not item.get("base_sha"):
+        item["base_sha"] = head_sha(workdir)
     item["status"] = "in_progress"
     item.pop("pause_reason", None)
     item["passes"] = False
     item["gate_receipt"] = None
     item["eval_verdict"] = None
+    item["commit_hash"] = None
+    item["eval_commit"] = None
+    item["commit_tree"] = None
     data["active_milestone_id"] = item["id"]
     save_ledger(data, workdir)
     print(f"[OK] Started '{item['id']}' (passes=false, cleared stale receipts).")
@@ -268,6 +279,120 @@ def cmd_amend_scope(args: argparse.Namespace) -> int:
     return 0
 
 
+def _validate_receipt_tree(receipt: dict[str, Any], commit_tree: str, ref: str) -> str | None:
+    if receipt.get("dirty") is True:
+        return f"[BLOCKED] Cannot stamp a commit from a dirty gate receipt: {ref}"
+    if receipt.get("dirty") is not False:
+        return "[BLOCKED] Gate receipt is missing content binding; re-run gate."
+    content_sha = receipt.get("content_sha")
+    if (
+        not isinstance(content_sha, str)
+        or len(content_sha) != 16
+        or any(char not in "0123456789abcdef" for char in content_sha)
+    ):
+        return "[BLOCKED] Gate receipt is missing a valid content_sha; re-run gate."
+    gated_tree = receipt.get("tree_sha")
+    if (
+        not isinstance(gated_tree, str)
+        or len(gated_tree) not in {40, 64}
+        or any(char not in "0123456789abcdef" for char in gated_tree)
+    ):
+        return "[BLOCKED] Gate receipt is missing a valid tree_sha; re-run gate."
+    if commit_tree != gated_tree:
+        return f"[BLOCKED] Commit tree does not match gated tree: {ref}"
+    return None
+
+
+def _resolve_eval_commit(
+    workdir: pathlib.Path, receipt: dict[str, Any], ref: str
+) -> tuple[str | None, str | None, str | None]:
+    resolved = run_git(workdir, "rev-parse", "--verify", "--end-of-options", f"{ref}^{{commit}}")
+    if resolved.returncode != 0:
+        return None, None, f"[BLOCKED] Invalid commit reference: {ref}"
+    commit_sha = resolved.stdout.strip()
+    ancestor = run_git(workdir, "merge-base", "--is-ancestor", commit_sha, "HEAD")
+    if ancestor.returncode != 0:
+        return None, None, f"[BLOCKED] Commit is not reachable from HEAD: {ref}"
+    tree = run_git(workdir, "rev-parse", f"{commit_sha}^{{tree}}")
+    if tree.returncode != 0:
+        return None, None, f"[BLOCKED] Cannot resolve commit tree: {ref}"
+    commit_tree = tree.stdout.strip()
+    receipt_err = _validate_receipt_tree(receipt, commit_tree, ref)
+    if receipt_err:
+        return None, None, receipt_err
+    return commit_sha, commit_tree, None
+
+
+def _record_eval_revise(workdir: pathlib.Path, item_id: str) -> int:
+    try:
+        with ledger_lock(workdir):
+            fresh, load_err = load_ledger(workdir)
+            fresh_item = find_item(fresh, item_id) if fresh else None
+            if load_err or fresh is None or fresh_item is None:
+                print(f"[ERROR] Cannot record REVISE: {load_err or 'ledger or milestone missing'}", file=sys.stderr)
+                return 2
+            fresh_item["eval_verdict"] = "REVISE"
+            fresh_item["rework_count"] = int(fresh_item.get("rework_count", 0)) + 1
+            fresh_item["passes"] = False
+            save_ledger(fresh, workdir)
+            print(
+                f"[EVAL_REVISE] '{fresh_item['id']}' rejected by evaluator "
+                f"(rework={fresh_item['rework_count']}).",
+                file=sys.stderr,
+            )
+            return 1
+    except OSError as exc:
+        print(f"[ERROR] Cannot lock ledger while recording REVISE: {exc}", file=sys.stderr)
+        return 2
+
+
+def _record_eval_pass(
+    workdir: pathlib.Path,
+    item_id: str,
+    expected_branch: str | None,
+    receipt: dict[str, Any],
+    commit_sha: str,
+    commit_tree: str,
+    commit_ref: str,
+    verdict: str,
+) -> int:
+    try:
+        with ledger_lock(workdir):
+            fresh, load_err = load_ledger(workdir)
+            fresh_item = find_item(fresh, item_id) if fresh else None
+            if load_err or fresh is None or fresh_item is None:
+                print(f"[ERROR] Cannot record PASS: {load_err or 'ledger or milestone missing'}", file=sys.stderr)
+                return 2
+            if fresh.get("branch") != expected_branch:
+                print("[BRANCH_MISMATCH] Ledger branch changed during eval-pass.", file=sys.stderr)
+                return 2
+            fresh_receipt = fresh_item.get("gate_receipt") or {}
+            if not fresh_receipt.get("passed"):
+                print("[BLOCKED] Gate receipt changed during eval-pass; re-run gate.", file=sys.stderr)
+                return 1
+            if fresh_receipt.get("content_sha") != receipt.get("content_sha"):
+                print("[BLOCKED] Gate receipt changed during eval-pass; re-run eval-pass.", file=sys.stderr)
+                return 1
+            receipt_err = _validate_receipt_tree(fresh_receipt, commit_tree, commit_ref)
+            if receipt_err:
+                print(receipt_err, file=sys.stderr)
+                return 1
+            fresh_item["eval_verdict"] = verdict
+            fresh_item["passes"] = True
+            fresh_item["status"] = "completed"
+            fresh_item["commit_hash"] = commit_sha
+            fresh_item["eval_commit"] = commit_sha
+            fresh_item["commit_tree"] = commit_tree
+            fresh["last_evaluated_sha"] = commit_sha
+            fresh["active_milestone_id"] = None
+            save_ledger(fresh, workdir)
+            print(f"[PASS] '{fresh_item['id']}' locked passes=true (eval={verdict}).")
+            return 0
+    except OSError as exc:
+        print(f"[ERROR] Cannot lock ledger while recording PASS: {exc}", file=sys.stderr)
+        return 2
+
+
 def cmd_eval_pass(args: argparse.Namespace) -> int:
     workdir = _workdir(args)
     data, err = load_ledger(workdir)
@@ -279,14 +404,14 @@ def cmd_eval_pass(args: argparse.Namespace) -> int:
         print(f"[ERROR] Milestone not found: {args.milestone}", file=sys.stderr)
         return 2
 
+    mismatch = branch_mismatch(workdir, data.get("branch"))
+    if mismatch:
+        print(mismatch, file=sys.stderr)
+        return 2
+
     verdict = args.verdict.strip().upper()
     if verdict == "REVISE":
-        item["eval_verdict"] = "REVISE"
-        item["rework_count"] = int(item.get("rework_count", 0)) + 1
-        item["passes"] = False
-        save_ledger(data, workdir)
-        print(f"[EVAL_REVISE] '{item['id']}' rejected by evaluator (rework={item['rework_count']}).", file=sys.stderr)
-        return 1
+        return _record_eval_revise(workdir, item["id"])
     if verdict not in PASS_VERDICTS:
         print(f"[ERROR] Invalid verdict '{args.verdict}'. Expected PASS, CLEAN_PASS, or REVISE.", file=sys.stderr)
         return 2
@@ -296,21 +421,19 @@ def cmd_eval_pass(args: argparse.Namespace) -> int:
         print(f"[ERROR] Refusing eval-pass: mechanical gate has not passed for '{item['id']}'.", file=sys.stderr)
         return 1
 
-    item["eval_verdict"] = verdict
-    item["passes"] = True
-    item["status"] = "completed"
-    if args.commit:
-        item["commit_hash"] = args.commit.strip()
-    cur_branch = current_branch(workdir)
-    if cur_branch:
-        data["branch"] = cur_branch
-    sha = head_sha(workdir)
-    if sha:
-        data["last_evaluated_sha"] = sha
-    data["active_milestone_id"] = None
-    save_ledger(data, workdir)
-    print(f"[PASS] '{item['id']}' locked passes=true (eval={verdict}).")
-    return 0
+    if not args.commit or not args.commit.strip():
+        print("[BLOCKED] eval-pass PASS requires --commit with a clean, tree-matched gate receipt.", file=sys.stderr)
+        return 1
+    commit_ref = args.commit.strip()
+    commit_sha, commit_tree, commit_err = _resolve_eval_commit(workdir, receipt, commit_ref)
+    if commit_err:
+        print(commit_err, file=sys.stderr)
+        return 1
+
+    return _record_eval_pass(
+        workdir, item["id"], data.get("branch"), receipt,
+        commit_sha, commit_tree, commit_ref, verdict,
+    )
 
 
 def cmd_pause(args: argparse.Namespace) -> int:

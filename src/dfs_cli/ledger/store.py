@@ -1,15 +1,20 @@
 """Storage, contract parsing, and scope-whitelist helpers for `.dfs/ledger.json`."""
 from __future__ import annotations
 
+import contextlib
 import datetime
 import fnmatch
 import hashlib
 import json
+import os
 import pathlib
 import re
+import stat
+from collections.abc import Iterator
 from typing import Any
 
 from ..common.fsio import atomic_replace
+from ..common.gitops import run_git, run_git_bytes
 
 LEDGER_REL_PATH = pathlib.Path(".dfs") / "ledger.json"
 ARCHIVE_REL_DIR = pathlib.Path(".dfs") / "archive"
@@ -31,6 +36,10 @@ def normalize_rel(path_str: str) -> str:
     return p
 
 
+def normalize_git_path(path_str: str) -> str:
+    return path_str
+
+
 def trim_summary(text: str, cap: int = SUMMARY_CHAR_CAP) -> str:
     lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
     tail = lines[-1] if lines else ""
@@ -43,6 +52,165 @@ def sha256_text(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8", errors="replace")).hexdigest()[:16]
 
 
+def branch_mismatch(workdir: pathlib.Path, expected: str | None) -> str | None:
+    expected = str(expected or "").strip()
+    if not expected:
+        return None
+    proc = run_git(workdir, "rev-parse", "--abbrev-ref", "HEAD")
+    current = proc.stdout.strip() or "HEAD"
+    if current == expected:
+        return None
+    return f"[BRANCH_MISMATCH] Ledger expects branch '{expected}', current HEAD is '{current}'."
+
+
+def milestone_base_sha(data: dict[str, Any], item: dict[str, Any]) -> str | None:
+    if item.get("base_sha"):
+        return str(item["base_sha"])
+    previous_commit = None
+    for previous in get_items(data):
+        if previous is item:
+            break
+        if item_passed(previous) and previous.get("eval_commit"):
+            previous_commit = str(previous["eval_commit"])
+    return previous_commit or data.get("base_sha")
+
+
+def _hash_worktree_path(path: pathlib.Path, digest: Any, *, missing_ok: bool) -> str | None:
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        if missing_ok:
+            digest.update(b"missing")
+            return None
+        return f"file disappeared while binding Git state: {path}"
+    except OSError as exc:
+        return f"cannot stat '{path}': {exc}"
+    if stat.S_ISLNK(info.st_mode):
+        try:
+            content = os.fsencode(os.readlink(path))
+        except OSError as exc:
+            return f"cannot read symlink '{path}': {exc}"
+        digest.update(b"symlink")
+        digest.update(len(content).to_bytes(8, "big"))
+        digest.update(content)
+        return None
+    if stat.S_ISDIR(info.st_mode):
+        digest.update(b"directory")
+        return None
+    if not stat.S_ISREG(info.st_mode):
+        digest.update(b"other")
+        digest.update(str(info.st_mode).encode("ascii"))
+        return None
+    digest.update(b"file")
+    digest.update(str(info.st_mode).encode("ascii"))
+    digest.update(info.st_size.to_bytes(8, "big"))
+    try:
+        with path.open("rb") as handle:
+            read = 0
+            while chunk := handle.read(1024 * 1024):
+                digest.update(chunk)
+                read += len(chunk)
+    except OSError as exc:
+        return f"cannot read '{path}': {exc}"
+    try:
+        after = path.stat()
+    except OSError as exc:
+        return f"cannot re-stat '{path}': {exc}"
+    if read != info.st_size or after.st_size != info.st_size or after.st_mtime_ns != info.st_mtime_ns:
+        return f"file changed while binding Git state: {path}"
+    return None
+
+
+def _hash_tracked_worktree(workdir: pathlib.Path, digest: Any) -> str | None:
+    proc = run_git_bytes(workdir, "ls-files", "--stage", "-z")
+    if proc.returncode != 0:
+        return proc.stderr.decode("utf-8", errors="replace").strip() or "git ls-files --stage failed"
+    for entry in proc.stdout.split(b"\0"):
+        if not entry:
+            continue
+        meta, raw_path = entry.split(b"\t", 1)
+        rel = normalize_git_path(os.fsdecode(raw_path))
+        if not rel or rel == ".dfs" or rel.startswith(".dfs/"):
+            continue
+        digest.update(b"tracked")
+        digest.update(len(entry).to_bytes(8, "big"))
+        digest.update(entry)
+        if meta.startswith(b"160000 "):
+            digest.update(b"gitlink")
+            continue
+        error = _hash_worktree_path(workdir / rel, digest, missing_ok=True)
+        if error:
+            return error
+    return None
+
+
+def _resolve_git_head_tree(workdir: pathlib.Path) -> tuple[str | None, str | None, str | None]:
+    head_proc = run_git(workdir, "rev-parse", "HEAD")
+    tree_proc = run_git(workdir, "rev-parse", "HEAD^{tree}")
+    if head_proc.returncode != 0 or tree_proc.returncode != 0:
+        return None, None, (head_proc.stderr or tree_proc.stderr or "cannot resolve HEAD tree").strip()
+    return head_proc.stdout.strip(), tree_proc.stdout.strip(), None
+
+
+def git_content_state(workdir: pathlib.Path) -> tuple[dict[str, Any] | None, str | None]:
+    head, tree, state_err = _resolve_git_head_tree(workdir)
+    if state_err or head is None or tree is None:
+        return None, state_err
+    digest = hashlib.sha256()
+    dirty = False
+    excluded = (".", ":(exclude).dfs", ":(exclude).dfs/**")
+    for label, args in (
+        ("staged", ("diff", "--cached", "--binary", "--no-ext-diff", "--no-color", "--", *excluded)),
+        ("unstaged", ("diff", "--binary", "--no-ext-diff", "--no-color", "--", *excluded)),
+    ):
+        proc = run_git_bytes(workdir, *args)
+        if proc.returncode != 0:
+            message = proc.stderr.decode("utf-8", errors="replace").strip()
+            return None, message or f"git {label} diff failed"
+        raw = proc.stdout
+        dirty = dirty or bool(raw)
+        digest.update(label.encode("ascii"))
+        digest.update(len(raw).to_bytes(8, "big"))
+        digest.update(raw)
+
+    state_err = _hash_tracked_worktree(workdir, digest)
+    if state_err:
+        return None, state_err
+
+    untracked_proc = run_git_bytes(
+        workdir, "ls-files", "--others", "--exclude-standard", "-z", "--", *excluded
+    )
+    if untracked_proc.returncode != 0:
+        message = untracked_proc.stderr.decode("utf-8", errors="replace").strip()
+        return None, message or "git ls-files failed"
+    for raw_path in untracked_proc.stdout.split(b"\0"):
+        rel = normalize_git_path(os.fsdecode(raw_path))
+        if not rel or rel == ".dfs" or rel.startswith(".dfs/"):
+            continue
+        dirty = True
+        digest.update(b"untracked")
+        digest.update(len(raw_path).to_bytes(8, "big"))
+        digest.update(raw_path)
+        error = _hash_worktree_path(workdir / rel, digest, missing_ok=False)
+        if error:
+            return None, error
+
+    final_head, final_tree, state_err = _resolve_git_head_tree(workdir)
+    if state_err or final_head != head or final_tree != tree:
+        return None, state_err or "Git HEAD/tree changed while binding gate state; re-run gate."
+
+    dirty_digest = digest.hexdigest()
+    content_sha = hashlib.sha256(
+        f"head={head}\ntree={tree}\ndirty={dirty_digest}\n".encode("utf-8")
+    ).hexdigest()[:16]
+    return {
+        "head_sha": head,
+        "tree_sha": tree,
+        "dirty": dirty,
+        "content_sha": content_sha,
+    }, None
+
+
 def parse_csv(raw: str | None) -> list[str]:
     if not raw:
         return []
@@ -52,6 +220,40 @@ def parse_csv(raw: str | None) -> list[str]:
 def get_ledger_path(workdir: pathlib.Path | None = None) -> pathlib.Path:
     base = workdir if workdir is not None else pathlib.Path.cwd()
     return base / LEDGER_REL_PATH
+
+
+@contextlib.contextmanager
+def ledger_lock(workdir: pathlib.Path) -> Iterator[None]:
+    lock_path = get_ledger_path(workdir).with_suffix(".lock")
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+    locked = False
+    try:
+        if os.fstat(fd).st_size == 0:
+            os.write(fd, b"\0")
+        if os.name == "nt":
+            import msvcrt
+
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        locked = True
+        yield
+    finally:
+        if locked:
+            if os.name == "nt":
+                import msvcrt
+
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
 
 
 def load_ledger(workdir: pathlib.Path | None = None) -> tuple[dict[str, Any] | None, str | None]:
@@ -199,14 +401,22 @@ def make_milestone(
         "status": "pending",
         "passes": False,
         "rework_count": 0,
+        "base_sha": None,
         "gate_receipt": None,
         "eval_verdict": None,
         "commit_hash": None,
+        "eval_commit": None,
+        "commit_tree": None,
     }
 
 
 def parse_spec_json(
-    spec_path: pathlib.Path, *, branch: str | None, gate_cmd: str | None, rework_limit: int
+    spec_path: pathlib.Path,
+    *,
+    branch: str | None,
+    test_cmd: str | None,
+    gate_cmd: str | None,
+    rework_limit: int,
 ) -> tuple[dict[str, Any] | None, str | None]:
     if not spec_path.is_file():
         return None, f"spec file not found: {spec_path}"
@@ -234,6 +444,7 @@ def parse_spec_json(
     return {
         "schema_version": SCHEMA_VERSION,
         "branch": str(spec.get("branch") or branch or "").strip() or None,
+        "test_cmd": str(spec.get("test_cmd") or test_cmd or "").strip() or None,
         "gate_cmd": str(spec.get("gate_cmd") or gate_cmd or "").strip() or None,
         "rework_limit": int(spec.get("rework_limit", rework_limit)),
         "active_milestone_id": None,
@@ -268,7 +479,7 @@ def parse_plan_markdown(plan_path: pathlib.Path) -> tuple[list[dict[str, Any]], 
 
 
 def matches_whitelist(path_rel: str, allow_patterns: list[str]) -> bool:
-    norm = normalize_rel(path_rel)
+    norm = normalize_git_path(path_rel)
     for pat in allow_patterns:
         p = normalize_rel(pat)
         if p.endswith("/") and norm.startswith(p):
@@ -276,17 +487,6 @@ def matches_whitelist(path_rel: str, allow_patterns: list[str]) -> bool:
         if norm == p or fnmatch.fnmatch(norm, p):
             return True
     return False
-
-
-def preceding_passed_allow(data: dict[str, Any], item: dict[str, Any]) -> list[str]:
-    target_id = str(item.get("id", "")).lower()
-    allowed: list[str] = []
-    for prev in get_items(data):
-        if prev is item or str(prev.get("id", "")).lower() == target_id:
-            break
-        if item_passed(prev):
-            allowed.extend(prev.get("files_allow") or [])
-    return allowed
 
 
 def ignored_meta_files(data: dict[str, Any]) -> set[str]:

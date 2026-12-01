@@ -13,16 +13,20 @@ import threading
 import time
 from typing import Any
 
-from ..common.gitops import current_branch, dirty_files, head_sha, run_git
+from ..common.gitops import current_branch, dirty_files, run_git, run_git_bytes
 from .store import (
+    branch_mismatch,
     find_item,
+    git_content_state,
     get_items,
     ignored_meta_files,
     item_passed,
+    ledger_lock,
     load_ledger,
     matches_whitelist,
+    milestone_base_sha,
+    normalize_git_path,
     normalize_rel,
-    preceding_passed_allow,
     save_ledger,
     sha256_text,
     trim_summary,
@@ -171,53 +175,133 @@ def _bump_rework_and_code(data: dict[str, Any], item: dict[str, Any]) -> int:
     return 1
 
 
+def _reset_gate_item(item: dict[str, Any]) -> None:
+    item["gate_receipt"] = None
+    item["eval_verdict"] = None
+    item["passes"] = False
+    item["commit_hash"] = None
+    item["eval_commit"] = None
+    item["commit_tree"] = None
+    item["status"] = "in_progress"
+    item.pop("pause_reason", None)
+
+
+def _save_gate_abort(
+    workdir: pathlib.Path, item_id: str, receipt: dict[str, Any] | None = None
+) -> int:
+    try:
+        with ledger_lock(workdir):
+            fresh, err = load_ledger(workdir)
+            fresh_item = find_item(fresh, item_id) if fresh else None
+            if err or fresh is None or fresh_item is None:
+                print(f"[ERROR] Cannot save gate state: {err or 'ledger or milestone missing'}", file=sys.stderr)
+                return 2
+            _reset_gate_item(fresh_item)
+            if receipt is not None:
+                fresh_item["gate_receipt"] = receipt
+            fresh["active_milestone_id"] = item_id
+            save_ledger(fresh, workdir)
+            return 2
+    except OSError as exc:
+        print(f"[ERROR] Cannot lock ledger while saving gate state: {exc}", file=sys.stderr)
+        return 2
+
+
+def _save_gate_pass(
+    workdir: pathlib.Path, item_id: str, receipt: dict[str, Any], auto_complete: bool
+) -> int:
+    try:
+        with ledger_lock(workdir):
+            fresh, err = load_ledger(workdir)
+            fresh_item = find_item(fresh, item_id) if fresh else None
+            if err or fresh is None or fresh_item is None:
+                print(f"[ERROR] Cannot save gate pass: {err or 'ledger or milestone missing'}", file=sys.stderr)
+                return 2
+            _reset_gate_item(fresh_item)
+            fresh_item["gate_receipt"] = receipt
+            fresh["active_milestone_id"] = item_id
+            if auto_complete and not fresh_item.get("eval_required", True):
+                fresh_item["passes"] = True
+                fresh_item["status"] = "completed"
+                fresh["active_milestone_id"] = None
+            fresh["last_evaluated_sha"] = receipt["head_sha"]
+            save_ledger(fresh, workdir)
+            return 0
+    except OSError as exc:
+        print(f"[ERROR] Cannot lock ledger while saving gate pass: {exc}", file=sys.stderr)
+        return 2
+
+
 def _check_milestone_scope(workdir: pathlib.Path, data: dict[str, Any], item: dict[str, Any]) -> int:
     allow = list(item.get("files_allow") or [])
     if not allow:
         return 0
-    effective_allow = allow + preceding_passed_allow(data, item)
-    ignored = ignored_meta_files(data)
-    dirty, git_err = dirty_files(workdir)
-    if git_err is not None or dirty is None:
-        print(f"[ERROR] Cannot verify files_allow scope: {git_err}", file=sys.stderr)
+    base_sha = milestone_base_sha(data, item)
+    if not base_sha:
+        print("[ERROR] Cannot verify files_allow scope: milestone base_sha is missing.", file=sys.stderr)
         return 2
-    outside = [p for p in dirty if p not in ignored and not matches_whitelist(p, effective_allow)]
+
+    changed: set[str] = set()
+    commands = (
+        ("diff", "--no-renames", "--name-only", "-z", f"{base_sha}..HEAD"),
+        ("diff", "--no-renames", "--cached", "--name-only", "-z"),
+        ("diff", "--no-renames", "--name-only", "-z"),
+        ("ls-files", "--others", "--exclude-standard", "-z"),
+    )
+    for args in commands:
+        proc = run_git_bytes(workdir, *args)
+        if proc.returncode != 0:
+            message = proc.stderr.decode("utf-8", errors="replace").strip()
+            print(f"[ERROR] Cannot verify files_allow scope: {message}", file=sys.stderr)
+            return 2
+        for raw_path in proc.stdout.split(b"\0"):
+            rel = normalize_git_path(os.fsdecode(raw_path))
+            if rel and rel != ".dfs" and not rel.startswith(".dfs/"):
+                changed.add(rel)
+
+    outside = sorted(p for p in changed if not matches_whitelist(p, allow))
     if not outside:
         return 0
-    rc = _bump_rework_and_code(data, item)
     item["gate_receipt"] = {
         "passed": False,
-        "exit_code": rc,
+        "exit_code": 2,
         "summary": f"SCOPE_VIOLATION: {', '.join(outside[:5])}",
     }
-    save_ledger(data, workdir)
     print(f"[SCOPE_VIOLATION] Out-of-whitelist file(s): {', '.join(outside)}", file=sys.stderr)
-    return rc
+    return 2
 
 
 def _record_gate_failure(
     workdir: pathlib.Path,
-    data: dict[str, Any],
     item: dict[str, Any],
     cmd: str,
     exit_code: int,
     output_sha256: str,
     summary: str,
 ) -> int:
-    if exit_code == 2:
-        item["passes"] = False
-        rc = 2
-    else:
-        rc = _bump_rework_and_code(data, item)
-    item["gate_receipt"] = {
-        "passed": False,
-        "exit_code": exit_code,
-        "failed_cmd": cmd,
-        "output_sha256": output_sha256,
-        "summary": summary,
-    }
-    save_ledger(data, workdir)
-    return rc
+    item_id = str(item.get("id", ""))
+    try:
+        with ledger_lock(workdir):
+            fresh, err = load_ledger(workdir)
+            fresh_item = find_item(fresh, item_id) if fresh else None
+            if err or fresh is None or fresh_item is None:
+                print(f"[ERROR] Cannot record gate failure: {err or 'ledger or milestone missing'}", file=sys.stderr)
+                return 2
+            _reset_gate_item(fresh_item)
+            fresh["active_milestone_id"] = item_id
+            rc = _bump_rework_and_code(fresh, fresh_item)
+            fresh_item["gate_receipt"] = {
+                "passed": False,
+                "exit_code": exit_code,
+                "failed_cmd": cmd,
+                "output_sha256": output_sha256,
+                "summary": summary,
+            }
+            save_ledger(fresh, workdir)
+            return rc
+    except OSError as exc:
+        print(f"[ERROR] Cannot lock ledger while recording gate failure: {exc}", file=sys.stderr)
+        return 2
 
 
 def cmd_gate(args: argparse.Namespace) -> int:
@@ -231,37 +315,38 @@ def cmd_gate(args: argparse.Namespace) -> int:
         print(f"[ERROR] Milestone not found: {args.milestone}", file=sys.stderr)
         return 2
 
-    item["gate_receipt"] = None
-    item["eval_verdict"] = None
-    item["passes"] = False
-    if item.get("status") in {"completed", "paused"}:
-        item["status"] = "in_progress"
-    item.pop("pause_reason", None)
+    mismatch = branch_mismatch(workdir, data.get("branch"))
+    if mismatch:
+        print(mismatch, file=sys.stderr)
+        return 2
+
+    _reset_gate_item(item)
+    data["active_milestone_id"] = item["id"]
 
     scope_rc = _check_milestone_scope(workdir, data, item)
     if scope_rc != 0:
-        if scope_rc == 2:
-            save_ledger(data, workdir)
-        return scope_rc
+        return _save_gate_abort(workdir, item["id"], item.get("gate_receipt"))
 
     cmd_specs: list[tuple[str, bool]] = []
-    if item.get("test_cmd"):
-        cmd_specs.append((item["test_cmd"], True))
+    effective_test = item.get("test_cmd") or data.get("test_cmd")
+    if effective_test:
+        cmd_specs.append((effective_test, True))
     effective_gate = item.get("gate_cmd") or data.get("gate_cmd")
     if effective_gate:
         cmd_specs.append((effective_gate, False))
     if not cmd_specs:
-        save_ledger(data, workdir)
-        print(f"[NO_GATE_CONFIGURED] Milestone '{item['id']}' defines neither test_cmd nor gate_cmd.", file=sys.stderr)
-        return 2
+        print("[WARN] test_cmd: NOT RUN (no verification command configured)", file=sys.stderr)
+        return _save_gate_abort(workdir, item["id"])
 
     receipts: list[dict[str, Any]] = []
     for cmd, is_test in cmd_specs:
         res = _run_shell_gate(cmd, workdir)
         receipts.append(res)
+        kind = "test_cmd" if is_test else "gate_cmd"
+        print(f"[CHECK] {kind} ({res['duration_ms'] / 1000:.1f}s, exit={res['exit_code']}): {cmd}")
         if res["exit_code"] != 0:
             rc = _record_gate_failure(
-                workdir, data, item, cmd, res["exit_code"], res["output_sha256"], res["summary"]
+                workdir, item, cmd, res["exit_code"], res["output_sha256"], res["summary"]
             )
             print(f"[GATE_FAIL] '{cmd}' exited {res['exit_code']}: {res['summary']}", file=sys.stderr)
             return rc
@@ -270,12 +355,21 @@ def cmd_gate(args: argparse.Namespace) -> int:
             vacuous_reason = detect_vacuous_test_output(res["raw_output"])
             if vacuous_reason:
                 summary = trim_summary(f"VACUOUS_TEST: {vacuous_reason} | {res['summary']}")
-                rc = _record_gate_failure(workdir, data, item, cmd, 1, res["output_sha256"], summary)
+                rc = _record_gate_failure(workdir, item, cmd, 1, res["output_sha256"], summary)
                 print(
                     f"[VACUOUS_TEST_FAIL] '{cmd}' exited 0 without running passing tests ({vacuous_reason}).",
                     file=sys.stderr,
                 )
                 return rc
+
+    scope_rc = _check_milestone_scope(workdir, data, item)
+    if scope_rc != 0:
+        return _save_gate_abort(workdir, item["id"], item.get("gate_receipt"))
+
+    content_state, state_err = git_content_state(workdir)
+    if state_err or content_state is None:
+        print(f"[ERROR] Cannot bind gate to Git state: {state_err}", file=sys.stderr)
+        return _save_gate_abort(workdir, item["id"])
 
     last = receipts[-1]
     item["gate_receipt"] = {
@@ -285,19 +379,20 @@ def cmd_gate(args: argparse.Namespace) -> int:
         "duration_ms": sum(r["duration_ms"] for r in receipts),
         "output_sha256": last["output_sha256"],
         "summary": last["summary"],
+        **content_state,
     }
-    if not item.get("eval_required", True) and args.auto_complete:
-        item["passes"] = True
-        item["status"] = "completed"
-        data["active_milestone_id"] = None
-    cur_branch = current_branch(workdir)
-    if cur_branch:
-        data["branch"] = cur_branch
-    sha = head_sha(workdir)
-    if sha:
-        data["last_evaluated_sha"] = sha
-    save_ledger(data, workdir)
-    print(f"[GATE_PASS] '{item['id']}' passed {len(receipts)} check(s) (sha={last['output_sha256']}).")
+    mismatch = branch_mismatch(workdir, data.get("branch"))
+    if mismatch:
+        print(mismatch, file=sys.stderr)
+        return _save_gate_abort(workdir, item["id"])
+    pass_rc = _save_gate_pass(workdir, item["id"], item["gate_receipt"], args.auto_complete)
+    if pass_rc != 0:
+        return pass_rc
+    print(
+        f"[GATE_PASS] '{item['id']}' passed {len(receipts)} check(s) "
+        f"(head={content_state['head_sha'][:7]} tree={content_state['tree_sha'][:7]} "
+        f"sha={content_state['content_sha']})."
+    )
     return 0
 
 
