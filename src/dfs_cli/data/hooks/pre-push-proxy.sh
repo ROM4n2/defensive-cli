@@ -1,5 +1,5 @@
 #!/usr/bin/env sh
-# dfs-overlay-hook-version: 1
+# dfs-overlay-hook-version: 2
 # Overlay pre-push proxy (private .git/ state, never tracked).
 # Order: cache stdin once -> fast local leak-check --push -> forward to upstream pre-push hook.
 set -u
@@ -15,20 +15,18 @@ trap cleanup EXIT
 cat > "$TMP"
 
 if [ -x "$DFS_CLI" ] || command -v "$DFS_CLI" >/dev/null 2>&1; then
-    "$DFS_CLI" leak-check --push < "$TMP"
-    rc=$?
-    if [ "$rc" -ne 0 ]; then
-        exit "$rc"
-    fi
+    CLI_BIN="$DFS_CLI"
 elif command -v dfs-cli >/dev/null 2>&1; then
-    dfs-cli leak-check --push < "$TMP"
-    rc=$?
-    if [ "$rc" -ne 0 ]; then
-        exit "$rc"
-    fi
+    CLI_BIN="dfs-cli"
 else
     printf '[overlay/pre-push] ERROR: dfs-cli executable not found (%s); failing closed.\n' "$DFS_CLI" >&2
     exit 2
+fi
+
+"$CLI_BIN" leak-check --push < "$TMP" >&2
+rc=$?
+if [ "$rc" -ne 0 ]; then
+    exit "$rc"
 fi
 
 if [ -n "$UPSTREAM_HOOK" ]; then

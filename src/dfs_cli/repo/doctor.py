@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import os
 import pathlib
 import sys
@@ -46,7 +48,9 @@ def _run_synthetic_secret_probe(mode: str, hook: pathlib.Path) -> tuple[bool, st
         (scratch / "leak.txt").write_text(f"token = {secret}\n", encoding="utf-8")
         gitops.run_git(scratch, "add", "leak.txt")
         if mode == OVERLAY_MODE:
-            rc = run_staged_check(scratch, Allowlist([], []))
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+                rc = run_staged_check(scratch, Allowlist([], []))
             return (rc == 1, "dfs-cli leak-check --staged blocked synthetic secret" if rc == 1 else "leak-check let synthetic secret pass")
         dest = scratch / ".githooks" / "pre-commit"
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -72,14 +76,14 @@ def _scan_adopted_chain(target: pathlib.Path, hook: pathlib.Path) -> int:
         legacy_suffix = next((s for s in LEGACY_ADOPTED_SUFFIXES if path.name.endswith(s)), None)
         if legacy_suffix is not None:
             expected = path.name[: -len(legacy_suffix)] + ADOPTED_SUFFIX
-            say("GAP", f"orphaned adopted hook '{rel}' uses legacy suffix; expected '{expected}'")
+            say("GAP", f"orphaned adopted hook '{rel}' uses legacy suffix; expected '{expected}'", err=True)
             gaps += 1
         elif path.name.endswith(ADOPTED_SUFFIX):
             if is_executable(target, path):
                 say("OK", f"adopted hook '{rel}' present and executable (100755)")
             else:
                 mode = gitops.index_mode(target, rel) or "filesystem bit missing"
-                say("GAP", f"adopted hook '{rel}' is not executable ({mode}); run 'git update-index --chmod=+x {rel}'")
+                say("GAP", f"adopted hook '{rel}' is not executable ({mode}); run 'git update-index --chmod=+x {rel}'", err=True)
                 gaps += 1
     return gaps
 
@@ -137,7 +141,7 @@ def cmd_repo_doctor(args: argparse.Namespace) -> int:
 
     gaps = 0
     if not hook.is_file():
-        say("GAP", f"hook missing: {hook.relative_to(target).as_posix()}")
+        say("GAP", f"hook missing: {hook.relative_to(target).as_posix()}", err=True)
         return 1
 
     marker = OVERLAY_HOOK_VERSION_MARKER if resolved == OVERLAY_MODE else OWNED_HOOK_VERSION_MARKER
@@ -146,7 +150,7 @@ def cmd_repo_doctor(args: argparse.Namespace) -> int:
     if ver:
         cur_k, want_k = version_key(ver), version_key(wanted_version)
         if cur_k is not None and want_k is not None and cur_k < want_k:
-            say("GAP", f"hook marker v{ver} < v{wanted_version} (outdated fail-open wrapper); re-run 'dfs-cli repo init'")
+            say("GAP", f"hook marker v{ver} < v{wanted_version} (outdated fail-open wrapper); re-run 'dfs-cli repo init'", err=True)
             gaps += 1
         else:
             say("OK", f"hook marker present (v{ver})")
@@ -158,7 +162,7 @@ def cmd_repo_doctor(args: argparse.Namespace) -> int:
     if hp == expected_hp:
         say("OK", f"core.hooksPath = {hp}")
     else:
-        say("GAP", f"core.hooksPath = {hp or '(unset)'}; expected {expected_hp}")
+        say("GAP", f"core.hooksPath = {hp or '(unset)'}; expected {expected_hp}", err=True)
         gaps += 1
 
     if resolved == OVERLAY_MODE:
@@ -166,20 +170,20 @@ def cmd_repo_doctor(args: argparse.Namespace) -> int:
         if pre_push.is_file():
             say("OK", f"overlay pre-push proxy present: {OVERLAY_HOOK_DIR.as_posix()}/pre-push")
         else:
-            say("GAP", f"overlay pre-push proxy missing: {OVERLAY_HOOK_DIR.as_posix()}/pre-push")
+            say("GAP", f"overlay pre-push proxy missing: {OVERLAY_HOOK_DIR.as_posix()}/pre-push", err=True)
             gaps += 1
     else:
         wanted_k = version_key(GATE_VERSION)
         for fname in ("check_repo_hygiene.py", "check_repo_structure.py"):
             gpath = target / "scripts" / fname
             if not gpath.is_file():
-                say("GAP", f"scripts/{fname} missing")
+                say("GAP", f"scripts/{fname} missing", err=True)
                 gaps += 1
                 continue
             gv = read_marker(gpath, GATE_VERSION_MARKER)
             gk = version_key(gv) if gv else None
             if gk is not None and wanted_k is not None and gk < wanted_k:
-                say("GAP", f"scripts/{fname} v{gv} < v{GATE_VERSION}")
+                say("GAP", f"scripts/{fname} v{gv} < v{GATE_VERSION}", err=True)
                 gaps += 1
             else:
                 say("OK", f"scripts/{fname} present ({f'v{gv}' if gv else 'project-owned'})")
@@ -188,13 +192,13 @@ def cmd_repo_doctor(args: argparse.Namespace) -> int:
 
     if args.verify:
         ok, detail = _run_synthetic_secret_probe(resolved, hook)
-        say("OK" if ok else "GAP", f"verify probe: {detail}")
+        say("OK" if ok else "GAP", f"verify probe: {detail}", err=not ok)
         if not ok:
             gaps += 1
         adopted = adopted_path(hook)
         if adopted.is_file() and is_executable(target, adopted):
             ok_chain, detail_chain = _run_adopted_chain_probe(hook)
-            say("OK" if ok_chain else "GAP", f"verify adopted chain probe: {detail_chain}")
+            say("OK" if ok_chain else "GAP", f"verify adopted chain probe: {detail_chain}", err=not ok_chain)
             if not ok_chain:
                 gaps += 1
 

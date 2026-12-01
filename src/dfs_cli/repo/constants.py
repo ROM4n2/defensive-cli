@@ -58,7 +58,7 @@ GATE_VERSION_MARKER = "# repo-gate-version:"
 GATE_VERSION = "4"
 
 OVERLAY_HOOK_VERSION_MARKER = "# dfs-overlay-hook-version:"
-OVERLAY_HOOK_VERSION = "1"
+OVERLAY_HOOK_VERSION = "2"
 OVERLAY_HOOK_DIR = pathlib.Path(".git") / "dfs-hooks"
 UPSTREAM_HOOKS_REL = pathlib.Path(".dfs") / "upstream-hooks.json"
 

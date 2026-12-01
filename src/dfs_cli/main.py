@@ -130,7 +130,7 @@ def _add_repo_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -
     p_doc = rsub.add_parser("doctor", help="Audit hooks, gates, and optional synthetic secret probe")
     p_doc.add_argument("--target", default=".", help="Target repository root")
     p_doc.add_argument("--mode", choices=("auto", "overlay", "owned", "owner"), default="auto")
-    p_doc.add_argument("--verify", action="store_true", help="Run synthetic secret probe in scratch repo")
+    p_doc.add_argument("--verify", action="store_true", help="Run synthetic secret (and adopted hook-chain) probes in scratch repo")
     p_doc.set_defaults(func=cmd_repo_doctor)
 
     p_ci = rsub.add_parser("emit-ci", help="Print GitHub CI wiring and guard test to stdout")

@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 import json
+import os
 import pathlib
+import shutil
 import subprocess
+import sys
 
 import pytest
 
@@ -50,11 +53,16 @@ def test_overlay_default_leaves_tracked_tree_clean(git_repo: pathlib.Path, capsy
     pp_proxy = (git_repo / ".git" / "dfs-hooks" / "pre-push").read_bytes()
     assert b"\r\n" not in pc_proxy and b"\r\n" not in pp_proxy
     assert b'"$DFS_CLI"' in pc_proxy and b'"$UPSTREAM_HOOK"' in pc_proxy
+    assert b"leak-check --staged >&2" in pc_proxy
+    assert b"repo hygiene --staged >&2" in pc_proxy
+    assert b"leak-check --push < \"$TMP\" >&2" in pp_proxy
     assert b'trap cleanup EXIT' in pp_proxy
 
-    # Doctor --verify passes on overlay repo
-    rc_doc, _, err_doc = run_cli_inproc(["repo", "doctor", "--target", str(git_repo), "--verify"], capsys)
+    # Doctor --verify passes on overlay repo with clean stderr
+    rc_doc, out_doc, err_doc = run_cli_inproc(["repo", "doctor", "--target", str(git_repo), "--verify"], capsys)
     assert rc_doc == 0, err_doc
+    assert "[OK] verify probe:" in out_doc
+    assert err_doc == ""
 
 
 def test_owned_mode_is_100_percent_tool_neutral_and_passes_leak_check(
@@ -199,3 +207,69 @@ def test_emit_ci_and_emit_checks(capsys: pytest.CaptureFixture[str]) -> None:
     rc_chk, out_chk, _ = run_cli_inproc(["repo", "emit-checks"], capsys)
     assert rc_chk == 0
     assert "check_repo_hygiene.py" in out_chk
+
+
+def test_overlay_pre_commit_redirects_to_stderr_and_blocks_conflicts(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    repo = init_git_repo(tmp_path / "overlay_conflict")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    src_root = pathlib.Path(__file__).resolve().parents[1] / "src"
+    py_exe = pathlib.Path(sys.executable).as_posix()
+    shim = bin_dir / "dfs-cli"
+    shim.write_text(
+        "#!/usr/bin/env sh\n"
+        f'PYTHONPATH="{src_root.as_posix()}" "{py_exe}" -m dfs_cli "$@"\n',
+        encoding="utf-8",
+        newline="\n",
+    )
+    os.chmod(shim, 0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
+
+    rc, _, err = run_cli_inproc(["repo", "init", "--target", str(repo)], capsys)
+    assert rc == 0, err
+
+    # Benign staged file: hook passes and emits all diagnostics to stderr (empty stdout)
+    (repo / "clean.txt").write_text("clean\n", encoding="utf-8", newline="\n")
+    assert git(repo, "add", "clean.txt").returncode == 0
+    hook = repo / ".git" / "dfs-hooks" / "pre-commit"
+    sh_bin = shutil.which("sh")
+    if sh_bin is None:
+        git_exe = shutil.which("git")
+        if git_exe:
+            cand = pathlib.Path(git_exe).resolve().parents[1] / "bin" / "sh.exe"
+            if cand.is_file():
+                sh_bin = str(cand)
+    assert sh_bin, "POSIX sh executable not found for hook execution test"
+    ok_proc = subprocess.run(
+        [sh_bin, hook.as_posix()],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    assert ok_proc.returncode == 0, ok_proc.stderr
+    assert ok_proc.stdout == ""
+    assert "[PASS]" in ok_proc.stderr
+
+    # Staged merge conflict markers must be blocked via repo hygiene --staged on stderr
+    conflict_lines = ("<" * 7 + " HEAD\n", "ours\n", "=" * 7 + "\n", "theirs\n", ">" * 7 + " branch\n")
+    (repo / "conflict.txt").write_text("".join(conflict_lines), encoding="utf-8", newline="\n")
+    assert git(repo, "add", "conflict.txt").returncode == 0
+    commit_proc = git(repo, "commit", "-m", "probe: staged conflict")
+    assert commit_proc.returncode != 0
+    assert "[CONFLICT]" in commit_proc.stderr
+
+
+def test_doctor_emits_gap_diagnostics_to_stderr(
+    tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = init_git_repo(tmp_path / "doctor_gaps")
+    rc, _, err = run_cli_inproc(["repo", "doctor", "--target", str(repo), "--verify"], capsys)
+    assert rc == 1
+    assert "[GAP]" in err
