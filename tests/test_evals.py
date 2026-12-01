@@ -185,3 +185,38 @@ def test_run_eval_load_dotenv(tmp_path: pathlib.Path, monkeypatch: pytest.Monkey
     assert os.environ["DFS_EVAL_API_KEY"] == "sk-from-dotenv"
     assert os.environ["DFS_EVAL_MODEL"] == "deepseek-chat"
     assert os.environ["EXISTING"] == "keep-me"
+
+
+def test_run_eval_prune_reports(tmp_path: pathlib.Path) -> None:
+    from evals.run_eval import _prune_reports, build_parser
+
+    assert build_parser().parse_args([]).keep == 5
+    assert build_parser().parse_args(["--keep", "2"]).keep == 2
+
+    reports = tmp_path / "reports"
+    reports.mkdir()
+    for ts in ("20261128T010000Z", "20261129T010000Z", "20261130T010000Z", "20261201T010000Z"):
+        (reports / f"{ts}-l1.json").write_text("{}", encoding="utf-8", newline="\n")
+        (reports / f"{ts}-l1.md").write_text("# l1", encoding="utf-8", newline="\n")
+    for ts in ("20261128T010000Z", "20261129T010000Z", "20261130T010000Z"):
+        (reports / f"{ts}-l2.json").write_text("{}", encoding="utf-8", newline="\n")
+    (reports / "notes.txt").write_text("keep", encoding="utf-8", newline="\n")
+
+    removed = _prune_reports(reports, keep=2)
+    assert len(removed) == 5
+    remaining = sorted(p.name for p in reports.iterdir())
+    assert remaining == [
+        "20261129T010000Z-l2.json",
+        "20261130T010000Z-l1.json",
+        "20261130T010000Z-l1.md",
+        "20261130T010000Z-l2.json",
+        "20261201T010000Z-l1.json",
+        "20261201T010000Z-l1.md",
+        "notes.txt",
+    ]
+
+    _prune_reports(reports, keep=0)
+    assert [p.name for p in reports.iterdir()] == ["notes.txt"]
+
+    with pytest.raises(ValueError, match=">= 0"):
+        _prune_reports(reports, keep=-1)

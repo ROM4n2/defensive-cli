@@ -6,6 +6,7 @@ import datetime
 import json
 import os
 import pathlib
+import re
 import sys
 from typing import Any
 
@@ -52,10 +53,46 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--save-baseline", action="store_true")
     p.add_argument("--compare-baseline", action="store_true")
     p.add_argument("--baseline-file", type=pathlib.Path, default=REPO_ROOT / "evals" / "baseline.json")
+    p.add_argument("--keep", type=int, default=5, help="Max report pairs to retain per level (default: 5)")
     return p
 
 
-def _write_reports(level: str, payload: dict[str, Any], markdown: str) -> tuple[pathlib.Path, pathlib.Path]:
+REPORT_NAME_RE = re.compile(r"^(\d{8}T\d{6}Z)-([A-Za-z0-9_-]+)\.(json|md)$")
+
+
+def _prune_reports(reports_dir: pathlib.Path, keep: int) -> list[pathlib.Path]:
+    """Prune older report sets per level, retaining at most `keep` newest stems."""
+    if keep < 0:
+        raise ValueError("--keep must be >= 0")
+    if not reports_dir.is_dir():
+        return []
+    grouped: dict[str, dict[str, list[pathlib.Path]]] = {}
+    for entry in reports_dir.iterdir():
+        if not entry.is_file():
+            continue
+        match = REPORT_NAME_RE.match(entry.name)
+        if not match:
+            continue
+        ts, level, _ = match.groups()
+        grouped.setdefault(level, {}).setdefault(f"{ts}-{level}", []).append(entry)
+
+    removed: list[pathlib.Path] = []
+    for stems in grouped.values():
+        ordered = sorted(stems.keys())
+        stale = ordered if keep == 0 else ordered[:-keep]
+        for stem in stale:
+            for path in sorted(stems[stem]):
+                path.unlink()
+                removed.append(path)
+    return removed
+
+
+def _write_reports(
+    level: str,
+    payload: dict[str, Any],
+    markdown: str,
+    keep: int = 5,
+) -> tuple[pathlib.Path, pathlib.Path]:
     reports_dir = REPO_ROOT / "evals" / "reports"
     reports_dir.mkdir(parents=True, exist_ok=True)
     ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
@@ -63,6 +100,7 @@ def _write_reports(level: str, payload: dict[str, Any], markdown: str) -> tuple[
     md_path = reports_dir / f"{ts}-{level}.md"
     json_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
     md_path.write_text(markdown, encoding="utf-8", newline="\n")
+    _prune_reports(reports_dir, keep)
     return json_path, md_path
 
 
@@ -135,7 +173,7 @@ def main(argv: list[str] | None = None) -> int:
         all_passed = all_passed and l2_ok
 
     if not args.dry_run and md_sections:
-        jpath, mpath = _write_reports(args.level, report_data, "\n".join(md_sections))
+        jpath, mpath = _write_reports(args.level, report_data, "\n".join(md_sections), keep=args.keep)
         print(f"Reports written: {jpath} | {mpath}")
 
     return 0 if all_passed else 1
