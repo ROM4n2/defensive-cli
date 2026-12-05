@@ -27,6 +27,8 @@ from .store import (
     milestone_base_sha,
     normalize_git_path,
     normalize_rel,
+    now_iso,
+    sanitize_ref,
     save_ledger,
     sha256_text,
     trim_summary,
@@ -304,20 +306,209 @@ def _record_gate_failure(
         return 2
 
 
+_FAILURE_TAIL_LINES = 25
+_FAILURE_EXCERPT_CAP = 2500
+_FAILURE_KEYWORDS = (
+    "FAILED",
+    "FAIL:",
+    "AssertionError",
+    "Exception",
+    "ERROR",
+    "Traceback",
+    "BUILD FAILED",
+)
+
+
+def _emit_gate_failure_diagnostics(workdir: pathlib.Path, target: str, raw_output: str) -> None:
+    safe_target = sanitize_ref(target)
+    log_rel = pathlib.Path(".dfs") / "logs" / f"last-gate-{safe_target}.log"
+    log_path = workdir / log_rel
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    log_path.write_text(raw_output or "", encoding="utf-8", errors="replace", newline="\n")
+
+    lines = (raw_output or "").splitlines()
+    tail_start = max(0, len(lines) - _FAILURE_TAIL_LINES)
+    selected = [
+        line
+        for idx, line in enumerate(lines)
+        if idx >= tail_start or any(kw in line for kw in _FAILURE_KEYWORDS)
+    ]
+    excerpt = "\n".join(selected).strip()
+    if len(excerpt) > _FAILURE_EXCERPT_CAP:
+        prefix = "...(truncated)...\n"
+        excerpt = prefix + excerpt[-(_FAILURE_EXCERPT_CAP - len(prefix)) :]
+    if excerpt:
+        print(excerpt, file=sys.stderr)
+    print(f"Full log: {log_rel.as_posix()}", file=sys.stderr)
+
+
+def _collect_union_files_allow(data: dict[str, Any]) -> list[str]:
+    seen: set[str] = set()
+    union: list[str] = []
+    for item in get_items(data):
+        for pat in item.get("files_allow") or []:
+            norm = normalize_rel(str(pat))
+            if norm and norm not in seen:
+                seen.add(norm)
+                union.append(norm)
+    return union
+
+
+def _check_branch_union_scope(workdir: pathlib.Path, data: dict[str, Any]) -> int:
+    allow = _collect_union_files_allow(data)
+    if not allow:
+        return 0
+    branch_base = data.get("base_sha")
+    if not branch_base:
+        print("[ERROR] Cannot verify files_allow scope: ledger base_sha is missing.", file=sys.stderr)
+        return 2
+    proc = run_git_bytes(workdir, "diff", "--no-renames", "--name-only", "-z", f"{branch_base}..HEAD")
+    if proc.returncode != 0:
+        message = proc.stderr.decode("utf-8", errors="replace").strip()
+        print(f"[ERROR] Cannot verify files_allow scope: {message}", file=sys.stderr)
+        return 2
+    changed: set[str] = set()
+    for raw_path in proc.stdout.split(b"\0"):
+        rel = normalize_git_path(os.fsdecode(raw_path))
+        if rel and rel != ".dfs" and not rel.startswith(".dfs/"):
+            changed.add(rel)
+    outside = sorted(p for p in changed if not matches_whitelist(p, allow))
+    if not outside:
+        return 0
+    print(f"[SCOPE_VIOLATION] Out-of-whitelist file(s): {', '.join(outside)}", file=sys.stderr)
+    return 2
+
+
+def _collect_branch_cmd_specs(data: dict[str, Any]) -> list[tuple[str, bool]]:
+    specs: list[tuple[str, bool]] = []
+    seen: set[tuple[str, bool]] = set()
+    for key, is_test in (("test_cmd", True), ("gate_cmd", False)):
+        top_cmd = data.get(key)
+        candidates = [top_cmd] if top_cmd else [m.get(key) for m in get_items(data)]
+        for cmd in candidates:
+            if cmd and (cmd, is_test) not in seen:
+                seen.add((cmd, is_test))
+                specs.append((cmd, is_test))
+    return specs
+
+
+def _save_branch_gate_receipt(workdir: pathlib.Path, receipt: dict[str, Any]) -> int:
+    try:
+        with ledger_lock(workdir):
+            fresh, err = load_ledger(workdir)
+            if err or fresh is None:
+                print(f"[ERROR] Cannot save branch_gate state: {err or 'ledger missing'}", file=sys.stderr)
+                return 2
+            fresh["branch_gate"] = receipt
+            if receipt.get("passed") and receipt.get("head_sha"):
+                fresh["last_evaluated_sha"] = receipt["head_sha"]
+            save_ledger(fresh, workdir)
+            return 0
+    except OSError as exc:
+        print(f"[ERROR] Cannot lock ledger while saving branch_gate state: {exc}", file=sys.stderr)
+        return 2
+
+
+def _run_branch_checks(
+    workdir: pathlib.Path, cmd_specs: list[tuple[str, bool]]
+) -> tuple[list[dict[str, Any]] | None, int]:
+    receipts: list[dict[str, Any]] = []
+    for cmd, is_test in cmd_specs:
+        res = _run_shell_gate(cmd, workdir)
+        receipts.append(res)
+        kind = "test_cmd" if is_test else "gate_cmd"
+        print(f"[CHECK] {kind} ({res['duration_ms'] / 1000:.1f}s, exit={res['exit_code']}): {cmd}")
+        if res["exit_code"] != 0:
+            _emit_gate_failure_diagnostics(workdir, "all", res["raw_output"])
+            _save_branch_gate_receipt(
+                workdir,
+                {
+                    "passed": False,
+                    "exit_code": res["exit_code"],
+                    "failed_cmd": cmd,
+                    "output_sha256": res["output_sha256"],
+                    "summary": res["summary"],
+                },
+            )
+            print(f"[GATE_FAIL] '{cmd}' exited {res['exit_code']}: {res['summary']}", file=sys.stderr)
+            return None, 1
+        if is_test and (vac := detect_vacuous_test_output(res["raw_output"])):
+            summary = trim_summary(f"VACUOUS_TEST: {vac} | {res['summary']}")
+            _save_branch_gate_receipt(
+                workdir,
+                {"passed": False, "exit_code": 1, "failed_cmd": cmd, "output_sha256": res["output_sha256"], "summary": summary},
+            )
+            print(f"[VACUOUS_TEST_FAIL] '{cmd}' exited 0 without running passing tests ({vac}).", file=sys.stderr)
+            return None, 1
+    return receipts, 0
+
+
+def _cmd_gate_all(workdir: pathlib.Path, data: dict[str, Any]) -> int:
+    content_state, state_err = git_content_state(workdir)
+    if state_err or content_state is None:
+        print(f"[ERROR] Cannot bind gate to Git state: {state_err}", file=sys.stderr)
+        return 2
+    if content_state["dirty"]:
+        print("[BLOCKED] Working tree is dirty; commit changes before 'dfs-cli gate --all'.", file=sys.stderr)
+        return 2
+    scope_rc = _check_branch_union_scope(workdir, data)
+    if scope_rc != 0:
+        return scope_rc
+    cmd_specs = _collect_branch_cmd_specs(data)
+    if not cmd_specs:
+        print("[WARN] test_cmd: NOT RUN (no verification command configured)", file=sys.stderr)
+        return 2
+
+    receipts, run_rc = _run_branch_checks(workdir, cmd_specs)
+    if run_rc != 0 or receipts is None:
+        return run_rc
+
+    post_state, post_err = git_content_state(workdir)
+    if post_err or post_state is None or post_state["dirty"]:
+        print("[BLOCKED] Working tree became dirty during 'dfs-cli gate --all'.", file=sys.stderr)
+        return 2
+    if mismatch := branch_mismatch(workdir, data.get("branch")):
+        print(mismatch, file=sys.stderr)
+        return 2
+    last = receipts[-1]
+    branch_receipt = {
+        "passed": True,
+        "exit_code": 0,
+        "checks": len(receipts),
+        "duration_ms": sum(r["duration_ms"] for r in receipts),
+        "output_sha256": last["output_sha256"],
+        "summary": last["summary"],
+        "dirty": False,
+        "head_sha": post_state["head_sha"],
+        "tree_hash": post_state["tree_sha"],
+        "tree_sha": post_state["tree_sha"],
+        "content_sha": post_state["content_sha"],
+        "ts": now_iso(),
+    }
+    if _save_branch_gate_receipt(workdir, branch_receipt) != 0:
+        return 2
+    print(
+        f"[GATE_PASS] 'all' passed {len(receipts)} check(s) "
+        f"(head={post_state['head_sha'][:7]} tree={post_state['tree_sha'][:7]} sha={post_state['content_sha']})."
+    )
+    return 0
+
+
 def cmd_gate(args: argparse.Namespace) -> int:
     workdir = _workdir(args)
     data, err = load_ledger(workdir)
     if err or not data:
         print(f"[ERROR] {err or 'Ledger not initialized.'}", file=sys.stderr)
         return 2
-    item = find_item(data, args.milestone)
-    if not item:
-        print(f"[ERROR] Milestone not found: {args.milestone}", file=sys.stderr)
-        return 2
-
     mismatch = branch_mismatch(workdir, data.get("branch"))
     if mismatch:
         print(mismatch, file=sys.stderr)
+        return 2
+    if getattr(args, "all", False):
+        return _cmd_gate_all(workdir, data)
+    item = find_item(data, args.milestone)
+    if not item:
+        print(f"[ERROR] Milestone not found: {args.milestone}", file=sys.stderr)
         return 2
 
     _reset_gate_item(item)
@@ -345,6 +536,7 @@ def cmd_gate(args: argparse.Namespace) -> int:
         kind = "test_cmd" if is_test else "gate_cmd"
         print(f"[CHECK] {kind} ({res['duration_ms'] / 1000:.1f}s, exit={res['exit_code']}): {cmd}")
         if res["exit_code"] != 0:
+            _emit_gate_failure_diagnostics(workdir, item["id"], res["raw_output"])
             rc = _record_gate_failure(
                 workdir, item, cmd, res["exit_code"], res["output_sha256"], res["summary"]
             )

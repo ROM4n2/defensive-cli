@@ -71,6 +71,12 @@ def _add_ledger_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser])
     p_start = lsub.add_parser("start", help="Start a milestone and verify branch isolation")
     p_start.add_argument("--workdir", help="Target repository directory")
     p_start.add_argument("--milestone", required=True, help="Milestone ID")
+    p_start.add_argument(
+        "--reset-base",
+        action="store_true",
+        help="Reset milestone base_sha to HEAD (requires clean tree and --reason)",
+    )
+    p_start.add_argument("--reason", help="Audit reason required with --reset-base")
     p_start.set_defaults(func=cmd_start)
 
     p_amend = lsub.add_parser("amend-scope", help="Add allowed paths to milestone files_allow")
@@ -81,7 +87,9 @@ def _add_ledger_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser])
 
     p_eval = lsub.add_parser("eval-pass", help="Record read-only Evaluator verdict")
     p_eval.add_argument("--workdir", help="Target repository directory")
-    p_eval.add_argument("--milestone", required=True, help="Milestone ID")
+    eval_target = p_eval.add_mutually_exclusive_group(required=True)
+    eval_target.add_argument("--milestone", help="Milestone ID")
+    eval_target.add_argument("--all", action="store_true", help="Stamp all milestones using clean branch_gate receipt")
     p_eval.add_argument("--verdict", required=True, help="PASS | CLEAN_PASS | REVISE")
     p_eval.add_argument("--commit", help="Commit hash")
     p_eval.set_defaults(func=cmd_eval_pass)
@@ -214,7 +222,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_gate = sub.add_parser("gate", help="Run 0-token milestone gate (exit 3 on escalation)")
     p_gate.add_argument("--workdir", help="Target repository directory")
-    p_gate.add_argument("--milestone", required=True, help="Milestone ID")
+    gate_target = p_gate.add_mutually_exclusive_group(required=True)
+    gate_target.add_argument("--milestone", help="Milestone ID")
+    gate_target.add_argument(
+        "--all", action="store_true", help="Gate entire branch against union of milestone files_allow"
+    )
     p_gate.add_argument("--auto-complete", action="store_true")
     p_gate.set_defaults(func=cmd_gate)
 

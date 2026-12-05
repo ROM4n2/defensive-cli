@@ -106,6 +106,59 @@ def _ensure_git_repo(target: pathlib.Path, *, overlay: bool, dry_run: bool) -> i
     return 0
 
 
+def _init_overlay(target: pathlib.Path, gdir: pathlib.Path, args: argparse.Namespace) -> int:
+    _ensure_lines(
+        gdir / "info" / "exclude",
+        [*PRIVATE_ZONE_EXCLUDES, *SECRET_IGNORES],
+        EXCLUDE_PRIVATE_HEADER,
+        dry_run=args.dry_run,
+        noun="private exclude",
+    )
+    _ensure_lines(
+        gdir / "info" / "attributes",
+        GITATTRIBUTES_LINES,
+        GITATTRIBUTES_HEADER,
+        dry_run=args.dry_run,
+        noun="local LF pin",
+    )
+    if not args.dry_run:
+        (target / ".dfs").mkdir(parents=True, exist_ok=True)
+    install_overlay_hooks(target, dry_run=args.dry_run, take_hooks_path=args.take_hooks_path)
+    if not args.dry_run:
+        status, diff, staged = gitops.cleanliness(target)
+        if not status and not diff and not staged:
+            say("OK", "upstream tree is clean (git status / diff / staged all empty)")
+        else:
+            say("WARN", "repository had pre-existing working-tree changes; overlay added zero tracked files")
+    return 0
+
+
+def _init_owned(target: pathlib.Path, gdir: pathlib.Path, args: argparse.Namespace) -> int:
+    # Owned mode: Public Zone stays 100% tool-neutral; Private Zone stays in .git/info/exclude only.
+    _ensure_lines(
+        gdir / "info" / "exclude",
+        PRIVATE_ZONE_EXCLUDES,
+        EXCLUDE_PRIVATE_HEADER,
+        dry_run=args.dry_run,
+        noun="private exclude",
+    )
+    _ensure_lines(target / ".gitignore", SECRET_IGNORES, IGNORE_HEADER, dry_run=args.dry_run, noun="secret ignore")
+    _ensure_lines(
+        target / ".gitattributes", GITATTRIBUTES_LINES, GITATTRIBUTES_HEADER, dry_run=args.dry_run, noun="LF pin"
+    )
+    install_owned_hook(
+        target,
+        dry_run=args.dry_run,
+        force=args.force_hook,
+        adopt=args.adopt,
+        take_hooks_path=args.take_hooks_path,
+    )
+    if not args.no_gates:
+        _install_owned_gates(target, dry_run=args.dry_run)
+    _ensure_owned_neutral_anchors(target, dry_run=args.dry_run)
+    return 0
+
+
 def cmd_repo_init(args: argparse.Namespace) -> int:
     raw_target = args.target if args.target != "." else (getattr(args, "global_cwd", None) or ".")
     target = pathlib.Path(raw_target).expanduser()
@@ -135,56 +188,9 @@ def cmd_repo_init(args: argparse.Namespace) -> int:
 
     print(f"DFS repo init -> {target} [mode={mode}{', dry-run' if args.dry_run else ''}]")
     gdir = gitops.git_dir(target) or (target / ".git")
-
     if overlay:
-        _ensure_lines(
-            gdir / "info" / "exclude",
-            [*PRIVATE_ZONE_EXCLUDES, *SECRET_IGNORES],
-            EXCLUDE_PRIVATE_HEADER,
-            dry_run=args.dry_run,
-            noun="private exclude",
-        )
-        _ensure_lines(
-            gdir / "info" / "attributes",
-            GITATTRIBUTES_LINES,
-            GITATTRIBUTES_HEADER,
-            dry_run=args.dry_run,
-            noun="local LF pin",
-        )
-        if not args.dry_run:
-            (target / ".dfs").mkdir(parents=True, exist_ok=True)
-        install_overlay_hooks(target, dry_run=args.dry_run, take_hooks_path=args.take_hooks_path)
-        if not args.dry_run:
-            status, diff, staged = gitops.cleanliness(target)
-            if not status and not diff and not staged:
-                say("OK", "upstream tree is clean (git status / diff / staged all empty)")
-            else:
-                say("WARN", "repository had pre-existing working-tree changes; overlay added zero tracked files")
-        return 0
-
-    # Owned mode: Public Zone stays 100% tool-neutral; Private Zone stays in .git/info/exclude only.
-    _ensure_lines(
-        gdir / "info" / "exclude",
-        PRIVATE_ZONE_EXCLUDES,
-        EXCLUDE_PRIVATE_HEADER,
-        dry_run=args.dry_run,
-        noun="private exclude",
-    )
-    _ensure_lines(target / ".gitignore", SECRET_IGNORES, IGNORE_HEADER, dry_run=args.dry_run, noun="secret ignore")
-    _ensure_lines(
-        target / ".gitattributes", GITATTRIBUTES_LINES, GITATTRIBUTES_HEADER, dry_run=args.dry_run, noun="LF pin"
-    )
-    install_owned_hook(
-        target,
-        dry_run=args.dry_run,
-        force=args.force_hook,
-        adopt=args.adopt,
-        take_hooks_path=args.take_hooks_path,
-    )
-    if not args.no_gates:
-        _install_owned_gates(target, dry_run=args.dry_run)
-    _ensure_owned_neutral_anchors(target, dry_run=args.dry_run)
-    return 0
+        return _init_overlay(target, gdir, args)
+    return _init_owned(target, gdir, args)
 
 
 def cmd_emit_ci(args: argparse.Namespace) -> int:

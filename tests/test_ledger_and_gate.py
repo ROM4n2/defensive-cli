@@ -374,7 +374,7 @@ def test_gate_retries_once_on_simulated_windows_file_lock(
     monkeypatch.setattr(gate_mod, "_lock_retry_enabled", lambda: True)
     monkeypatch.setattr(gate_mod, "_LOCK_RETRY_BACKOFF_S", 0.0)
 
-    script = git_repo / "gate_lock_sim.py"
+    script = git_repo.parent / "gate_lock_sim.py"
     script.write_text(
         "import pathlib, sys\n"
         "c = pathlib.Path(sys.argv[1])\n"
@@ -388,7 +388,7 @@ def test_gate_retries_once_on_simulated_windows_file_lock(
         encoding="utf-8",
         newline="\n",
     )
-    counter = git_repo / "lockcount.txt"
+    counter = git_repo.parent / "lockcount.txt"
     test_cmd = f'"{sys.executable}" "{script}" "{counter}"'
     assert run_cli_inproc(
         ["-C", str(git_repo), "ledger", "init", "--milestones", "M1", "--test-cmd", test_cmd], capsys
@@ -415,7 +415,7 @@ def test_gate_does_not_retry_ordinary_failure(
     monkeypatch.setattr(gate_mod, "_lock_retry_enabled", lambda: True)
     monkeypatch.setattr(gate_mod, "_LOCK_RETRY_BACKOFF_S", 0.0)
 
-    script = git_repo / "gate_fail_sim.py"
+    script = git_repo.parent / "gate_fail_sim.py"
     script.write_text(
         "import pathlib, sys\n"
         "c = pathlib.Path(sys.argv[1])\n"
@@ -425,7 +425,7 @@ def test_gate_does_not_retry_ordinary_failure(
         encoding="utf-8",
         newline="\n",
     )
-    counter = git_repo / "failcount.txt"
+    counter = git_repo.parent / "failcount.txt"
     fail_cmd = f'"{sys.executable}" "{script}" "{counter}"'
     assert run_cli_inproc(
         ["-C", str(git_repo), "ledger", "init", "--milestones", "M1", "--test-cmd", fail_cmd], capsys
@@ -611,3 +611,186 @@ def test_status_shows_closed_and_off_branch_hint(
     assert rc_main == 0, err_main
     assert "status=closed" in out_main
     assert "off-branch; current=main" in out_main
+
+
+def _init_union_repo(git_repo: pathlib.Path, capsys: pytest.CaptureFixture[str], branch: str) -> None:
+    assert git(git_repo, "checkout", "-b", branch).returncode == 0
+    spec = {
+        "branch": branch,
+        "test_cmd": f'"{sys.executable}" -c "print(\'2 passed\')"',
+        "milestones": [
+            {"id": "M1", "files_allow": ["a.py"]},
+            {"id": "M2", "files_allow": ["b.py"]},
+        ],
+    }
+    (git_repo / ".dfs").mkdir(parents=True, exist_ok=True)
+    (git_repo / ".dfs" / "spec.json").write_text(json.dumps(spec), encoding="utf-8")
+    assert run_cli_inproc(["-C", str(git_repo), "ledger", "init", "--spec-json", ".dfs/spec.json"], capsys)[0] == 0
+
+
+def test_gate_all_eval_pass_all_and_close(
+    git_repo: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _init_union_repo(git_repo, capsys, branch="feat/union")
+
+    # Cross-milestone commit touching both a.py and b.py
+    (git_repo / "a.py").write_text("a = 1\n", encoding="utf-8")
+    (git_repo / "b.py").write_text("b = 1\n", encoding="utf-8")
+    assert git(git_repo, "add", "a.py", "b.py").returncode == 0
+    assert git(git_repo, "commit", "-m", "feat: cross-milestone remediation").returncode == 0
+
+    rc_gate, out_gate, err_gate = run_cli_inproc(["-C", str(git_repo), "gate", "--all"], capsys)
+    assert rc_gate == 0, err_gate
+    assert "[GATE_PASS] 'all'" in out_gate
+
+    bg = _read_ledger(git_repo)["branch_gate"]
+    assert bg["passed"] is True
+    assert bg["dirty"] is False
+    assert bg["tree_hash"] == git(git_repo, "rev-parse", "HEAD^{tree}").stdout.strip()
+    assert bg["head_sha"] == git(git_repo, "rev-parse", "HEAD").stdout.strip()
+
+    rc_ev, out_ev, err_ev = run_cli_inproc(
+        ["-C", str(git_repo), "ledger", "eval-pass", "--all", "--verdict", "PASS", "--commit", "HEAD"], capsys
+    )
+    assert rc_ev == 0, err_ev
+    assert "[PASS] All 2 milestone(s)" in out_ev
+
+    rc_cl, out_cl, err_cl = run_cli_inproc(["-C", str(git_repo), "ledger", "close"], capsys)
+    assert rc_cl == 0, err_cl
+    assert "[OK] Closed ledger" in out_cl
+
+
+def test_gate_all_and_eval_pass_all_fail_closed_guards(
+    git_repo: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _init_union_repo(git_repo, capsys, branch="feat/union-guards")
+
+    # eval-pass --all blocked before gate --all
+    rc_no_gate, _, err_no_gate = run_cli_inproc(
+        ["-C", str(git_repo), "ledger", "eval-pass", "--all", "--verdict", "PASS", "--commit", "HEAD"], capsys
+    )
+    assert rc_no_gate == 1
+    assert "[BLOCKED]" in err_no_gate
+
+    # Dirty tree blocks gate --all
+    (git_repo / "a.py").write_text("a = 1\n", encoding="utf-8")
+    rc_dirty, _, err_dirty = run_cli_inproc(["-C", str(git_repo), "gate", "--all"], capsys)
+    assert rc_dirty == 2
+    assert "[BLOCKED] Working tree is dirty" in err_dirty
+
+    # Tree-hash mismatch blocks eval-pass --all
+    assert git(git_repo, "add", "a.py").returncode == 0
+    assert git(git_repo, "commit", "-m", "feat: a1").returncode == 0
+    assert run_cli_inproc(["-C", str(git_repo), "gate", "--all"], capsys)[0] == 0
+    (git_repo / "a.py").write_text("a = 2\n", encoding="utf-8")
+    assert git(git_repo, "add", "a.py").returncode == 0
+    assert git(git_repo, "commit", "-m", "feat: drift after gate").returncode == 0
+    rc_mismatch, _, err_mismatch = run_cli_inproc(
+        ["-C", str(git_repo), "ledger", "eval-pass", "--all", "--verdict", "PASS", "--commit", "HEAD"], capsys
+    )
+    assert rc_mismatch == 1
+    assert "[BLOCKED]" in err_mismatch
+
+    # Out-of-union-scope commit fails gate --all with SCOPE_VIOLATION
+    (git_repo / "rogue.py").write_text("x = 1\n", encoding="utf-8")
+    assert git(git_repo, "add", "rogue.py").returncode == 0
+    assert git(git_repo, "commit", "-m", "chore: rogue file").returncode == 0
+    rc_scope, _, err_scope = run_cli_inproc(["-C", str(git_repo), "gate", "--all"], capsys)
+    assert rc_scope == 2
+    assert "[SCOPE_VIOLATION]" in err_scope
+
+
+def test_start_dirty_guard_immutable_base_and_reset_base_audit(
+    git_repo: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert git(git_repo, "checkout", "-b", "feat/start-guard").returncode == 0
+    pass_cmd = f'"{sys.executable}" -c "print(\'1 passed\')"'
+    assert run_cli_inproc(
+        ["-C", str(git_repo), "ledger", "init", "--milestones", "M1,M2", "--branch", "feat/start-guard", "--test-cmd", pass_cmd],
+        capsys,
+    )[0] == 0
+
+    sha0 = git(git_repo, "rev-parse", "HEAD").stdout.strip()
+    assert run_cli_inproc(["-C", str(git_repo), "ledger", "start", "--milestone", "M1"], capsys)[0] == 0
+    assert _read_ledger(git_repo)["milestones"][0]["base_sha"] == sha0
+
+    # Dirty tree blocks starting M2
+    (git_repo / "work.py").write_text("x = 1\n", encoding="utf-8")
+    rc_dirty, _, err_dirty = run_cli_inproc(["-C", str(git_repo), "ledger", "start", "--milestone", "M2"], capsys)
+    assert rc_dirty == 2
+    assert "[BLOCKED] Dirty working tree" in err_dirty
+
+    # Commit and re-start M1: base_sha must stay immutable at sha0
+    assert git(git_repo, "add", "work.py").returncode == 0
+    assert git(git_repo, "commit", "-m", "feat: m1 work").returncode == 0
+    sha1 = git(git_repo, "rev-parse", "HEAD").stdout.strip()
+    assert sha1 != sha0
+
+    assert run_cli_inproc(["-C", str(git_repo), "gate", "--milestone", "M1"], capsys)[0] == 0
+    assert run_cli_inproc(["-C", str(git_repo), "ledger", "start", "--milestone", "M1"], capsys)[0] == 0
+    assert _read_ledger(git_repo)["milestones"][0]["base_sha"] == sha0
+
+    # --reset-base requires non-empty --reason
+    rc_no_reason, _, err_no_reason = run_cli_inproc(
+        ["-C", str(git_repo), "ledger", "start", "--milestone", "M1", "--reset-base"], capsys
+    )
+    assert rc_no_reason == 2
+    assert "--reason" in err_no_reason
+
+    # --reset-base --reason updates base_sha, invalidates receipts, and appends audit entry
+    assert run_cli_inproc(["-C", str(git_repo), "gate", "--milestone", "M1"], capsys)[0] == 0
+    rc_reset, _, err_reset = run_cli_inproc(
+        ["-C", str(git_repo), "ledger", "start", "--milestone", "M1", "--reset-base", "--reason", "rebase hotfix"],
+        capsys,
+    )
+    assert rc_reset == 0, err_reset
+    ledger = _read_ledger(git_repo)
+    m1 = ledger["milestones"][0]
+    assert m1["base_sha"] == sha1
+    assert m1["gate_receipt"] is None
+    assert m1["eval_verdict"] is None
+    assert len(ledger["base_resets"]) == 1
+    entry = ledger["base_resets"][0]
+    assert entry["milestone"] == "M1"
+    assert entry["old_base"] == sha0
+    assert entry["new_base"] == sha1
+    assert entry["reason"] == "rebase hotfix"
+    assert entry["ts"]
+
+
+def test_gate_failure_writes_log_and_bounded_high_snr_tail(
+    git_repo: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert git(git_repo, "checkout", "-b", "feat/log-tail").returncode == 0
+    script = git_repo.parent / "log_tail_fail.py"
+    script.write_text(
+        "import sys\n"
+        "for i in range(120):\n"
+        "    print(f'noise line {i:03d} ' + 'x' * 30)\n"
+        "print('FAILED tests/test_demo.py::test_calc')\n"
+        "print('AssertionError: expected 42 got 0')\n"
+        "for j in range(10):\n"
+        "    print(f'summary {j}')\n"
+        "sys.exit(1)\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    fail_cmd = f'"{sys.executable}" "{script}"'
+    assert run_cli_inproc(
+        ["-C", str(git_repo), "ledger", "init", "--milestones", "M1", "--branch", "feat/log-tail", "--test-cmd", fail_cmd],
+        capsys,
+    )[0] == 0
+
+    rc, _, err = run_cli_inproc(["-C", str(git_repo), "gate", "--milestone", "M1"], capsys)
+    assert rc == 1
+    log_path = git_repo / ".dfs" / "logs" / "last-gate-M1.log"
+    assert log_path.is_file()
+    raw_log = log_path.read_text(encoding="utf-8")
+    assert "noise line 000" in raw_log
+    assert "AssertionError: expected 42 got 0" in raw_log
+
+    assert "FAILED tests/test_demo.py::test_calc" in err
+    assert "AssertionError: expected 42 got 0" in err
+    assert "Full log: .dfs/logs/last-gate-M1.log" in err
+    excerpt_part = err.split("Full log: .dfs/logs/last-gate-M1.log")[0].strip()
+    assert len(excerpt_part) <= 2500

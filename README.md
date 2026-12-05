@@ -112,11 +112,11 @@ dfs-cli ledger close
 | 命令域 | 命令与核心参数 | 消费方 | 核心职责 | 退出码 |
 |---|---|---|---|---|
 | **Ledger** | `dfs-cli ledger init (--spec-json \| --milestones --branch --files-allow --test-cmd [--gate-cmd] [--force])` | `dfs-plan`, `dfs-exec` | 初始化 `.dfs/ledger.json`；若已有已封存账本则自动归档至 `.dfs/archive/`，活跃未完成账本默认拒绝覆写 | `0` / `1` / `2` |
-| **Ledger** | `dfs-cli ledger start --milestone <id>` | `dfs-exec` | 标记里程碑进入 `in_progress` 并锁定 `base_sha`；分支不匹配返回 `[BRANCH_MISMATCH]` | `0` / `2` |
+| **Ledger** | `dfs-cli ledger start --milestone <id> [--reset-base --reason "<text>"]` | `dfs-exec` | 要求洁净工作区；锁定不可变 `base_sha`（仅 `--reset-base --reason` 可显式重置并审计） | `0` / `2` |
 | **Ledger** | `dfs-cli ledger amend-scope --milestone <id> --add-files <paths>` | `dfs-exec` | 显式扩展 `files_allow` 白名单；无新增则为 `[NOOP]`，修改已通过里程碑会重置评估状态 | `0` / `2` |
-| **Ledger** | `dfs-cli ledger eval-pass --milestone <id> --verdict PASS --commit <sha>` | `dfs-exec`, `dfs-review` | 记录只读评估结论；`PASS` 要求 `--commit` 可达且树哈希匹配洁净 `gate_receipt` | `0` / `1` / `2` |
+| **Ledger** | `dfs-cli ledger eval-pass (--milestone <id> \| --all) --verdict PASS --commit <sha>` | `dfs-exec`, `dfs-review` | 记录只读评估结论；`--all` 校验洁净 `branch_gate.tree_hash` 并批量标记全部里程碑通过 | `0` / `1` / `2` |
 | **Ledger** | `dfs-cli ledger pause\|resume\|status\|close\|reset` | `dfs-exec`, `dfs-handoff`, `dfs-review` | 暂停里程碑、恢复上下文、查看 JSON/文本状态、封存已完成账本（`close`）或重置 | `0` / `1` / `2` |
-| **Gate** | `dfs-cli gate --milestone <id>` | `dfs-exec`, `dfs-review` | 校验分支与 `files_allow` 范围，执行 `test_cmd`/`gate_cmd`，生成树哈希绑定回执；超限触发 `3` | `0` / `1` / `2` / **`3`** |
+| **Gate** | `dfs-cli gate (--milestone <id> \| --all)` | `dfs-exec`, `dfs-review` | 校验分支与 `files_allow`（`--all` 要求洁净工作区并校验全部分支变更并集）；失败写入 `.dfs/logs/` | `0` / `1` / `2` / **`3`** |
 | **Stop Hook** | `dfs-cli verify-stop [--ci] [--hook-stdin]` | `dfs-exec` | Fail-Closed 拦截未验证的脏工作区或未通过的活跃里程碑（`--ci` 将阻断映射为 `1`） | `0` / `2` (`1`) |
 | **Repo** | `dfs-cli repo init [--target] [--mode overlay\|owned] [--dry-run] [--no-gates] [--adopt \| --force-hook] [--take-hooks-path]` | `dfs-repo` | 部署 Git 钩子与治理门禁；拒绝在子目录直接初始化 | `0` / `2` |
 | **Repo** | `dfs-cli repo doctor [--target] [--mode auto\|overlay\|owned] [--verify]` | `dfs-repo` | 只读审计钩子链与工具能力（`--verify` 在沙箱验证密钥拦截） | `0` / `1` / `2` |
