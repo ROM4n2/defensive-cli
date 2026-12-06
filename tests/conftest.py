@@ -1,6 +1,7 @@
 """Shared fixtures and subprocess runners for dfs-cli test suites."""
 from __future__ import annotations
 
+import os
 import pathlib
 import subprocess
 import sys
@@ -10,9 +11,23 @@ import pytest
 from dfs_cli.main import main as cli_main
 
 
+def _isolated_git_env() -> dict[str, str]:
+    env = os.environ.copy()
+    env["GIT_CONFIG_NOSYSTEM"] = "1"
+    env["GIT_CONFIG_GLOBAL"] = os.devnull
+    return env
+
+
+@pytest.fixture(autouse=True)
+def _isolate_git_config(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+
+
 def git(repo: pathlib.Path, *args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["git", "-C", str(repo), *args],
+        env=_isolated_git_env(),
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -48,6 +63,7 @@ def run_cli_subproc(
     return subprocess.run(
         [sys.executable, "-m", "dfs_cli", *argv],
         cwd=str(cwd) if cwd else None,
+        env=_isolated_git_env(),
         input=input_text,
         capture_output=True,
         text=True,

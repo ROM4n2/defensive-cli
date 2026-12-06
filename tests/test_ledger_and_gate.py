@@ -114,6 +114,58 @@ def test_gate_scope_violation_and_amend_scope(git_repo: pathlib.Path, capsys: py
     assert "[GATE_PASS]" in out_ok
 
 
+def test_gate_respects_gitignore_for_untracked_and_tracks_build_edits(
+    git_repo: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (git_repo / ".gitignore").write_text("build/\n", encoding="utf-8", newline="\n")
+    (git_repo / "build").mkdir()
+    (git_repo / "build" / "release.sh").write_text("#!/bin/sh\necho ok\n", encoding="utf-8", newline="\n")
+    assert git(git_repo, "add", "-f", ".gitignore", "build/release.sh").returncode == 0
+    assert git(git_repo, "commit", "-m", "chore: add gitignore and tracked build script").returncode == 0
+    assert git(git_repo, "checkout", "-b", "feat/gitignore-scope").returncode == 0
+
+    pass_cmd = f'"{sys.executable}" -c "print(\'Ran 2 tests\\n\\nOK\')"'
+    assert (
+        run_cli_inproc(
+            [
+                "-C", str(git_repo), "ledger", "init",
+                "--milestones", "M1",
+                "--branch", "feat/gitignore-scope",
+                "--files-allow", "allowed.py",
+                "--test-cmd", pass_cmd,
+            ],
+            capsys,
+        )[0]
+        == 0
+    )
+
+    ignored_log = git_repo / "build" / "emulator-out" / "api37-release-smoke" / "log.txt"
+    ignored_log.parent.mkdir(parents=True, exist_ok=True)
+    ignored_log.write_text("smoke ok\n", encoding="utf-8", newline="\n")
+
+    rc_ignored, out_ignored, err_ignored = run_cli_inproc(
+        ["-C", str(git_repo), "gate", "--milestone", "M1"], capsys
+    )
+    assert rc_ignored == 0, err_ignored
+    assert "[GATE_PASS]" in out_ignored
+    assert _read_ledger(git_repo)["milestones"][0]["gate_receipt"]["dirty"] is False
+
+    (git_repo / "build" / "release.sh").write_text("#!/bin/sh\necho changed\n", encoding="utf-8", newline="\n")
+    rc_tracked, _, err_tracked = run_cli_inproc(
+        ["-C", str(git_repo), "gate", "--milestone", "M1"], capsys
+    )
+    assert rc_tracked == 2
+    assert "SCOPE_VIOLATION" in err_tracked
+    assert git(git_repo, "checkout", "--", "build/release.sh").returncode == 0
+
+    (git_repo / "outside.txt").write_text("unignored\n", encoding="utf-8", newline="\n")
+    rc_unignored, _, err_unignored = run_cli_inproc(
+        ["-C", str(git_repo), "gate", "--milestone", "M1"], capsys
+    )
+    assert rc_unignored == 2
+    assert "SCOPE_VIOLATION" in err_unignored
+
+
 def test_gate_rejects_vacuous_test_output(git_repo: pathlib.Path, capsys: pytest.CaptureFixture[str]) -> None:
     vacuous_cmd = f'"{sys.executable}" -c "print(\'Ran 0 tests\\n\\nOK\')"'
     run_cli_inproc(

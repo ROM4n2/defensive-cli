@@ -12,10 +12,18 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent.parent
 SRC_DIR = REPO_ROOT / "src"
 
 
+def _isolated_git_env() -> dict[str, str]:
+    env = os.environ.copy()
+    env["GIT_CONFIG_NOSYSTEM"] = "1"
+    env["GIT_CONFIG_GLOBAL"] = os.devnull
+    return env
+
+
 def run_git(repo: pathlib.Path, *args: str) -> subprocess.CompletedProcess[str]:
     """Run a git command in `repo` and return the completed process."""
     return subprocess.run(
         ["git", "-C", str(repo), *args],
+        env=_isolated_git_env(),
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -26,7 +34,7 @@ def run_git(repo: pathlib.Path, *args: str) -> subprocess.CompletedProcess[str]:
 
 def run_dfs(repo: pathlib.Path, *args: str) -> subprocess.CompletedProcess[str]:
     """Invoke `python -m dfs_cli` in `repo` with `src/` on PYTHONPATH."""
-    env = os.environ.copy()
+    env = _isolated_git_env()
     existing_pp = env.get("PYTHONPATH", "")
     env["PYTHONPATH"] = f"{SRC_DIR}{os.pathsep}{existing_pp}" if existing_pp else str(SRC_DIR)
     env["PYTHONIOENCODING"] = "utf-8"
