@@ -13,14 +13,17 @@ import threading
 import time
 from typing import Any
 
+from ..common.fsio import write_text
 from ..common.gitops import current_branch, dirty_files, run_git, run_git_bytes
 from .store import (
-    branch_mismatch,
     find_item,
     git_content_state,
     get_items,
     ignored_meta_files,
+    invalid_milestone_id_error,
+    is_valid_milestone_id,
     item_passed,
+    ledger_binding_error,
     ledger_lock,
     load_ledger,
     matches_whitelist,
@@ -319,12 +322,15 @@ _FAILURE_KEYWORDS = (
 )
 
 
+def gate_log_rel(target: str) -> pathlib.Path:
+    """Return `.dfs/logs/last-gate-<id>.log`; non-allowlisted targets collapse to a safe slug."""
+    label = str(target or "").strip() if is_valid_milestone_id(target) else sanitize_ref(target)
+    return pathlib.Path(".dfs") / "logs" / f"last-gate-{label}.log"
+
+
 def _emit_gate_failure_diagnostics(workdir: pathlib.Path, target: str, raw_output: str) -> None:
-    safe_target = sanitize_ref(target)
-    log_rel = pathlib.Path(".dfs") / "logs" / f"last-gate-{safe_target}.log"
-    log_path = workdir / log_rel
-    log_path.parent.mkdir(parents=True, exist_ok=True)
-    log_path.write_text(raw_output or "", encoding="utf-8", errors="replace", newline="\n")
+    log_rel = gate_log_rel(target)
+    write_text(workdir / log_rel, raw_output or "")
 
     lines = (raw_output or "").splitlines()
     tail_start = max(0, len(lines) - _FAILURE_TAIL_LINES)
@@ -467,7 +473,7 @@ def _cmd_gate_all(workdir: pathlib.Path, data: dict[str, Any]) -> int:
     if post_err or post_state is None or post_state["dirty"]:
         print("[BLOCKED] Working tree became dirty during 'dfs-cli gate --all'.", file=sys.stderr)
         return 2
-    if mismatch := branch_mismatch(workdir, data.get("branch")):
+    if mismatch := ledger_binding_error(workdir, data):
         print(mismatch, file=sys.stderr)
         return 2
     last = receipts[-1]
@@ -500,15 +506,19 @@ def cmd_gate(args: argparse.Namespace) -> int:
     if err or not data:
         print(f"[ERROR] {err or 'Ledger not initialized.'}", file=sys.stderr)
         return 2
-    mismatch = branch_mismatch(workdir, data.get("branch"))
+    mismatch = ledger_binding_error(workdir, data)
     if mismatch:
         print(mismatch, file=sys.stderr)
         return 2
     if getattr(args, "all", False):
         return _cmd_gate_all(workdir, data)
-    item = find_item(data, args.milestone)
+    item_id = (args.milestone or "").strip()
+    if invalid := invalid_milestone_id_error(item_id):
+        print(f"[ERROR] {invalid}", file=sys.stderr)
+        return 2
+    item = find_item(data, item_id)
     if not item:
-        print(f"[ERROR] Milestone not found: {args.milestone}", file=sys.stderr)
+        print(f"[ERROR] Milestone not found: {item_id}", file=sys.stderr)
         return 2
 
     _reset_gate_item(item)
@@ -573,7 +583,7 @@ def cmd_gate(args: argparse.Namespace) -> int:
         "summary": last["summary"],
         **content_state,
     }
-    mismatch = branch_mismatch(workdir, data.get("branch"))
+    mismatch = ledger_binding_error(workdir, data)
     if mismatch:
         print(mismatch, file=sys.stderr)
         return _save_gate_abort(workdir, item["id"])

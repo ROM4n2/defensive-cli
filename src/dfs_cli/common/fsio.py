@@ -12,27 +12,37 @@ _RETRIES = 3
 _RETRY_SLEEP = 0.15
 
 
+def _replace_with_retry(tmp_path: pathlib.Path, path: pathlib.Path) -> None:
+    """`os.replace` with a short retry loop for transient Windows file locks."""
+    last: OSError | None = None
+    for attempt in range(_RETRIES):
+        try:
+            os.replace(tmp_path, path)
+            return
+        except OSError as exc:
+            last = exc
+            time.sleep(_RETRY_SLEEP * (attempt + 1))
+    raise last if last is not None else OSError(f"could not replace {path}")
+
+
 def atomic_replace(path: pathlib.Path, data: bytes) -> None:
-    """Write bytes to a sibling temp file and atomically swap into `path`."""
+    """Write bytes to a unique sibling temp file, flush it, then atomically swap into `path`."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp")
-    tmp = pathlib.Path(tmp_name)
+    tmp_path: pathlib.Path | None = None
     try:
-        with os.fdopen(fd, "wb") as handle:
+        with tempfile.NamedTemporaryFile(
+            mode="wb", dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp", delete=False
+        ) as handle:
+            tmp_path = pathlib.Path(handle.name)
             handle.write(data)
-        last: OSError | None = None
-        for attempt in range(_RETRIES):
-            try:
-                os.replace(tmp, path)
-                return
-            except OSError as exc:
-                last = exc
-                time.sleep(_RETRY_SLEEP * (attempt + 1))
-        raise last if last is not None else OSError(f"could not replace {path}")
+            handle.flush()
+            os.fsync(handle.fileno())
+        _replace_with_retry(tmp_path, path)
+        tmp_path = None
     finally:
-        if tmp.exists():
+        if tmp_path is not None:
             try:
-                tmp.unlink()
+                tmp_path.unlink()
             except OSError:
                 pass
 

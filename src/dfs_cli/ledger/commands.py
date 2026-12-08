@@ -8,6 +8,7 @@ import sys
 from typing import Any
 
 from ..common.gitops import current_branch, dirty_files, head_sha, run_git
+from ..handoff.commands import stale_handoff_warning
 from .store import (
     PASS_VERDICTS,
     SCHEMA_VERSION,
@@ -15,13 +16,14 @@ from .store import (
     CONTRACT_REL_PATH,
     archive_contract,
     archive_ledger,
-    branch_mismatch,
     find_item,
     get_items,
     get_ledger_path,
     ignored_meta_files,
+    invalid_milestone_id_error,
     is_ledger_sealed,
     item_passed,
+    ledger_binding_error,
     ledger_lock,
     load_ledger,
     make_milestone,
@@ -30,6 +32,7 @@ from .store import (
     parse_csv,
     parse_plan_markdown,
     parse_spec_json,
+    record_ledger_binding,
     save_ledger,
     trim_summary,
 )
@@ -52,6 +55,16 @@ def _resolve_spec_rel(spec_path_str: str | None, workdir: pathlib.Path) -> str |
         return None
 
 
+def _validated_ids(raw: str | None) -> tuple[list[str], str | None]:
+    """Parse and allowlist-validate a comma-separated milestone ID list."""
+    ids = parse_csv(raw)
+    for m_id in ids:
+        invalid = invalid_milestone_id_error(m_id)
+        if invalid:
+            return [], invalid
+    return ids, None
+
+
 def _build_ledger(args: argparse.Namespace, workdir: pathlib.Path) -> tuple[dict[str, Any] | None, str | None]:
     if args.spec_json:
         sp = pathlib.Path(args.spec_json)
@@ -65,7 +78,9 @@ def _build_ledger(args: argparse.Namespace, workdir: pathlib.Path) -> tuple[dict
             rework_limit=args.rework_limit,
         )
 
-    ids = parse_csv(args.milestones or getattr(args, "tasks", None))
+    ids, id_err = _validated_ids(args.milestones or getattr(args, "tasks", None))
+    if id_err:
+        return None, id_err
     files_allow = parse_csv(args.files_allow)
     if ids:
         milestones = [
@@ -199,12 +214,15 @@ def cmd_start(args: argparse.Namespace) -> int:
     if not target_id:
         print("[ERROR] --milestone is required.", file=sys.stderr)
         return 2
+    if invalid := invalid_milestone_id_error(target_id):
+        print(f"[ERROR] {invalid}", file=sys.stderr)
+        return 2
     item = find_item(data, target_id)
     if not item:
         print(f"[ERROR] Milestone not found: {target_id}", file=sys.stderr)
         return 2
 
-    mismatch = branch_mismatch(workdir, data.get("branch"))
+    mismatch = ledger_binding_error(workdir, data)
     if mismatch:
         print(mismatch, file=sys.stderr)
         return 2
@@ -250,6 +268,7 @@ def cmd_start(args: argparse.Namespace) -> int:
     item["eval_commit"] = None
     item["commit_tree"] = None
     data["active_milestone_id"] = item["id"]
+    record_ledger_binding(workdir, data)
     save_ledger(data, workdir)
     print(f"[OK] Started '{item['id']}' (passes=false, cleared stale receipts).")
     return 0
@@ -272,6 +291,9 @@ def cmd_amend_scope(args: argparse.Namespace) -> int:
     data, err = load_ledger(workdir)
     if err or not data:
         print(f"[ERROR] {err or 'Ledger not initialized.'}", file=sys.stderr)
+        return 2
+    if invalid := invalid_milestone_id_error(args.milestone):
+        print(f"[ERROR] {invalid}", file=sys.stderr)
         return 2
     item = find_item(data, args.milestone)
     if not item:
@@ -499,15 +521,19 @@ def cmd_eval_pass(args: argparse.Namespace) -> int:
     if err or not data:
         print(f"[ERROR] {err or 'Ledger not initialized.'}", file=sys.stderr)
         return 2
-    mismatch = branch_mismatch(workdir, data.get("branch"))
+    mismatch = ledger_binding_error(workdir, data)
     if mismatch:
         print(mismatch, file=sys.stderr)
         return 2
     if getattr(args, "all", False):
         return _eval_pass_all(workdir, data, args)
-    item = find_item(data, args.milestone)
+    item_id = (args.milestone or "").strip()
+    if invalid := invalid_milestone_id_error(item_id):
+        print(f"[ERROR] {invalid}", file=sys.stderr)
+        return 2
+    item = find_item(data, item_id)
     if not item:
-        print(f"[ERROR] Milestone not found: {args.milestone}", file=sys.stderr)
+        print(f"[ERROR] Milestone not found: {item_id}", file=sys.stderr)
         return 2
 
     verdict = args.verdict.strip().upper()
@@ -546,6 +572,9 @@ def cmd_pause(args: argparse.Namespace) -> int:
 
     target_id = (args.milestone or "").strip()
     if target_id:
+        if invalid := invalid_milestone_id_error(target_id):
+            print(f"[ERROR] {invalid}", file=sys.stderr)
+            return 2
         item = find_item(data, target_id)
         if not item:
             print(f"[ERROR] Milestone not found: {target_id}", file=sys.stderr)
@@ -609,56 +638,73 @@ def cmd_resume(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_close(args: argparse.Namespace) -> int:
-    workdir = _workdir(args)
-    data, err = load_ledger(workdir)
-    if err or not data:
-        print(f"[ERROR] {err or 'Ledger not initialized.'}", file=sys.stderr)
-        return 2
+def _incomplete_close_message(items: list[dict[str, Any]], passed: int, total: int) -> str:
+    incomplete = []
+    for i in items:
+        if not item_passed(i):
+            st = str(i.get("status") or "pending").upper()
+            incomplete.append(f"{i.get('id')}: status={st}, eval={i.get('eval_verdict') or '-'}")
+    detail = f" ({'; '.join(incomplete)})" if incomplete else ""
+    return (
+        f"[BLOCKED] Cannot close ledger: {passed}/{total} milestones passed{detail}. "
+        "Complete remaining milestones or pass --force to close an incomplete ledger."
+    )
 
-    items = get_items(data)
-    total = len(items)
-    passed = sum(1 for i in items if item_passed(i))
-    force = bool(getattr(args, "force", False))
 
-    if not (total > 0 and passed == total):
-        if not force:
-            incomplete = []
-            for i in items:
-                if not item_passed(i):
-                    st = str(i.get("status") or "pending").upper()
-                    ev = i.get("eval_verdict") or "-"
-                    incomplete.append(f"{i.get('id')}: status={st}, eval={ev}")
-            detail = f" ({'; '.join(incomplete)})" if incomplete else ""
-            print(
-                f"[BLOCKED] Cannot close ledger: {passed}/{total} milestones passed{detail}. "
-                "Complete remaining milestones or pass --force to close an incomplete ledger.",
-                file=sys.stderr,
-            )
-            return 1
-        # Explicit --force escape hatch: seal the ledger but record that it was forced.
-        data["status"] = "closed"
-        data["closed_at"] = now_iso()
-        sha = head_sha(workdir)
-        if sha:
-            data["closed_sha"] = sha
-        data["active_milestone_id"] = None
-        data["forced"] = True
-        reason = (getattr(args, "reason", None) or "").strip()
-        if reason:
-            data["close_reason"] = reason
-        save_ledger(data, workdir)
-        print(f"[WARN] Force-closed incomplete ledger ({passed}/{total} passed).")
-        return 0
-
+def _seal_ledger(
+    workdir: pathlib.Path, data: dict[str, Any], *, forced: bool, reason: str
+) -> str | None:
+    """Seal the ledger as closed and persist it; return the recorded HEAD sha."""
     data["status"] = "closed"
     data["closed_at"] = now_iso()
     sha = head_sha(workdir)
     if sha:
         data["closed_sha"] = sha
     data["active_milestone_id"] = None
+    if forced:
+        data["forced"] = True
+        if reason:
+            data["close_reason"] = reason
     save_ledger(data, workdir)
+    return sha
+
+
+def _emit_handoff_advisory(workdir: pathlib.Path) -> None:
+    """Remind the operator to refresh a stale `.dfs/handoff.md` (never modifies it)."""
+    warning = stale_handoff_warning(workdir)
+    if warning:
+        print(warning, file=sys.stderr)
+
+
+def cmd_close(args: argparse.Namespace) -> int:
+    workdir = _workdir(args)
+    data, err = load_ledger(workdir)
+    if err or not data:
+        print(f"[ERROR] {err or 'Ledger not initialized.'}", file=sys.stderr)
+        return 2
+    force = bool(getattr(args, "force", False))
+    if str(data.get("status") or "").strip().lower() != "closed":
+        mismatch = ledger_binding_error(workdir, data)
+        if mismatch:
+            print(mismatch, file=sys.stderr)
+            return 2
+
+    items = get_items(data)
+    total = len(items)
+    passed = sum(1 for i in items if item_passed(i))
+    if not (total > 0 and passed == total):
+        if not force:
+            print(_incomplete_close_message(items, passed, total), file=sys.stderr)
+            return 1
+        # Explicit --force escape hatch: seal the ledger but record that it was forced.
+        _seal_ledger(workdir, data, forced=True, reason=(getattr(args, "reason", None) or "").strip())
+        print(f"[WARN] Force-closed incomplete ledger ({passed}/{total} passed).")
+        _emit_handoff_advisory(workdir)
+        return 0
+
+    sha = _seal_ledger(workdir, data, forced=False, reason="")
     print(f"[OK] Closed ledger (status=closed, sha={sha or 'none'}).")
+    _emit_handoff_advisory(workdir)
     return 0
 
 

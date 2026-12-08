@@ -296,10 +296,13 @@ def _archives(repo: pathlib.Path) -> list[pathlib.Path]:
 
 
 def test_ledger_init_archives_closed_ledger(git_repo: pathlib.Path, capsys: pytest.CaptureFixture[str]) -> None:
+    # Close on the ledger's own branch: cross-branch mutation is rejected by the binding guard.
+    assert git(git_repo, "checkout", "-b", "feat/old").returncode == 0
     assert run_cli_inproc(
         ["-C", str(git_repo), "ledger", "init", "--milestones", "M1", "--branch", "feat/old"], capsys
     )[0] == 0
     assert run_cli_inproc(["-C", str(git_repo), "ledger", "close", "--force"], capsys)[0] == 0
+    assert git(git_repo, "checkout", "main").returncode == 0
 
     rc, out, err = run_cli_inproc(["-C", str(git_repo), "ledger", "init", "--milestones", "M2"], capsys)
     assert rc == 0, err

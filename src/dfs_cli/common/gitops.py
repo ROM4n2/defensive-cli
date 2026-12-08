@@ -38,8 +38,11 @@ def toplevel(target: pathlib.Path) -> pathlib.Path | None:
 
 
 def git_dir(target: pathlib.Path) -> pathlib.Path | None:
-    """Return resolved absolute `.git` directory for `target`, or None."""
-    proc = run_git(target, "rev-parse", "--absolute-git-dir")
+    """Return resolved absolute git directory for `target`, or None."""
+    proc = run_git(target, "rev-parse", "--path-format=absolute", "--git-dir")
+    if proc.returncode != 0 or not proc.stdout.strip():
+        # Older Git releases lack --path-format; --absolute-git-dir is the stable fallback.
+        proc = run_git(target, "rev-parse", "--absolute-git-dir")
     if proc.returncode != 0 or not proc.stdout.strip():
         return None
     try:
@@ -54,6 +57,27 @@ def current_branch(target: pathlib.Path) -> str | None:
     if proc.returncode != 0:
         return None
     return proc.stdout.strip() or None
+
+
+DETACHED_LABEL = "DETACHED"
+_DETACHED_ALIASES = frozenset({"DETACHED", "HEAD", "(DETACHED)"})
+
+
+def branch_label(target: pathlib.Path) -> str:
+    """Return the current branch name, or `DETACHED` on a detached HEAD / non-repo."""
+    return current_branch(target) or DETACHED_LABEL
+
+
+def is_detached_label(value: str | None) -> bool:
+    """True when `value` is one of the accepted detached-HEAD spellings."""
+    return str(value or "").strip().upper() in _DETACHED_ALIASES
+
+
+def branch_labels_match(left: str | None, right: str | None) -> bool:
+    """Compare branch labels, treating detached-HEAD synonyms as equal."""
+    if str(left or "").strip() == str(right or "").strip():
+        return True
+    return is_detached_label(left) and is_detached_label(right)
 
 
 def head_sha(target: pathlib.Path) -> str | None:

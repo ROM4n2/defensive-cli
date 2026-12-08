@@ -13,8 +13,8 @@ import stat
 from collections.abc import Iterator
 from typing import Any
 
-from ..common.fsio import atomic_replace
-from ..common.gitops import run_git, run_git_bytes
+from ..common.fsio import write_text
+from ..common.gitops import branch_label, branch_labels_match, git_dir, run_git, run_git_bytes
 
 LEDGER_REL_PATH = pathlib.Path(".dfs") / "ledger.json"
 ARCHIVE_REL_DIR = pathlib.Path(".dfs") / "archive"
@@ -23,6 +23,10 @@ CONTRACT_FILENAMES = {".dfs/ledger.json", "contract.json", ".dfs/contract.json"}
 SCHEMA_VERSION = "4.0.0"
 SUMMARY_CHAR_CAP = 200
 PASS_VERDICTS = {"PASS", "CLEAN PASS", "CLEAN_PASS"}
+# Wave-namespaced IDs (`M0-1`, `D1-2`) extend the flat `M1` / `D1` form; `Task-<n>` is what
+# `parse_plan_markdown` emits for `## Task <n>` headings, so it stays allowlisted.
+MILESTONE_ID_RE = re.compile(r"^(?:M|D|Task-)\d+(?:-\d+)?$", re.IGNORECASE)
+MILESTONE_ID_HINT = "M1, M0-1, D1, D0-1, or Task-<n>"
 
 
 def now_iso() -> str:
@@ -52,15 +56,81 @@ def sha256_text(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8", errors="replace")).hexdigest()[:16]
 
 
+def is_valid_milestone_id(raw: str | None) -> bool:
+    """True when `raw` matches the milestone-ID allowlist (no separators, spaces, or traversal)."""
+    return bool(MILESTONE_ID_RE.match(str(raw or "").strip()))
+
+
+def invalid_milestone_id_error(raw: str | None) -> str | None:
+    """Return a bare diagnostic for an unsafe/unlisted milestone ID, else None."""
+    value = str(raw or "").strip()
+    if not value:
+        return "Milestone ID must not be empty."
+    if is_valid_milestone_id(value):
+        return None
+    return (
+        f"Invalid milestone ID {value!r}: expected {MILESTONE_ID_HINT}. "
+        "IDs allow only letters, digits, and single hyphens (no path separators, "
+        "spaces, or '..' segments), so they can never escape the .dfs/ directory."
+    )
+
+
+def normalize_git_dir(raw: str | pathlib.Path | None) -> str:
+    """Return an absolute, symlink-resolved, case-normalized git-dir string for comparison."""
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    try:
+        resolved = pathlib.Path(text).expanduser().resolve()
+    except OSError:
+        resolved = pathlib.Path(text).absolute()
+    return os.path.normcase(str(resolved))
+
+
+def worktree_git_dir(workdir: pathlib.Path) -> str:
+    """Return the normalized absolute git directory of `workdir` (`''` when unresolvable)."""
+    resolved = git_dir(workdir)
+    return normalize_git_dir(resolved) if resolved is not None else ""
+
+
 def branch_mismatch(workdir: pathlib.Path, expected: str | None) -> str | None:
     expected = str(expected or "").strip()
     if not expected:
         return None
-    proc = run_git(workdir, "rev-parse", "--abbrev-ref", "HEAD")
-    current = proc.stdout.strip() or "HEAD"
-    if current == expected:
+    current = branch_label(workdir)
+    if branch_labels_match(current, expected):
         return None
-    return f"[BRANCH_MISMATCH] Ledger expects branch '{expected}', current HEAD is '{current}'."
+    return (
+        f"[BRANCH_MISMATCH] Ledger expects branch '{expected}', current HEAD is '{current}'. "
+        "Ledger state is never rebound automatically; switch back or re-init the ledger."
+    )
+
+
+def ledger_binding_error(workdir: pathlib.Path, data: dict[str, Any] | None) -> str | None:
+    """Hard-fail when `.dfs/ledger.json` belongs to another worktree or branch (never rebinds)."""
+    if not data:
+        return None
+    recorded_dir = str(data.get("worktree_git_dir") or "").strip()
+    if recorded_dir:
+        current_dir = worktree_git_dir(workdir)
+        if current_dir and normalize_git_dir(recorded_dir) != current_dir:
+            return (
+                "[WORKTREE_MISMATCH] .dfs/ledger.json belongs to another git worktree "
+                f"(recorded={recorded_dir}; current={current_dir}). .dfs/ must NOT be shared across "
+                "git worktrees (for example via junction/symlink); give each worktree its own "
+                ".dfs/ directory."
+            )
+    return branch_mismatch(workdir, data.get("branch"))
+
+
+def record_ledger_binding(workdir: pathlib.Path, data: dict[str, Any]) -> None:
+    """Fill (never overwrite) the ledger's branch and worktree binding before a state write."""
+    if not str(data.get("branch") or "").strip():
+        data["branch"] = branch_label(workdir)
+    if not str(data.get("worktree_git_dir") or "").strip():
+        current_dir = worktree_git_dir(workdir)
+        if current_dir:
+            data["worktree_git_dir"] = current_dir
 
 
 def milestone_base_sha(data: dict[str, Any], item: dict[str, Any]) -> str | None:
@@ -271,10 +341,10 @@ def load_ledger(workdir: pathlib.Path | None = None) -> tuple[dict[str, Any] | N
 
 
 def save_ledger(data: dict[str, Any], workdir: pathlib.Path | None = None) -> None:
+    """Persist `.dfs/ledger.json` atomically as UTF-8 with LF-only newlines."""
     l_path = get_ledger_path(workdir)
     data["last_updated"] = now_iso()
-    payload = (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
-    atomic_replace(l_path, payload)
+    write_text(l_path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
 
 
 def get_items(data: dict[str, Any]) -> list[dict[str, Any]]:
@@ -431,6 +501,9 @@ def parse_spec_json(
     for idx, entry in enumerate(raw_items, 1):
         if not isinstance(entry, dict) or not entry.get("id"):
             return None, f"spec milestone #{idx} must be an object with non-empty 'id'"
+        invalid = invalid_milestone_id_error(str(entry["id"]))
+        if invalid:
+            return None, f"spec milestone #{idx}: {invalid}"
         milestones.append(
             make_milestone(
                 m_id=str(entry["id"]),

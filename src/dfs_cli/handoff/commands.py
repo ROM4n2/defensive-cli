@@ -4,11 +4,19 @@ from __future__ import annotations
 import argparse
 import json
 import pathlib
-import re
 import sys
 
+from ..common.frontmatter import parse_frontmatter
 from ..common.fsio import atomic_replace
-from ..common.gitops import current_branch, head_sha, is_ignored, is_tracked, toplevel
+from ..common.gitops import (
+    branch_label,
+    branch_labels_match,
+    current_branch,
+    head_sha,
+    is_ignored,
+    is_tracked,
+    toplevel,
+)
 from ..ledger.store import active_milestone_id, ledger_state_label, load_ledger
 
 HANDOFF_REL = pathlib.Path(".dfs") / "handoff.md"
@@ -23,17 +31,30 @@ def _resolve_root(args: argparse.Namespace) -> pathlib.Path | None:
     return toplevel(target)
 
 
-def _parse_frontmatter(text: str) -> dict[str, str]:
-    m = re.match(r"^---\n(.*?)\n---(?:\n|$)", text.replace("\r\n", "\n"), re.S)
-    if not m:
-        return {}
-    out: dict[str, str] = {}
-    for line in m.group(1).splitlines():
-        if ":" not in line:
-            continue
-        k, v = line.split(":", 1)
-        out[k.strip()] = v.strip().strip('"').strip("'")
-    return out
+def stale_handoff_warning(root: pathlib.Path) -> str | None:
+    """Return a one-line advisory when `.dfs/handoff.md` disagrees with the live branch/HEAD."""
+    path = root / HANDOFF_REL
+    if not path.is_file():
+        return None
+    try:
+        meta = parse_frontmatter(path.read_text(encoding="utf-8", errors="replace"))
+    except OSError:
+        return None
+    live_branch = branch_label(root)
+    live_sha = (head_sha(root) or "").strip().lower()
+    reasons: list[str] = []
+    recorded_branch = (meta.get("branch") or "").strip()
+    if recorded_branch and not branch_labels_match(recorded_branch, live_branch):
+        reasons.append(f"branch {recorded_branch} != {live_branch}")
+    recorded_sha = (meta.get("head_sha") or "").strip().lower()
+    if recorded_sha and recorded_sha != "none" and live_sha and not live_sha.startswith(recorded_sha):
+        reasons.append(f"head_sha {recorded_sha[:7]} != {live_sha[:7]}")
+    if not reasons:
+        return None
+    return (
+        f"[ADVISORY] .dfs/handoff.md looks stale ({'; '.join(reasons)}); "
+        "refresh it with dfs-handoff."
+    )
 
 
 def cmd_handoff_rotate(args: argparse.Namespace) -> int:
@@ -108,7 +129,7 @@ def cmd_handoff_verify(args: argparse.Namespace) -> int:
     if not is_ignored(root, handoff_rel_posix):
         issues.append(f"{handoff_rel_posix} is not ignored by git (add .dfs/ to .git/info/exclude)")
 
-    fm = _parse_frontmatter(handoff_path.read_text(encoding="utf-8", errors="replace"))
+    fm = parse_frontmatter(handoff_path.read_text(encoding="utf-8", errors="replace"))
     expected_sha = head_sha(root) or "none"
     branch = current_branch(root) or "detached"
     expected_milestone = ledger_state_label(ledger_data, branch)
