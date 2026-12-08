@@ -1,3 +1,3 @@
-"""DFS v4.0 standalone CLI package."""
+"""DFS v4.1 standalone CLI package."""
 
-__version__ = "4.0.0"
+__version__ = "4.1.0"

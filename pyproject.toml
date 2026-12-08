@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "dfs-cli"
-version = "4.0.0"
+version = "4.1.0"
 description = "Deterministic engineering governance, contract ledger, anti-leak, and fail-closed Git hook runtime for AI coding agents (DFS v4.0)"
 readme = "README.md"
 requires-python = ">=3.11"

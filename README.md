@@ -4,7 +4,8 @@
 
 **面向 AI 编码代理的确定性工程治理、契约账本与 Fail-Closed 钩子运行时**
 
-[![Version](https://img.shields.io/badge/version-v4.0.0-blue?style=flat-square)](https://github.com/ROM4n2/defensive-cli/releases/tag/v4.0.0)
+[![Version](https://img.shields.io/badge/version-v4.1.0-blue?style=flat-square)](https://github.com/ROM4n2/defensive-cli/releases/tag/v4.1.0)
+[![Changelog](https://img.shields.io/badge/changelog-v4.1.0-lightgrey?style=flat-square)](CHANGELOG.md)
 [![Python](https://img.shields.io/badge/python-3.11%2B%20%7C%20Zero%20External%20Deps-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-MIT-green?style=flat-square)](https://opensource.org/licenses/MIT)
 [![Companion](https://img.shields.io/badge/companion-defensive--skills-6e40c9?style=flat-square)](https://github.com/ROM4n2/defensive-skills)
