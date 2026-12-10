@@ -1,4 +1,4 @@
-"""Staged pre-commit anti-leak check (`dfs-cli leak-check --staged`)."""
+"""Staged pre-commit anti-leak layer (`dfs-cli check --mode pre-commit`)."""
 from __future__ import annotations
 
 import pathlib

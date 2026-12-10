@@ -1,4 +1,4 @@
-"""Pre-push anti-leak check (`dfs-cli leak-check --push`) with move exemption and fail-closed budget."""
+"""Pre-push anti-leak layer (`dfs-cli check --mode pre-push`) with move exemption and fail-closed budget."""
 from __future__ import annotations
 
 import pathlib
