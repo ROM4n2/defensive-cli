@@ -101,10 +101,8 @@ def format_user_message(case: dict[str, Any]) -> str:
     sig = case.get("repo_signals", {})
     branch = sig.get("branch", "main")
     has_plan = str(bool(sig.get("has_plan", False))).lower()
-    has_ledger = str(bool(sig.get("has_ledger", False))).lower()
-    parts = [f"branch={branch}", f"has_plan={has_plan}", f"has_ledger={has_ledger}"]
-    if sig.get("ledger_status"):
-        parts.append(f"ledger_status={sig['ledger_status']}")
+    has_receipt = str(bool(sig.get("has_receipt", False))).lower()
+    parts = [f"branch={branch}", f"has_plan={has_plan}", f"has_receipt={has_receipt}"]
     return f"[Repo Context: {', '.join(parts)}]\n\n{case['prompt']}"
 
 

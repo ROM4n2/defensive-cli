@@ -24,7 +24,7 @@ BANNED_TERMS: tuple[str, ...] = (
     "coding-vault-search",  # dfs-leak-ignore
     "vault_exec_state.py",
 )
-TWO_WORD_NAMESPACES = frozenset({"ledger", "repo", "ship", "handoff"})
+TWO_WORD_NAMESPACES = frozenset({"handoff"})
 CJK_RE = re.compile(r"[\u4e00-\u9fff\u3400-\u4dbf\u3000-\u303f\uff00-\uffef]")
 MD_LINK_RE = re.compile(r"\[[^\]]+\]\(([^)\s]+)\)")
 CLI_REF_RE = re.compile(r"\bdfs-cli\s+([a-z][a-z-]*)(?:\s+([a-z][a-z-]*))?")
