@@ -1,0 +1,122 @@
+"""`dfs-cli install`: overlay hook mounting, zero vendoring, agent Stop hook wiring."""
+from __future__ import annotations
+
+import json
+import pathlib
+
+import pytest
+
+from conftest import git, init_git_repo, run_cli_inproc
+
+
+def _install(repo: pathlib.Path, capsys: pytest.CaptureFixture[str], *extra: str):
+    return run_cli_inproc(["install", "--target", str(repo), *extra], capsys)
+
+
+def _hook(repo: pathlib.Path) -> pathlib.Path:
+    return repo / ".git" / "dfs-hooks" / "pre-commit"
+
+
+def test_install_mounts_overlay_hook_and_chains_upstream(
+    tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = init_git_repo(tmp_path / "install_repo")
+    upstream = repo / ".githooks" / "pre-commit"
+    upstream.parent.mkdir()
+    upstream.write_bytes(b"#!/usr/bin/env sh\nexit 0\n")
+    git(repo, "add", ".githooks/pre-commit")
+    git(repo, "commit", "-m", "chore: upstream hook")
+
+    rc, out, err = _install(repo, capsys)
+    assert rc == 0, err
+    assert "core.hooksPath" in out
+
+    hook = _hook(repo)
+    body = hook.read_bytes()
+    assert b"\r\n" not in body
+    text = body.decode("utf-8")
+    assert "check --mode pre-commit" in text
+    assert "__UPSTREAM_HOOK__" not in text and "__DFS_CLI_BIN__" not in text
+    assert ".githooks/pre-commit" in text.replace("\\", "/")
+
+    hooks_path = git(repo, "config", "--get", "core.hooksPath").stdout.strip()
+    assert hooks_path == ".git/dfs-hooks"
+
+    exclude = (repo / ".git" / "info" / "exclude").read_text(encoding="utf-8")
+    assert ".dfs/" in exclude and ".worktrees/" in exclude
+    attributes = (repo / ".git" / "info" / "attributes").read_text(encoding="utf-8")
+    assert ".githooks/** text eol=lf" in attributes
+
+
+def test_install_vendors_no_scripts_into_the_repository(
+    tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = init_git_repo(tmp_path / "no_vendor")
+    assert _install(repo, capsys)[0] == 0
+    assert not (repo / "scripts").exists()
+    assert git(repo, "status", "--porcelain").stdout.strip() == ""
+
+
+def test_install_print_only_emits_the_stop_snippet(
+    tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = init_git_repo(tmp_path / "print_only")
+    rc, out, err = _install(repo, capsys, "--print")
+    assert rc == 0, err
+    payload = json.loads(out)
+    commands = [hook["command"] for entry in payload["hooks"]["Stop"] for hook in entry["hooks"]]
+    assert commands == ["dfs-cli check --mode stop"]
+    assert not _hook(repo).exists()
+
+
+def test_install_writes_a_claude_stop_hook_idempotently(
+    tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = init_git_repo(tmp_path / "agent")
+    assert _install(repo, capsys, "--agent", "claude")[0] == 0
+
+    settings = repo / ".claude" / "settings.json"
+    payload = json.loads(settings.read_text(encoding="utf-8"))
+    stop_entries = payload["hooks"]["Stop"]
+    assert len(stop_entries) == 1
+    assert stop_entries[0]["hooks"][0]["command"] == "dfs-cli check --mode stop"
+
+    assert _install(repo, capsys, "--agent", "claude")[0] == 0
+    assert len(json.loads(settings.read_text(encoding="utf-8"))["hooks"]["Stop"]) == 1
+
+
+def test_install_preserves_existing_settings_and_rejects_broken_json(
+    tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = init_git_repo(tmp_path / "settings")
+    settings = repo / ".claude" / "settings.json"
+    settings.parent.mkdir()
+    settings.write_text(json.dumps({"model": "opus"}), encoding="utf-8")
+
+    assert _install(repo, capsys, "--agent", "claude")[0] == 0
+    payload = json.loads(settings.read_text(encoding="utf-8"))
+    assert payload["model"] == "opus"
+    assert payload["hooks"]["Stop"]
+
+    settings.write_text("{not json", encoding="utf-8")
+    rc, _, err = _install(repo, capsys, "--agent", "claude")
+    assert rc == 1
+    assert "not valid JSON" in err
+
+
+def test_install_dry_run_writes_nothing(tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]) -> None:
+    repo = init_git_repo(tmp_path / "dry")
+    rc, out, err = _install(repo, capsys, "--dry-run")
+    assert rc == 0, err
+    assert "[DRY]" in out
+    assert not _hook(repo).exists()
+    assert git(repo, "config", "--get", "core.hooksPath").returncode != 0
+
+
+def test_install_outside_git_blocks(tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]) -> None:
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    rc, _, err = _install(plain, capsys)
+    assert rc == 1
+    assert "not a Git repository" in err
+    assert "[NEXT]" in err

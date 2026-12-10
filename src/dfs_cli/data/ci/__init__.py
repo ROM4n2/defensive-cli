@@ -1,1 +1,0 @@
-"""Packaged CI workflow templates."""
