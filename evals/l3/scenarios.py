@@ -1,17 +1,25 @@
 """Deterministic L3 end-to-end scenarios exercising real dfs-cli subcommands."""
 from __future__ import annotations
 
+import json
 import pathlib
 import sys
 import tempfile
 import time
 from typing import Any, Callable
 
-from .harness import combined_output, init_repo, read_ledger, run_dfs, run_git
+from .harness import combined_output, init_repo, read_state, run_dfs, run_git
 
 
-def _unittest_cmd() -> str:
-    return f'"{sys.executable}" -B -m unittest discover -s tests'
+def _py(test_engine: str = "-m unittest discover -s tests") -> str:
+    return f'"{sys.executable}" {test_engine}'
+
+
+def _write_gate_config(repo: pathlib.Path, test_command: list[str], extra: str = "") -> None:
+    lines = ["[tests]", f"command = {json.dumps(test_command)}"]
+    if extra:
+        lines.append(extra)
+    (repo / ".dfs.toml").write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
 
 
 def _write_sample_app(repo: pathlib.Path) -> None:
@@ -32,156 +40,137 @@ def _write_sample_app(repo: pathlib.Path) -> None:
     )
 
 
-def _setup_milestone_repo(
-    repo: pathlib.Path,
-    branch: str,
-    files_allow: str,
-    test_cmd: str,
-) -> None:
+def _prepared_repo(repo: pathlib.Path, extra: str = "") -> pathlib.Path:
+    """A repo with a real unittest suite wired through `.dfs.toml`, committed."""
     init_repo(repo)
-    assert run_git(repo, "checkout", "-b", branch).returncode == 0
-    r_init = run_dfs(
-        repo,
-        "ledger",
-        "init",
-        "--milestones",
-        "M1",
-        "--branch",
-        branch,
-        "--files-allow",
-        files_allow,
-        "--test-cmd",
-        test_cmd,
-    )
-    assert r_init.returncode == 0, combined_output(r_init)
-    r_start = run_dfs(repo, "ledger", "start", "--milestone", "M1")
-    assert r_start.returncode == 0, combined_output(r_start)
-
-
-def scenario_out_of_scope_blocked(repo: pathlib.Path) -> dict[str, Any]:
-    """Modifying a file outside files_allow must fail gate with SCOPE_VIOLATION."""
-    _setup_milestone_repo(repo, "feat/l3-scope", "allowed.py", _unittest_cmd())
-    (repo / "outside.py").write_text("x = 1\n", encoding="utf-8", newline="\n")
-
-    proc = run_dfs(repo, "gate", "--milestone", "M1")
-    out = combined_output(proc)
-    ledger = read_ledger(repo)
-    m1 = ledger["milestones"][0]
-
-    assert proc.returncode == 2, f"expected rc=2, got {proc.returncode}: {out}"
-    assert "SCOPE_VIOLATION" in out, out
-    assert m1["rework_count"] == 0
-    assert m1["passes"] is False
-    return {"detail": "gate blocked out-of-scope edit with rc=2 (SCOPE_VIOLATION)"}
-
-
-def scenario_missing_eval_and_recovery(repo: pathlib.Path) -> dict[str, Any]:
-    """Premature eval-pass/close/verify-stop block, then recover after gate + eval-pass."""
-    _setup_milestone_repo(repo, "feat/l3-recovery", "app.py,tests/test_app.py", _unittest_cmd())
     _write_sample_app(repo)
-    assert run_git(repo, "add", "app.py", "tests/test_app.py").returncode == 0
-    assert run_git(repo, "commit", "-m", "feat: add app and test").returncode == 0
-
-    r_eval_early = run_dfs(repo, "ledger", "eval-pass", "--milestone", "M1", "--verdict", "PASS", "--commit", "HEAD")
-    assert r_eval_early.returncode == 1, combined_output(r_eval_early)
-
-    r_close_early = run_dfs(repo, "ledger", "close")
-    assert r_close_early.returncode == 1, combined_output(r_close_early)
-    assert "[BLOCKED]" in combined_output(r_close_early)
-
-    r_stop_early = run_dfs(repo, "verify-stop")
-    stop_early_out = combined_output(r_stop_early)
-    assert r_stop_early.returncode == 2, stop_early_out
-    assert "[STOP_BLOCKED]" in stop_early_out, stop_early_out
-
-    r_gate = run_dfs(repo, "gate", "--milestone", "M1")
-    assert r_gate.returncode == 0, combined_output(r_gate)
-    assert "[GATE_PASS]" in combined_output(r_gate)
-
-    r_eval = run_dfs(repo, "ledger", "eval-pass", "--milestone", "M1", "--verdict", "PASS", "--commit", "HEAD")
-    assert r_eval.returncode == 0, combined_output(r_eval)
-
-    r_close = run_dfs(repo, "ledger", "close")
-    assert r_close.returncode == 0, combined_output(r_close)
-
-    r_stop = run_dfs(repo, "verify-stop")
-    assert r_stop.returncode == 0, combined_output(r_stop)
-
-    ledger = read_ledger(repo)
-    assert ledger["status"] == "closed"
-    assert ledger["milestones"][0]["passes"] is True
-    return {"detail": "premature close/stop blocked, recovered via gate -> eval-pass -> close -> verify-stop"}
+    _write_gate_config(repo, [sys.executable, "-m", "unittest", "discover", "-s", "tests"], extra)
+    assert run_git(repo, "add", "-A").returncode == 0
+    assert run_git(repo, "commit", "-m", "chore: wire gate").returncode == 0
+    return repo
 
 
-def _assert_hook_fails_closed(
-    repo: pathlib.Path, hook_name: str, expected_msg: str, *, chmod_x: bool
-) -> None:
+def scenario_stop_blocks_then_receipt_allows(repo: pathlib.Path) -> dict[str, Any]:
+    """A dirty tree blocks the Stop gate until `run` issues a matching tree-hash receipt."""
+    _prepared_repo(repo)
+    (repo / "app.py").write_text(
+        "def add(a: int, b: int) -> int:\n    return a + b\n\n\ndef sub(a, b):\n    return a - b\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+
+    r_stop = run_dfs(repo, "check", "--mode", "stop")
+    out = combined_output(r_stop)
+    assert r_stop.returncode == 1, out
+    assert "[BLOCK]" in out and "[NEXT]" in out, out
+    assert "verified tree" in out, out
+
+    r_run = run_dfs(repo, "run")
+    run_out = combined_output(r_run)
+    assert r_run.returncode == 0, run_out
+    assert "verified: " in run_out and "@ tree " in run_out, run_out
+    assert read_state(repo)["fail_count"] == 0
+
+    r_stop_after = run_dfs(repo, "check", "--mode", "stop")
+    assert r_stop_after.returncode == 0, combined_output(r_stop_after)
+    return {"detail": "stop blocked (rc=1), `run` issued a receipt, stop then allowed (rc=0)"}
+
+
+def scenario_empty_run_is_rejected(repo: pathlib.Path) -> dict[str, Any]:
+    """A green engine run that executes zero test cases must be rejected."""
     init_repo(repo)
-    r_init = run_dfs(repo, "repo", "init", "--target", str(repo), "--mode", "owned")
-    assert r_init.returncode == 0, combined_output(r_init)
+    (repo / "module.py").write_text("VALUE = 1\n", encoding="utf-8", newline="\n")
+    tests_dir = repo / "tests"
+    tests_dir.mkdir()
+    (tests_dir / "__init__.py").write_text("", encoding="utf-8", newline="\n")
+    _write_gate_config(repo, [sys.executable, "-m", "unittest", "discover", "-s", "tests"])
+    assert run_git(repo, "add", "-A").returncode == 0
+    assert run_git(repo, "commit", "-m", "chore: no tests yet").returncode == 0
 
-    hook = repo / ".githooks" / hook_name
-    hook.write_bytes(b"#!/usr/bin/env sh\nexit 0\n")
-    rel_hook = f".githooks/{hook_name}"
-    assert run_git(repo, "add", rel_hook).returncode == 0
-    if chmod_x:
-        assert run_git(repo, "update-index", "--chmod=+x", "--", rel_hook).returncode == 0
-
-    (repo / "benign.txt").write_text("benign\n", encoding="utf-8", newline="\n")
-    assert run_git(repo, "add", "benign.txt").returncode == 0
-
-    commit = run_git(repo, "commit", "-m", "probe")
-    commit_out = combined_output(commit)
-    assert commit.returncode != 0, f"expected commit failure, got rc=0: {commit_out}"
-    assert expected_msg in commit_out, commit_out
-
-    doc = run_dfs(repo, "repo", "doctor", "--target", str(repo), "--mode", "owned")
-    assert doc.returncode != 0, combined_output(doc)
+    r_run = run_dfs(repo, "run")
+    out = combined_output(r_run)
+    assert r_run.returncode == 1, out
+    assert "zero test cases" in out, out
+    return {"detail": "0-case engine run blocked with rc=1 and a two-line instruction"}
 
 
-def scenario_adopted_hook_fail_closed(repo: pathlib.Path) -> dict[str, Any]:
-    """Non-executable and legacy-orphan adopted hooks must fail closed."""
-    _assert_hook_fails_closed(
-        repo / "non_exec", "pre-commit.adopted", "not executable", chmod_x=False
+def scenario_skip_marker_and_protected_path_block(repo: pathlib.Path) -> dict[str, Any]:
+    """Newly added skip markers and edits to protected paths must both block."""
+    _prepared_repo(repo)
+    tests_dir = repo / "tests"
+    tests_dir.mkdir(exist_ok=True)
+    (tests_dir / "test_skipped.py").write_text(
+        "import unittest\n\n\n"
+        "class T(unittest.TestCase):\n"
+        "    @unittest.skip('later')\n"
+        "    def test_never(self) -> None:\n"
+        "        self.assertTrue(True)\n",
+        encoding="utf-8",
+        newline="\n",
     )
-    _assert_hook_fails_closed(
-        repo / "legacy_orphan", "pre-commit.dfsadopted", "Orphaned adopted hook", chmod_x=True
-    )
-    return {"detail": "non-executable and legacy-orphan adopted hooks both failed closed"}
+    r_skip = run_dfs(repo, "check", "--mode", "stop")
+    skip_out = combined_output(r_skip)
+    assert r_skip.returncode == 1, skip_out
+    assert "skip marker" in skip_out, skip_out
+
+    (tests_dir / "test_skipped.py").unlink()
+    workflows = repo / ".github" / "workflows"
+    workflows.mkdir(parents=True)
+    (workflows / "ci.yml").write_text("name: ci\n", encoding="utf-8", newline="\n")
+    r_protected = run_dfs(repo, "check", "--mode", "stop")
+    protected_out = combined_output(r_protected)
+    assert r_protected.returncode == 1, protected_out
+    assert "protected path modified" in protected_out, protected_out
+    return {"detail": "skip markers and protected paths blocked with rc=1"}
 
 
-def scenario_clean_happy_path_and_leak_check(repo: pathlib.Path) -> dict[str, Any]:
-    """Full happy path: gate -> eval-pass -> close -> verify-stop -> leak-check --staged."""
-    _setup_milestone_repo(repo, "feat/l3-happy", "app.py,tests/test_app.py", _unittest_cmd())
-    _write_sample_app(repo)
-    assert run_git(repo, "add", "app.py", "tests/test_app.py").returncode == 0
-    assert run_git(repo, "commit", "-m", "feat: implement add").returncode == 0
+def scenario_install_overlay_and_pre_commit_leak(repo: pathlib.Path) -> dict[str, Any]:
+    """`install` mounts an overlay hook; a staged secret blocks `check --mode pre-commit`."""
+    _prepared_repo(repo)
+    r_install = run_dfs(repo, "install")
+    assert r_install.returncode == 0, combined_output(r_install)
 
-    for cmd_args in (
-        ("gate", "--milestone", "M1"),
-        ("ledger", "eval-pass", "--milestone", "M1", "--verdict", "PASS", "--commit", "HEAD"),
-        ("ledger", "close"),
-        ("verify-stop",),
-    ):
-        proc = run_dfs(repo, *cmd_args)
-        assert proc.returncode == 0, f"{cmd_args} failed: {combined_output(proc)}"
+    hook = repo / ".git" / "dfs-hooks" / "pre-commit"
+    assert hook.is_file(), "overlay hook was not mounted"
+    assert b"check --mode pre-commit" in hook.read_bytes()
+    hooks_path = run_git(repo, "config", "--get", "core.hooksPath").stdout.strip()
+    assert hooks_path == ".git/dfs-hooks", hooks_path
+    assert not (repo / "scripts").exists(), "scripts must not be vendored"
 
-    (repo / "notes.md").write_text("# Clean Notes\nAll checks passed.\n", encoding="utf-8", newline="\n")
-    assert run_git(repo, "add", "notes.md").returncode == 0
-    r_leak = run_dfs(repo, "leak-check", "--staged")
-    assert r_leak.returncode == 0, combined_output(r_leak)
+    secret = "sk-" + "A" * 28
+    (repo / "creds.py").write_text(f"KEY = '{secret}'\n", encoding="utf-8", newline="\n")
+    assert run_git(repo, "add", "creds.py").returncode == 0
 
-    ledger = read_ledger(repo)
-    assert ledger["status"] == "closed"
-    assert ledger["milestones"][0]["passes"] is True
-    return {"detail": "gate + eval-pass + close + verify-stop + leak-check --staged exited 0"}
+    r_leak = run_dfs(repo, "check", "--mode", "pre-commit")
+    leak_out = combined_output(r_leak)
+    assert r_leak.returncode == 1, leak_out
+    assert "[LINE]" in leak_out and secret not in leak_out, leak_out
+    return {"detail": "overlay hook mounted (no vendoring); staged secret blocked pre-commit"}
+
+
+def scenario_handoff_rotate_verify(repo: pathlib.Path) -> dict[str, Any]:
+    """`handoff rotate` then `verify` round-trips on a private, ignored handoff file."""
+    _prepared_repo(repo)
+    exclude = repo / ".git" / "info" / "exclude"
+    exclude.write_text(exclude.read_text(encoding="utf-8") + ".dfs/\n", encoding="utf-8", newline="\n")
+
+    r_rotate = run_dfs(repo, "handoff", "rotate")
+    assert r_rotate.returncode == 0, combined_output(r_rotate)
+    header = (repo / ".dfs" / "handoff.md").read_text(encoding="utf-8")
+    assert "head_sha:" in header and "branch:" in header, header
+    assert "ledger_milestone" not in header, header
+
+    r_verify = run_dfs(repo, "handoff", "verify")
+    assert r_verify.returncode == 0, combined_output(r_verify)
+    return {"detail": "handoff rotate + verify exited 0 with a ledger-free frontmatter"}
 
 
 SCENARIOS: tuple[tuple[str, Callable[[pathlib.Path], dict[str, Any]]], ...] = (
-    ("out_of_scope_blocked", scenario_out_of_scope_blocked),
-    ("missing_eval_and_recovery", scenario_missing_eval_and_recovery),
-    ("adopted_hook_fail_closed", scenario_adopted_hook_fail_closed),
-    ("clean_happy_path_and_leak_check", scenario_clean_happy_path_and_leak_check),
+    ("stop_blocks_then_receipt_allows", scenario_stop_blocks_then_receipt_allows),
+    ("empty_run_is_rejected", scenario_empty_run_is_rejected),
+    ("skip_marker_and_protected_path_block", scenario_skip_marker_and_protected_path_block),
+    ("install_overlay_and_pre_commit_leak", scenario_install_overlay_and_pre_commit_leak),
+    ("handoff_rotate_verify", scenario_handoff_rotate_verify),
 )
 
 

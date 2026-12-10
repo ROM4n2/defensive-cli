@@ -66,10 +66,11 @@ def init_repo(path: pathlib.Path, *, branch: str = "main") -> pathlib.Path:
     return path
 
 
-def read_ledger(repo: pathlib.Path) -> dict[str, Any]:
-    """Read `.dfs/ledger.json` from `repo`."""
-    ledger_path = repo / ".dfs" / "ledger.json"
-    return json.loads(ledger_path.read_text(encoding="utf-8"))
+def read_state(repo: pathlib.Path) -> dict[str, Any]:
+    """Read `<git-dir>/dfs-state.json` from `repo` (the per-worktree receipt)."""
+    git_dir = run_git(repo, "rev-parse", "--absolute-git-dir").stdout.strip()
+    state_path = pathlib.Path(git_dir) / "dfs-state.json"
+    return json.loads(state_path.read_text(encoding="utf-8"))
 
 
 def combined_output(proc: subprocess.CompletedProcess[str]) -> str:
