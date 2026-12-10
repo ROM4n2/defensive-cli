@@ -19,6 +19,11 @@ HOOK_DIR_NAME = "dfs-hooks"
 HOOK_TEMPLATE = "pre-commit-overlay.sh"
 HOOKS_PATH_BACKUP_KEY = "dfs.hooksPathBackup"
 UPSTREAM_CANDIDATES = (".githooks", ".husky")
+# core.hooksPath redirects *every* hook, so the repo's own non-pre-commit hooks need a
+# forwarder in the overlay directory or they would silently stop running.
+FORWARDED_HOOKS = ("pre-push", "commit-msg", "prepare-commit-msg", "post-checkout",
+                   "post-merge", "post-rewrite", "pre-rebase")
+DFS_SCAFFOLD_MARKERS = ("repo-hook-version", "repo-gate-version")
 PRIVATE_EXCLUDES = (".dfs/", ".worktrees/")
 ATTRIBUTES_PIN = ".githooks/** text eol=lf"
 STOP_HOOK_COMMAND = "dfs-cli check --mode stop"
@@ -61,8 +66,17 @@ def _hook_dir_posix(root: pathlib.Path, gdir: pathlib.Path) -> str:
         return (gdir / HOOK_DIR_NAME).as_posix()
 
 
+def _is_dfs_scaffold(path: pathlib.Path) -> bool:
+    """True for a hook this tool injected earlier: chaining it would re-run dead logic."""
+    try:
+        head = path.read_bytes()[:400].decode("utf-8", errors="replace")
+    except OSError:
+        return False
+    return any(marker in head for marker in DFS_SCAFFOLD_MARKERS)
+
+
 def _detect_upstream(root: pathlib.Path, gdir: pathlib.Path) -> str | None:
-    """Find an existing pre-commit hook worth chaining to (never ours, never the default)."""
+    """Find the repo's own pre-commit worth chaining to (never ours, never a dead scaffold)."""
     ours = (gdir / HOOK_DIR_NAME).resolve()
     candidates: list[pathlib.Path] = []
     configured = gitops.hooks_path(root)
@@ -77,10 +91,34 @@ def _detect_upstream(root: pathlib.Path, gdir: pathlib.Path) -> str | None:
                 continue
         except OSError:
             pass
-        hook = directory / "pre-commit"
-        if hook.is_file():
-            return hook.resolve().as_posix()
+        for name in ("pre-commit", "pre-commit.adopted"):
+            hook = directory / name
+            if hook.is_file() and not _is_dfs_scaffold(hook):
+                return hook.resolve().as_posix()
     return None
+
+
+def _mirror_extra_hooks(root: pathlib.Path, gdir: pathlib.Path, *, dry_run: bool) -> list[str]:
+    """Drop a forwarder for each of the repo's own hooks that is not pre-commit."""
+    source = root / ".githooks"
+    if not source.is_dir():
+        return []
+    notes: list[str] = []
+    for name in FORWARDED_HOOKS:
+        hook = source / name
+        if not hook.is_file() or _is_dfs_scaffold(hook):
+            continue
+        if dry_run:
+            notes.append(f"would forward .githooks/{name}")
+            continue
+        body = '#!/usr/bin/env sh\n# dfs overlay forwarder\nexec "' + hook.resolve().as_posix() + '" "$@"\n'
+        write_bytes(gdir / HOOK_DIR_NAME / name, body.encode("utf-8"))
+        try:
+            os.chmod(gdir / HOOK_DIR_NAME / name, 0o755)
+        except OSError:
+            pass
+        notes.append(f"forwarding .githooks/{name}")
+    return notes
 
 
 def _ensure_lines(path: pathlib.Path, wanted: tuple[str, ...], header: str, *, dry_run: bool, noun: str) -> str | None:
@@ -200,6 +238,8 @@ def install(root: pathlib.Path, *, agent: str = "none", dry_run: bool = False, p
         raise InstallError(f"cannot resolve the Git directory for {root}")
 
     hooks_path, _upstream = _write_overlay_hook(root, gdir, dry_run=dry_run)
+    for note in _mirror_extra_hooks(root, gdir, dry_run=dry_run):
+        print(f"[OK] {note}")
     _apply_git_config(gdir, root, hooks_path, dry_run=dry_run)
 
     for note in install_stop_hook(root, agent, dry_run=dry_run):

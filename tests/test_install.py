@@ -48,6 +48,42 @@ def test_install_mounts_overlay_hook_and_chains_upstream(
     assert ".githooks/** text eol=lf" in attributes
 
 
+def test_install_chains_an_adopted_upstream_and_forwards_other_hooks(
+    tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = init_git_repo(tmp_path / "adopted")
+    hooks = repo / ".githooks"
+    hooks.mkdir()
+    adopted = hooks / "pre-commit.adopted"
+    adopted.write_bytes(b"#!/usr/bin/env sh\nexit 0\n")
+    (hooks / "pre-push").write_bytes(b"#!/usr/bin/env sh\nexit 0\n")
+    # A dead scaffold must never be chained, even if it is the only pre-commit in sight.
+    (hooks / "pre-commit").write_bytes(b"#!/usr/bin/env sh\n# repo-hook-version: 8\nexit 0\n")
+
+    rc, out, err = _install(repo, capsys)
+    assert rc == 0, err
+    body = _hook(repo).read_text(encoding="utf-8")
+    assert "pre-commit.adopted" in body.replace("\\", "/")
+    assert "repo-hook-version" not in body.split("UPSTREAM_HOOK=")[0].split("UPSTREAM_HOOK=")[-1]
+    assert "forwarding .githooks/pre-push" in out
+
+    forwarder = repo / ".git" / "dfs-hooks" / "pre-push"
+    assert forwarder.is_file()
+    assert "pre-push" in forwarder.read_text(encoding="utf-8").replace("\\", "/")
+
+
+def test_install_skips_a_dead_scaffold_upstream(tmp_path: pathlib.Path) -> None:
+    repo = init_git_repo(tmp_path / "scaffold_only")
+    hooks = repo / ".githooks"
+    hooks.mkdir()
+    (hooks / "pre-commit").write_bytes(b"#!/usr/bin/env sh\n# repo-gate-version: 3\nexit 0\n")
+
+    from dfs_cli.common import gitops
+    from dfs_cli.install import _detect_upstream
+
+    assert _detect_upstream(repo, gitops.git_dir(repo) or repo) is None
+
+
 def test_install_vendors_no_scripts_into_the_repository(
     tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
