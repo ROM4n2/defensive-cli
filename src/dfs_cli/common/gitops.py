@@ -1,8 +1,10 @@
 """Shared Git inspection and configuration helpers."""
 from __future__ import annotations
 
+import os
 import pathlib
 import subprocess
+import tempfile
 
 
 def run_git(target: pathlib.Path, *args: str, input_text: str | None = None) -> subprocess.CompletedProcess[str]:
@@ -162,3 +164,131 @@ def dirty_files(target: pathlib.Path, *, ignore_prefixes: tuple[str, ...] = (".d
             continue
         result.append(rel)
     return result, None
+
+
+def status_entries(target: pathlib.Path) -> list[tuple[str, str]] | None:
+    """Return `(status_code, path)` for every change vs HEAD, including untracked files.
+
+    `None` means Git itself failed — the caller must fail closed instead of treating an
+    unreadable worktree as clean.
+    """
+    proc = run_git(target, "status", "--porcelain", "-uall")
+    if proc.returncode != 0:
+        return None
+    entries: list[tuple[str, str]] = []
+    for raw in proc.stdout.splitlines():
+        if len(raw) < 4:
+            continue
+        code = raw[:2].strip() or raw[:2]
+        rel = raw[3:].strip()
+        if " -> " in rel:
+            rel = rel.split(" -> ", 1)[1].strip()
+        rel = rel.strip('"').replace("\\", "/")
+        while rel.startswith("./"):
+            rel = rel[2:]
+        if rel:
+            entries.append((code, rel))
+    return entries
+
+
+def diff_numstat(target: pathlib.Path, rev: str = "HEAD") -> tuple[int, int, int]:
+    """Return `(changed_files, added_lines, deleted_lines)` for `rev..worktree`."""
+    proc = run_git(target, "diff", "--numstat", rev)
+    if proc.returncode != 0:
+        proc = run_git(target, "diff", "--numstat", "--cached")
+    if proc.returncode != 0:
+        return 0, 0, 0
+    files = added = deleted = 0
+    for line in proc.stdout.splitlines():
+        parts = line.split("\t")
+        if len(parts) < 3:
+            continue
+        files += 1
+        if parts[0].isdigit():
+            added += int(parts[0])
+        if parts[1].isdigit():
+            deleted += int(parts[1])
+    return files, added, deleted
+
+
+def _consume_diff_line(raw: str, cursor: dict[str, object], out: list[tuple[str, int, str]]) -> None:
+    """Advance the (current file, next line number) cursor by one `--unified=0` diff line."""
+    if raw.startswith("+++ b/"):
+        cursor["file"] = raw[6:]
+        return
+    if raw.startswith("+++ "):
+        cursor["file"] = ""
+        return
+    if raw.startswith("@@"):
+        head = raw.split("+", 1)
+        num = head[1].split(" ", 1)[0].split(",", 1)[0] if len(head) == 2 else ""
+        cursor["line"] = int(num) if num.isdigit() else 0
+        return
+    if raw.startswith("+") and cursor["file"]:
+        out.append((str(cursor["file"]), int(cursor["line"]), raw[1:]))
+        cursor["line"] = int(cursor["line"]) + 1
+
+
+def _parse_added_lines(diff_text: str) -> list[tuple[str, int, str]]:
+    """Parse a `--unified=0` diff into `(path, lineno, text)` for added lines."""
+    out: list[tuple[str, int, str]] = []
+    cursor: dict[str, object] = {"file": "", "line": 0}
+    for raw in diff_text.splitlines():
+        _consume_diff_line(raw, cursor, out)
+    return out
+
+
+def _untracked_lines(target: pathlib.Path, entries: list[tuple[str, str]]) -> list[tuple[str, int, str]]:
+    out: list[tuple[str, int, str]] = []
+    for code, rel in entries:
+        path = target / rel
+        if code != "??" or not path.is_file():
+            continue
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        out.extend((rel, lineno, line) for lineno, line in enumerate(text.splitlines(), 1))
+    return out
+
+
+def added_lines(target: pathlib.Path, rev: str = "HEAD") -> list[tuple[str, int, str]]:
+    """Return `(path, lineno, text)` for lines added vs `rev` (unified=0 diff).
+
+    Untracked files are reported in full, because "not yet in Git" is exactly the state
+    in which a skipped test can slip in unnoticed.
+    """
+    proc = run_git(target, "diff", "--no-color", "--unified=0", "--no-renames", rev)
+    tracked = _parse_added_lines(proc.stdout) if proc.returncode == 0 else []
+    return tracked + _untracked_lines(target, status_entries(target) or [])
+
+
+def worktree_tree_hash(target: pathlib.Path) -> str | None:
+    """Hash the full worktree (tracked + untracked, ignored files excluded).
+
+    Uses a throwaway `GIT_INDEX_FILE` so the user's real index is never touched. The temp
+    path must NOT be pre-created: Git refuses a zero-byte index ("smaller than expected"),
+    so the file is only ever created by `git add` itself.
+    """
+    with tempfile.TemporaryDirectory(prefix="dfs-index-") as tmp_dir:
+        index_path = pathlib.Path(tmp_dir) / "index"
+        env = os.environ.copy()
+        env["GIT_INDEX_FILE"] = str(index_path)
+        add = subprocess.run(
+            ["git", "-C", str(target), "add", "-A"],
+            env=env,
+            capture_output=True,
+            check=False,
+        )
+        if add.returncode != 0:
+            return None
+        written = subprocess.run(
+            ["git", "-C", str(target), "write-tree"],
+            env=env,
+            capture_output=True,
+            check=False,
+        )
+        if written.returncode != 0:
+            return None
+        tree = written.stdout.decode("utf-8", "replace").strip()
+        return tree or None
