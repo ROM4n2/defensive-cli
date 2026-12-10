@@ -1,5 +1,58 @@
 # Changelog
 
+## v4.2.0 (2026-12-10)
+
+Structural slimming pass: the tool is now an invisible checkpoint with four commands and a
+binary exit contract. Published under a minor version at the maintainer's request — treat it as
+a breaking release and read the migration notes below before upgrading.
+
+### Breaking changes
+
+- **Removed commands**: `ledger *`, `gate`, `verify-stop`, `ship *`, `bench`, `repo *`, and the
+  top-level `leak-check`. Use `check --mode pre-commit` (was `leak-check --staged`) and
+  `check --mode pre-push` (was `leak-check --push`).
+- **Exit codes**: `0/1/2/3` collapsed to `0` (allow) / `1` (block or error), usage errors
+  included. Callers that tested `rc == 2` to detect a gate block must switch to `rc != 0`.
+- **Runtime state moved**: `.dfs/ledger.json` (worktree, trackable) is gone; receipts now live in
+  `<git-dir>/dfs-state.json`. Repos whose `core.hooksPath` still points at the removed
+  `.githooks/` proxy will find no hook at all — re-run `dfs-cli install` after upgrading.
+- **Removed vendoring**: `data/gates/`, the injected `.githooks/*` proxy, and
+  `scripts/check_repo_*.py` copies are gone. Hooks call the `dfs-cli` on `PATH`, so upgrading the
+  tool no longer requires re-vendoring scripts into every repository.
+
+### Added
+
+- `dfs-cli run [target]`: locked array-form test template (`shell=False`), path-only targets,
+  empty-run rejection (a green run with 0 executed cases is a failure), and a worktree tree-hash
+  receipt.
+- `dfs-cli check --mode stop|pre-commit|ci`: one progressive gate. `stop` enforces protected paths,
+  a diff budget, newly added skip markers, and receipt parity, with a bounded 3-strike stop directive.
+- `dfs-cli check --mode pre-push` (optional): the former pre-push anti-leak layer, reachable through
+  the same command surface.
+- Optional `.dfs.toml` (`[tests]`, `[gate]`, `[leak]`) with zero-config engine detection.
+- `[VACUOUS_TEST]` merged into the structure gate (empty `test_*` bodies).
+- `<git-dir>/dfs-state.json` receipts via a throwaway `GIT_INDEX_FILE`; per-worktree isolation.
+
+### Changed
+
+- Exit codes collapsed to `0` allow / `1` block, including usage errors.
+- Every blocking path prints exactly two lines: `[BLOCK]` cause, `[NEXT]` next action.
+- `hygiene` and `structure` are normal package modules; `repo gate`-style script vendoring is gone.
+- `install` mounts an overlay `pre-commit` hook that calls `dfs-cli check --mode pre-commit`
+  directly and chains existing hooks; it also prints/writes the agent Stop hook.
+- `handoff` is decoupled from the ledger: frontmatter carries only `head_sha` and `branch`.
+- Hygiene EOL pin is only enforced when the repo actually uses `.githooks`.
+
+### Removed
+
+- `ledger` (init/start/eval-pass/close/pause/resume/status/amend-scope/reset), `gate`, `verify-stop`.
+- `ship` (`ddl-lint`, `changelog`) and `bench`.
+- `repo` command family (`init`, `doctor`, `emit-ci`, `emit-checks`, `hygiene`, `structure`, `scan`,
+  `map-status`) and the top-level `leak-check` command.
+- `data/gates/` script forwarding layer, `repo/gates_cli.py`, `_install_owned_gates`, and
+  `# repo-gate-version` copy-overwrite logic.
+- `.dfs/ledger.json`, the four-step state machine, and the pre-emptive `files_allow` whitelist.
+
 ## v4.1.0 (2026-12-08)
 
 Minor release: contract-ledger and gate hardening, plus deterministic end-to-end evaluations.

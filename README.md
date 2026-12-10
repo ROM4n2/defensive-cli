@@ -2,10 +2,9 @@
 
 # defensive-cli (`dfs-cli`)
 
-**面向 AI 编码代理的确定性工程治理、契约账本与 Fail-Closed 钩子运行时**
+**面向 AI 编码代理的轻量渐进式门禁 —— 一扇几乎不消耗模型注意力的隐形安检门**
 
-[![Version](https://img.shields.io/badge/version-v4.1.0-blue?style=flat-square)](https://github.com/ROM4n2/defensive-cli/releases/tag/v4.1.0)
-[![Changelog](https://img.shields.io/badge/changelog-v4.1.0-lightgrey?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v4.2.0-blue?style=flat-square)](https://github.com/ROM4n2/defensive-cli/releases/tag/v4.2.0)
 [![Python](https://img.shields.io/badge/python-3.11%2B%20%7C%20Zero%20External%20Deps-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-MIT-green?style=flat-square)](https://opensource.org/licenses/MIT)
 [![Companion](https://img.shields.io/badge/companion-defensive--skills-6e40c9?style=flat-square)](https://github.com/ROM4n2/defensive-skills)
@@ -15,136 +14,157 @@
 </div>
 
 > [!NOTE]
-> **双层协同生态**：`defensive-cli`（`dfs-cli`）是 [**`ROM4n2/defensive-skills`**](https://github.com/ROM4n2/defensive-skills) 的确定性执行运行时。
-> - **独立使用（Standalone）**：在任意仓库中直接运行 `dfs-cli`，获取 Fail-Closed Git 钩子、暂存区/推送防泄漏扫描、契约账本、DDL 锁风险检查与仓库卫生门禁。
-> - **完整联动（Paired Mode）**：搭配 [`defensive-skills`](https://github.com/ROM4n2/defensive-skills)（`dfs-spec`、`dfs-plan`、`dfs-exec`、`dfs-debug`、`dfs-review`、`dfs-repo`、`dfs-ship`、`dfs-handoff`、`dfs-interview`），为 AI 编码代理强制执行端到端的需求、计划、TDD 与审查契约。
+> v4.2.0 是一次结构性轻量化重构：删除了 `ledger` 四步状态机、`ship`、`bench`、独立 `scan` 命令与脚本拷贝（vendoring）层。
+> 工具收敛为**四条命令**与**三层渐进式防线**，退出码统一为 `0`（放行）/ `1`（阻断）。
+> 该版本按维护者要求以 minor 号发布，但**不向后兼容**：升级前请阅读 [CHANGELOG 的 Breaking changes](CHANGELOG.md)。
 
 ---
 
-## 为什么选择 `defensive-cli`？
+## 设计信条
 
-纯提示词（Prompt-only）工作流依赖代理的“自觉遵守”，在长上下文或复杂多文件改动中极易发生范围漂移、虚假绿灯与敏感信息泄漏。`dfs-cli` 将约束下沉为退出码（Exit Code）驱动的确定性运行时：
-
-| 对比维度 | 纯提示词代理工作流 | DFS v4.0 确定性 Harness (`dfs-cli`) |
-|---|---|---|
-| **改动范围控制（Scope Enforcement）** | 仅靠口头约定，代理常顺手修改计划外文件 | 基于 `<base_sha>..HEAD`、暂存区、工作区与未跟踪文件的白名单校验（关闭重命名折叠，源/目标路径双检），越界即退出 `2` |
-| **测试完整性与防假绿（Anti-False-Green）** | 代理可能“自测通过”或跳过失败用例后继续提交 | `gate` 绑定 `HEAD^{tree}`、`content_sha` 与 `dirty` 状态；`eval-pass` 要求 `--commit` 可达且树哈希与洁净回执一致 |
-| **分支与状态机（Branch & State Machine）** | 状态散落在对话历史中，跨会话易丢失或误写主分支 | 集中管理于未跟踪私有区 `.dfs/ledger.json`（默认 `passes: false`），精确校验 `ledger.branch`，`rework_count >= rework_limit` 触发退出 `3` |
-| **Git 钩子链式接管（Git Hook Chaining）** | 覆盖已有钩子或静默跳过，缺少健康审计 | 支持 `overlay`（保留并串联 `.dfs/upstream-hooks.json` 上游钩子）与 `owned` 两种模式，且对不可执行或孤立钩子 Fail-Closed |
-| **密钥与路径泄漏防护（Leak Prevention）** | 依赖人工肉眼检查，易漏出密钥、PII 或本机绝对路径 | `leak-check --staged` 与 `--push` 结合时间预算与允许清单，拦截密钥、凭证、本机路径及容器/归档泄漏 |
-
----
-
-## 系统架构
-
-`defensive-skills` 负责语义层的意图路由与渐进式披露，`dfs-cli` 负责执行层的状态机、门禁回执与 Git 钩子拦截：
-
-```mermaid
-flowchart LR
-    Skills["defensive-skills<br/>(Intent Routing &amp; Progressive Disclosure)"] <-->|"JSON / Exit Codes (0,1,2,3)"| CLI["dfs-cli Runtime"]
-
-    subgraph CLI ["dfs-cli Deterministic Harness"]
-        direction TB
-        Ledger[".dfs/ledger.json<br/>State Machine &amp; Branch Lock"] --> Scope["&lt;base_sha&gt;..HEAD + Worktree<br/>files_allow Scope Guard"]
-        Scope --> Gate["gate &amp; eval-pass<br/>HEAD^{tree} Content-Bound Receipt"]
-        Gate --> Hooks["Fail-Closed Git Hooks<br/>(owned / overlay) &amp; leak-check"]
-    end
-```
+| 信条 | 落地方式 |
+|---|---|
+| **模型只需记住一件事** | 高频命令只有 `dfs-cli run`；其余由 Git 钩子与 Stop 钩子自动触发 |
+| **二元退出码** | 全线 `0` 放行 / `1` 阻断，没有需要背诵的退出码表 |
+| **阻断必带现场指令** | 每次阻断输出 `[BLOCK]`（失败原因）+ `[NEXT]`（下一步该执行什么）；达到重试上限时下达停机指令 |
+| **零配置可用** | 无 `.dfs.toml` 时按仓库特征探测引擎（`pytest -q` / `go test ./...` / `npm test`） |
+| **零外部运行时依赖** | 仅 Python 3.11+ 标准库（`tomllib`、`ast`、`subprocess`） |
+| **运行态不污染工作区** | 回执写入 `<git-dir>/dfs-state.json`，天然支持多 `git worktree` 并行 |
+| **只读树哈希** | 临时 `GIT_INDEX_FILE` + `git add -A` + `git write-tree`，绝不触碰用户暂存区 |
 
 ---
 
-## 5 分钟快速上手
+## 三层渐进式防线
 
-### 1. 安装（Python 3.11+，零外部运行时依赖）
+| 层 | 触发者 | 耗时 | 检查内容 |
+|---|---|---|---|
+| `check --mode stop` | Agent 的 `Stop` 钩子（默认） | 毫秒~秒 | 无改动直接放行；受保护路径、Diff 预算、新增跳测标记、树哈希回执核验；3 次连续阻断后停机 |
+| `check --mode pre-commit` | Git `pre-commit` 钩子 | 秒级 | 暂存区防泄漏、`.dfs/` 隔离、暂存区卫生（大小/行数/冲突/本机路径/AST/EOL） |
+| `check --mode ci` | 远端 CI | 全量 | 全量卫生、全图 Python AST 结构、仓库地图新鲜度、全量防泄漏 |
+
+---
+
+## 快速上手
 
 ```bash
-# 使用 uv 全局安装到 PATH
+# 安装（零外部运行时依赖）
 uv tool install git+https://github.com/ROM4n2/defensive-cli
 
-# 或从本地克隆以可编辑模式安装（开发推荐）
-git clone https://github.com/ROM4n2/defensive-cli.git
-cd defensive-cli
-uv tool install --editable .
+# 挂载 overlay pre-commit 钩子，并打印 Agent Stop 钩子配置
+dfs-cli install
+# 直接把 Stop 钩子写进 .claude/settings.json
+dfs-cli install --agent claude
 
-# 验证安装
-dfs-cli --version
-dfs-cli --help
+# Agent 唯一需要记住的高频命令：跑测试并签发树哈希回执
+dfs-cli run
+dfs-cli run tests/test_api.py
+
+# 收尾/提交前自检（钩子通常已自动调用）
+dfs-cli check --mode stop
+dfs-cli check --mode pre-commit
+dfs-cli check --mode ci
 ```
 
-### 2. 初始化仓库治理与防泄漏钩子
-
-```bash
-# 初始化 Fail-Closed Git 钩子与治理配置（默认 overlay 模式，保留现有钩子）
-dfs-cli repo init
-
-# 只读审计钩子链，并在临时沙箱执行合成密钥拦截探针
-dfs-cli repo doctor --verify
-
-# 手动扫描暂存区或待推送提交中的密钥、本机路径与 PII
-dfs-cli leak-check --staged
-dfs-cli leak-check --push
-```
-
-### 3. 驱动里程碑契约账本
-
-```bash
-# 在隔离分支初始化 .dfs/ledger.json（默认 passes: false）
-dfs-cli ledger init --milestones m1,m2 --branch feat/my-feature --test-cmd "pytest -q"
-
-# 启动里程碑、运行 0-token 机械门禁并记录只读评估结论
-dfs-cli ledger start --milestone m1
-dfs-cli gate --milestone m1
-dfs-cli ledger eval-pass --milestone m1 --verdict PASS --commit <head-sha>
-
-# 校验 Stop 钩子就绪状态并封存已完成的账本
-dfs-cli verify-stop
-dfs-cli ledger close
-```
-
-> [!IMPORTANT]
-> 所有运行时状态均存放在 `.dfs/` 私有目录（通过 `.git/info/exclude` 隔离，**不会**写入项目 `.gitignore` 或被 Git 跟踪），确保公共仓库保持零污染。
+`install` **不会**向目标仓库复制任何 Python 脚本：钩子直接调用环境中的 `dfs-cli`。
 
 ---
 
-## CLI 命令矩阵
+## 命令矩阵（全部命令）
 
-与 `CLI-CONTRACT.md` 保持严格同步的完整命令参考（全部支持 `-C <dir>` 全局目录切换）：
-
-| 命令域 | 命令与核心参数 | 消费方 | 核心职责 | 退出码 |
-|---|---|---|---|---|
-| **Ledger** | `dfs-cli ledger init (--spec-json \| --milestones --branch --files-allow --test-cmd [--gate-cmd] [--force])` | `dfs-plan`, `dfs-exec` | 初始化 `.dfs/ledger.json`；若已有已封存账本则自动归档至 `.dfs/archive/`，活跃未完成账本默认拒绝覆写 | `0` / `1` / `2` |
-| **Ledger** | `dfs-cli ledger start --milestone <id> [--reset-base --reason "<text>"]` | `dfs-exec` | 要求洁净工作区；锁定不可变 `base_sha`（仅 `--reset-base --reason` 可显式重置并审计） | `0` / `2` |
-| **Ledger** | `dfs-cli ledger amend-scope --milestone <id> --add-files <paths>` | `dfs-exec` | 显式扩展 `files_allow` 白名单；无新增则为 `[NOOP]`，修改已通过里程碑会重置评估状态 | `0` / `2` |
-| **Ledger** | `dfs-cli ledger eval-pass (--milestone <id> \| --all) --verdict PASS --commit <sha>` | `dfs-exec`, `dfs-review` | 记录只读评估结论；`--all` 校验洁净 `branch_gate.tree_hash` 并批量标记全部里程碑通过 | `0` / `1` / `2` |
-| **Ledger** | `dfs-cli ledger pause\|resume\|status\|close\|reset` | `dfs-exec`, `dfs-handoff`, `dfs-review` | 暂停里程碑、恢复上下文、查看 JSON/文本状态、封存已完成账本（`close`）或重置 | `0` / `1` / `2` |
-| **Gate** | `dfs-cli gate (--milestone <id> \| --all)` | `dfs-exec`, `dfs-review` | 校验分支与 `files_allow`（`--all` 要求洁净工作区并校验全部分支变更并集）；失败写入 `.dfs/logs/` | `0` / `1` / `2` / **`3`** |
-| **Stop Hook** | `dfs-cli verify-stop [--ci] [--hook-stdin]` | `dfs-exec` | Fail-Closed 拦截未验证的脏工作区或未通过的活跃里程碑（`--ci` 将阻断映射为 `1`） | `0` / `2` (`1`) |
-| **Repo** | `dfs-cli repo init [--target] [--mode overlay\|owned] [--dry-run] [--no-gates] [--adopt \| --force-hook] [--take-hooks-path]` | `dfs-repo` | 部署 Git 钩子与治理门禁；拒绝在子目录直接初始化 | `0` / `2` |
-| **Repo** | `dfs-cli repo doctor [--target] [--mode auto\|overlay\|owned] [--verify]` | `dfs-repo` | 只读审计钩子链与工具能力（`--verify` 在沙箱验证密钥拦截） | `0` / `1` / `2` |
-| **Repo** | `dfs-cli repo emit-ci --provider github` / `emit-checks` | `dfs-repo` | 向 `stdout` 输出可审查的 GitHub CI 门禁或可 source 的 shell 检查脚本 | `0` / `2` |
-| **Repo** | `dfs-cli repo hygiene\|structure [--staged \| --all] [--emit-baseline] [--ratchet-guard] [--json] [--explain]` | `dfs-repo` | 文件卫生（大小/行预算/本机路径/冲突标记/EOL/AST）与全图 Python AST 结构门禁 | `0` / `1` / `2` |
-| **Repo** | `dfs-cli repo scan --scan-dir <dir> [--no-check-defects] [--fail-fast] [--banned-pattern <re>]` | `dfs-repo` | 静态缺陷（如 `VACUOUS_TEST`）与硬编码本机路径扫描（0 目标退出 `2`） | `0` / `1` / `2` |
-| **Repo** | `dfs-cli repo map-status [--target] [--max-stale-commits 20]` | `dfs-repo` | 检查 `.dfs/repo-map.md` 的 `generated_at_sha` 距 `HEAD` 的提交偏移 | `0` / `1` / `2` |
-| **Anti-Leak** | `dfs-cli leak-check (--staged \| --push) [--allowlist .dfs/leak-allowlist] [--budget-s 180]` | `dfs-repo` | 拦截密钥、凭证、本机路径与敏感文件名/魔数（`--push` 读取 pre-push stdin 引用） | `0` / `1` / `2` |
-| **Ship** | `dfs-cli ship ddl-lint <sql_file> [--dialect auto\|mysql\|postgres]` | `dfs-ship` | 静态扫描 MySQL/Postgres DDL 锁风险与 Expand/Contract 规范 | `0` / `1` / `2` |
-| **Ship** | `dfs-cli ship changelog --version <X.Y.Z> [--write] [--version-file <path>]` | `dfs-ship` | 基于 Conventional Commits 生成变更日志草稿（默认 dry-run） | `0` / `2` |
-| **Bench** | `dfs-cli bench [--dir] [--lang auto\|go\|python\|cpp] [--race] [--bench <pattern>]` | `dfs-debug` | 多语言基准测试与数据竞争（`-race`）检测运行器 | `0` / `1` / `2` |
-| **Handoff** | `dfs-cli handoff rotate\|verify [--target]` | `dfs-handoff` | 原子轮转 `.dfs/handoff.md` -> `.dfs/handoff.prev.md` 并校验 `head_sha` 与排除状态 | `0` / `1` / `2` |
-
----
-
-## 严格退出码契约（Exit Code Matrix）
-
-| 退出码 | 语义 | 契约规则 |
+| 命令 | 关键参数 | 职责 |
 |---|---|---|
-| `0` | **Clean Pass** | 所有检查通过或操作 cleanly 完成。 |
-| `1` | **Deterministic Violation** | 门禁失败、结构/卫生违规、仓库地图过期、高危 DDL 锁风险或审计缺口，附带可定位的 `stderr` 诊断。 |
-| `2` | **Environment / Policy Block** | 参数错误、配置或账本损坏/缺失、分支不匹配（`[BRANCH_MISMATCH]`）、越界修改（`[SCOPE_VIOLATION]`）或 `verify-stop` 阻断；策略阻断**不**增加 `rework_count`。 |
-| `3` | **Hard Mechanical Escalation** | 仅由 `dfs-cli gate --milestone <id>` 在验证失败次数达到 `rework_count >= rework_limit`（默认 `2`）时触发，强制升级人工或架构重审。 |
+| `dfs-cli run [target]` | `target` 仅接受仓库内已存在的测试文件/目录/包路径 | 以锁定模板（参数数组、`shell=False`）执行测试；0 用例的“假绿”判定为失败；通过后签发 `<git-dir>/dfs-state.json` 回执 |
+| `dfs-cli check` | `--mode stop\|pre-commit\|ci\|pre-push`、`--only hygiene\|structure\|map-status\|leak`、`--emit-baseline`、`--ratchet-guard`、`--budget-s`、`--range` | 统一渐进式门禁；`pre-push` 为可选的推送前防泄漏层 |
+| `dfs-cli handoff rotate` | `--target`、`--json` | 原子轮转 `.dfs/handoff.md` → `.dfs/handoff.prev.md`，写入仅含 `head_sha`、`branch` 的新 frontmatter |
+| `dfs-cli handoff verify` | `--target` | 校验存在性、未被跟踪、已被忽略，且 frontmatter 与当前 `HEAD`/分支一致（支持短 SHA 前缀） |
+| `dfs-cli install` | `--target`、`--agent none\|claude`、`--dry-run`、`--print` | 以 overlay 模式串联已有钩子并挂载 `check --mode pre-commit`；输出/安装 Agent `Stop` 钩子 |
+
+---
+
+## 配置：可选 `.dfs.toml`
+
+无配置文件时全部使用仓库特征探测出的安全默认值。
+
+```toml
+# 锁定测试引擎（数组形式，始终 shell=False 执行）
+[tests]
+command = ["pytest", "-q"]
+fast_command = ["pytest", "-q", "-x"]     # 可选：run 无 target 时的快速分层
+                                            # 未配置时按 git diff 推导变更的测试文件
+
+[gate]
+protected_paths = [".github/workflows/**", ".dfs.toml", ".githooks/**", ".git/hooks/**"]
+max_files = 30                              # 相对 HEAD 的变更文件数上限
+max_changed_lines = 900                     # 相对 HEAD 的净增删行数上限
+max_stop_failures = 3                       # 连续阻断达到该次数即下达停机指令
+skip_markers = ["pytest.mark.skip", "pytest.mark.skipif", "@unittest.skip", "t.Skip("]
+map_max_stale_commits = 20                  # .dfs/repo-map.md 允许落后的提交数
+
+[leak]
+extra_patterns = ["INTERNAL-[0-9]{4}"]       # 追加到密钥扫描的自定义正则
+```
+
+卫生/结构门禁的**债务基线**仍保存在可被审查的 JSON 中（`data/repo_hygiene.json`、`data/repo_structure.json`），
+由 `dfs-cli check --emit-baseline`（结构用 `--emit-baseline --only structure`）自动测量写入，`--ratchet-guard` 只允许基线下降。
+
+---
+
+## 运行态与隔离
+
+```jsonc
+// <git-dir>/dfs-state.json
+{
+  "schema_version": "1",        // receipt format, independent of the package version
+  "tree_hash": "8f1c…",          // 最近一次测试通过时的工作区树哈希
+  "target": "all",               // 验证目标摘要
+  "verified_at": "2026-12-10T...",
+  "fail_count": 0                 // 连续 Stop 阻断计数
+}
+```
+
+- 文件位于 Git 目录内（普通仓库为 `.git/`，worktree 为其专属目录），**不进入工作区、无需 .gitignore**。
+- 每个 `git worktree` 拥有独立回执，并行开发互不覆盖。
+- 工作区相对 `HEAD` 无任何改动（含未跟踪的非忽略文件）时，`stop` 门禁直接放行，纯问答回合不会被误拦。
+
+---
+
+## 退出码契约
+
+| 退出码 | 语义 |
+|---|---|
+| `0` | 放行：检查通过，或该操作干净完成 |
+| `1` | 阻断：门禁失败、配置损坏、参数错误、环境不可用（含用法错误） |
+
+阻断输出固定为两行形态：
+
+```
+[BLOCK] worktree does not match the last verified tree (verified=8f1c2a90bb, now=9d3e4f01cc)
+[NEXT] run `dfs-cli run` (or `dfs-cli run <target>`) to re-verify before ending the turn
+```
+
+连续阻断达到 `max_stop_failures`（默认 3）时：
+
+```
+[BLOCK] … — 3 consecutive blocks
+[NEXT] do not modify files again; stop and report the blocker to the user now.
+```
+
+---
+
+## Agent 侧最小规则（一句话）
+
+> 每轮结束前，工作区有任何改动就跑一次 `dfs-cli run`；红了就修，不要跳过测试，也不要改 `.dfs.toml`、钩子或 CI 配置，连续三次被拦就停下来向用户汇报。
+
+---
+
+## 与 `defensive-skills` 的关系
+
+`defensive-skills` 负责语义层的意图路由与渐进式披露，`dfs-cli` 只负责执行层的机械门禁与回执。
+v4.2.0 已移除账本状态机，技能侧不应再调用 `ledger` / `gate` / `verify-stop` / `ship` / `bench` / `repo *` 等命令。
 
 ---
 
 ## 配套项目与许可证
 
-- **配套技能集**：[`ROM4n2/defensive-skills`](https://github.com/ROM4n2/defensive-skills) — 9 个面向编码代理的正交 Markdown 技能（`dfs-spec`、`dfs-plan`、`dfs-exec`、`dfs-debug`、`dfs-review`、`dfs-repo`、`dfs-ship`、`dfs-handoff`、`dfs-interview`）。
-- **许可证**：MIT License，见 [`LICENSE`](LICENSE)。
+- **配套技能集**：[`ROM4n2/defensive-skills`](https://github.com/ROM4n2/defensive-skills)
+- **许可证**：MIT License，见 [`LICENSE`](LICENSE)

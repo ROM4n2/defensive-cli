@@ -1,3 +1,3 @@
-"""DFS v4.1 standalone CLI package."""
+"""Lightweight progressive gate for AI coding agents (`dfs-cli`)."""
 
-__version__ = "4.1.0"
+__version__ = "4.2.0"
