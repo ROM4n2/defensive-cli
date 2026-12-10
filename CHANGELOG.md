@@ -1,5 +1,29 @@
 # Changelog
 
+## v4.2.1 (2026-12-10)
+
+Patch release for two silent regressions that 4.2.0's move to `core.hooksPath` introduced in
+`dfs-cli install`, plus the eval-fixture cleanup that followed the release.
+
+### Fixed
+
+- **Adopted hooks are chained again.** A repository whose own pre-commit had been parked as
+  `.githooks/pre-commit.adopted` (the 4.1 owned-mode layout) ended up with `upstream=none`
+  once the DFS wrapper was removed, so its secret scanners and scope gates stopped running
+  while every commit still reported success. `_detect_upstream` now falls back to
+  `pre-commit.adopted` and refuses scaffolds tagged `repo-hook-version` / `repo-gate-version`.
+- **Non-pre-commit hooks are forwarded.** `core.hooksPath` redirects *every* hook, not only
+  pre-commit, so repositories that kept `pre-push` / `commit-msg` / ... in `.githooks/` lost
+  them silently. `install` now writes a forwarder for each standard hook it finds there.
+
+### Changed
+
+- `leak/staged.py` and `leak/push.py` docstrings point at `check --mode pre-commit|pre-push`
+  instead of the removed `leak-check` command.
+- Routing eval fixtures and the tool simulator use `has_receipt` instead of the deleted
+  `has_ledger` / `ledger_status` signals, and `TWO_WORD_NAMESPACES` is now `{"handoff"}`, so a
+  surviving `dfs-cli ledger|repo|ship ...` reference is reported as an unknown command.
+
 ## v4.2.0 (2026-12-10)
 
 Structural slimming pass: the tool is now an invisible checkpoint with four commands and a
