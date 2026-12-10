@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import pathlib
+import re
 import sys
 import time
 
@@ -43,7 +44,9 @@ def _parent_has_line(root: pathlib.Path, sha: str, content: str) -> bool:
     return run_git(root, "grep", "-qF", "-e", content, f"{sha}^").returncode == 0
 
 
-def _scan_commit_messages(root: pathlib.Path, shas: list[str], allowlist: Allowlist) -> list[str]:
+def _scan_commit_messages(
+    root: pathlib.Path, shas: list[str], allowlist: Allowlist, extra: tuple[re.Pattern[str], ...] = ()
+) -> list[str]:
     """Read all commit messages in one batched git log call."""
     if not shas:
         return []
@@ -61,14 +64,16 @@ def _scan_commit_messages(root: pathlib.Path, shas: list[str], allowlist: Allowl
             continue
         if not cur_sha:
             continue
-        hit = scan_text_line(line, allowlist)
+        hit = scan_text_line(line, allowlist, extra)
         if hit:
             tag, label = hit
             hits.append(f"[{tag}] commit:{cur_sha[:10]}: {label}")
     return hits
 
 
-def _scan_commit_diff(root: pathlib.Path, sha: str, allowlist: Allowlist) -> list[str]:
+def _scan_commit_diff(
+    root: pathlib.Path, sha: str, allowlist: Allowlist, extra: tuple[re.Pattern[str], ...] = ()
+) -> list[str]:
     proc = run_git(root, "show", "--no-color", "--format=", "--unified=0", "--no-renames", sha)
     if proc.returncode != 0:
         return []
@@ -99,7 +104,7 @@ def _scan_commit_diff(root: pathlib.Path, sha: str, allowlist: Allowlist) -> lis
         if raw.startswith("+") and not raw.startswith("+++"):
             content = raw[1:]
             if cur_file and not allowlist.path_exempt(cur_file):
-                hit = scan_text_line(content, allowlist)
+                hit = scan_text_line(content, allowlist, extra)
                 if hit:
                     if not _parent_has_line(root, sha, content):
                         tag, label = hit
@@ -115,17 +120,20 @@ def run_push_check(
     budget_s: int = 180,
     rev_range: str | None = None,
     stdin_text: str | None = None,
+    extra: tuple[re.Pattern[str], ...] = (),
 ) -> int:
     """Scan unpushed commits + messages with parent-commit move exemption and fail-closed budget."""
     if run_git(root, "rev-parse", "--is-inside-work-tree").returncode != 0:
-        print(f"[ERROR] leak-check --push requires a git repository: {root}", file=sys.stderr)
-        return 2
+        print(f"[BLOCK] leak(push): not a git repository: {root}", file=sys.stderr)
+        print("[NEXT] run this inside a Git working tree.", file=sys.stderr)
+        return 1
 
     if rev_range:
         shas = _commits_from_range(root, rev_range)
         if shas is None:
-            print(f"[ERROR] invalid revision range: {rev_range}", file=sys.stderr)
-            return 2
+            print(f"[BLOCK] leak(push): invalid revision range: {rev_range}", file=sys.stderr)
+            print("[NEXT] pass a range Git can resolve, e.g. `origin/main..HEAD`.", file=sys.stderr)
+            return 1
     else:
         raw_in = stdin_text if stdin_text is not None else ("" if sys.stdin.isatty() else sys.stdin.read())
         shas = _commits_from_stdin(root, raw_in)
@@ -136,28 +144,30 @@ def run_push_check(
 
     t0 = time.monotonic()
     total = len(shas)
-    hits = _scan_commit_messages(root, shas, allowlist)
+    hits = _scan_commit_messages(root, shas, allowlist, extra)
 
     for idx, sha in enumerate(shas, 1):
         elapsed = time.monotonic() - t0
         if budget_s > 0 and elapsed > budget_s:
             print(
-                f"[LEAK_BUDGET] Exceeded {budget_s}s scan budget at {idx - 1}/{total} commits; "
-                "failing closed. Raise --budget-s and retry.",
+                f"[BLOCK] leak(push): exceeded {budget_s}s scan budget at {idx - 1}/{total} commits; "
+                "failing closed.",
                 file=sys.stderr,
             )
+            print(f"[NEXT] raise --budget-s and retry (scanned {idx - 1}/{total} commits).", file=sys.stderr)
             return 1
         if idx % 10 == 0 or idx == total:
-            print(f"[leak-check] scanned {idx}/{total} commit(s)", file=sys.stderr)
-        hits.extend(_scan_commit_diff(root, sha, allowlist))
+            print(f"[leak] scanned {idx}/{total} commit(s)", file=sys.stderr)
+        hits.extend(_scan_commit_diff(root, sha, allowlist, extra))
 
     if hits:
-        print(f"[LEAK_BLOCK] Pre-push anti-leak check blocked push ({len(hits)} finding(s)):", file=sys.stderr)
+        print(f"[BLOCK] leak(push): {len(hits)} finding(s) in pushed commits:", file=sys.stderr)
         for item in hits[:100]:
             print(f"  - {item}", file=sys.stderr)
         if len(hits) > 100:
             print(f"  ... ({len(hits)} total findings; showing first 100)", file=sys.stderr)
+        print("[NEXT] rewrite the offending commit or rotate the leaked secret before pushing.", file=sys.stderr)
         return 1
 
-    print(f"[PASS] leak-check (--push): verified {total} commit(s) cleanly.", file=sys.stderr)
+    print(f"[PASS] leak(push): verified {total} commit(s) cleanly.", file=sys.stderr)
     return 0

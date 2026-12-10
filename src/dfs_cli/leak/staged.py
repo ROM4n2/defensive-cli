@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import pathlib
+import re
 import subprocess
 import sys
 
@@ -78,66 +79,84 @@ def _lf_pinned_scripts(root: pathlib.Path, paths: list[str]) -> set[str]:
     return pinned
 
 
-def run_staged_check(root: pathlib.Path, allowlist: Allowlist) -> int:
+def _scan_one_path(
+    root: pathlib.Path,
+    rel: str,
+    blob: bytes,
+    allowlist: Allowlist,
+    lf_scripts: set[str],
+    extra: tuple[re.Pattern[str], ...],
+) -> list[str]:
+    """Findings for a single staged path (path-level rules first, then blob content)."""
+    findings: list[str] = []
+    if is_private_path(rel):
+        return [f"[PRIVATE] {rel}: private runtime/vault path must not be committed"]
+    if is_sensitive_filename(rel):
+        findings.append(f"[NAME] {rel}: sensitive credential or key file")
+
+    if rel in lf_scripts:
+        disk = root / rel
+        if disk.is_file() and b"\r" in disk.read_bytes():
+            findings.append(f"[EOL] {rel}: CRLF in executable hook/script (must be LF)")
+
+    magic = detect_magic_header(rel, blob[:64])
+    if magic:
+        findings.append(f"[MAGIC] {rel}: {magic}")
+        return findings
+    if b"\x00" in blob[:8192]:
+        return findings
+
+    text = blob.decode("utf-8", errors="replace")
+    for lineno, line in enumerate(text.splitlines(), 1):
+        hit = scan_text_line(line, allowlist, extra)
+        if hit:
+            tag, label = hit
+            findings.append(f"[{tag}] {rel}:{lineno}: {label}")
+    return findings
+
+
+def run_staged_check(
+    root: pathlib.Path, allowlist: Allowlist, *, extra: tuple[re.Pattern[str], ...] = ()
+) -> int:
     """Scan staged paths and blobs for secrets, private zones, magic headers, EOL, and host paths."""
     if run_git(root, "rev-parse", "--is-inside-work-tree").returncode != 0:
-        print(f"[ERROR] leak-check --staged requires a git repository: {root}", file=sys.stderr)
-        return 2
+        print(f"[BLOCK] leak(staged): not a git repository: {root}", file=sys.stderr)
+        print("[NEXT] run this inside a Git working tree.", file=sys.stderr)
+        return 1
 
     paths = _staged_paths(root)
     if paths is None:
-        print("[ERROR] failed to enumerate staged paths.", file=sys.stderr)
-        return 2
+        print("[BLOCK] leak(staged): could not enumerate staged paths.", file=sys.stderr)
+        print("[NEXT] check `git status` health, then re-run the gate.", file=sys.stderr)
+        return 1
     if not paths:
-        print("[PASS] leak-check (--staged): 0 staged files.")
+        print("[PASS] leak(staged): 0 staged files.")
         return 0
 
     blobs = _read_staged_blobs(root, paths)
     if blobs is None:
-        print("[ERROR] failed to read staged blobs via git cat-file --batch.", file=sys.stderr)
-        return 2
+        print("[BLOCK] leak(staged): could not read staged blobs (git cat-file --batch).", file=sys.stderr)
+        print("[NEXT] re-run after `git add` completes; if it persists, inspect the index.", file=sys.stderr)
+        return 1
 
     findings: list[str] = []
     lf_scripts = _lf_pinned_scripts(root, paths)
-
     for rel in paths:
         if allowlist.path_exempt(rel):
             continue
-        if is_private_path(rel):
-            findings.append(f"[PRIVATE] {rel}: private runtime/vault path must not be committed")
-            continue
-        if is_sensitive_filename(rel):
-            findings.append(f"[NAME] {rel}: sensitive credential or key file")
-
-        if rel in lf_scripts:
-            disk = root / rel
-            if disk.is_file() and b"\r" in disk.read_bytes():
-                findings.append(f"[EOL] {rel}: CRLF in executable hook/script (must be LF)")
-
-        blob = blobs.get(rel, b"")
-        magic = detect_magic_header(rel, blob[:64])
-        if magic:
-            findings.append(f"[MAGIC] {rel}: {magic}")
-            continue
-
-        if b"\x00" in blob[:8192]:
-            continue
-
-        text = blob.decode("utf-8", errors="replace")
-        for lineno, line in enumerate(text.splitlines(), 1):
-            hit = scan_text_line(line, allowlist)
-            if hit:
-                tag, label = hit
-                findings.append(f"[{tag}] {rel}:{lineno}: {label}")
+        findings.extend(_scan_one_path(root, rel, blobs.get(rel, b""), allowlist, lf_scripts, extra))
 
     if findings:
-        print(f"[LEAK_BLOCK] Staged anti-leak check blocked commit ({len(findings)} finding(s)):", file=sys.stderr)
+        print(f"[BLOCK] leak(staged): {len(findings)} finding(s) in staged blobs:", file=sys.stderr)
         for item in findings[:100]:
             print(f"  - {item}", file=sys.stderr)
         if len(findings) > 100:
             print(f"  ... ({len(findings)} total findings; showing first 100)", file=sys.stderr)
-        print("Remove the sensitive content, or add '# dfs-leak-ignore' / .dfs/leak-allowlist for false positives.", file=sys.stderr)
+        print(
+            "[NEXT] remove the sensitive content, or add '# dfs-leak-ignore' / a .dfs/leak-allowlist entry.",
+            file=sys.stderr,
+        )
         return 1
 
-    print(f"[PASS] leak-check (--staged): verified {len(paths)} staged file(s).")
+    print(f"[PASS] leak(staged): verified {len(paths)} staged file(s).")
     return 0

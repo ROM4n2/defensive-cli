@@ -18,13 +18,13 @@ DEFAULT_FIXTURE_DIRS = ("tests/fixtures/", "testdata/")
 PRIVATE_PATH_PREFIXES = (
     ".dfs/",
     ".worktrees/",
-    "WORKMEMORY/",
+    "WORKMEMORY/",  # dfs-leak-ignore
 )
 
 PRIVATE_EXACT_NAMES = frozenset({
     ".dfs",
     ".worktrees",
-    ".vault-exec-ledger.json",
+    ".vault-exec-ledger.json",  # dfs-leak-ignore
 })
 
 SENSITIVE_NAME_PATTERNS = (
@@ -64,8 +64,8 @@ SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 PKM_KEYWORD_RE = re.compile(
-    r"\b(?:coding-vault-search|search_vault|save_inbox_draft|find_similar_drafts|"
-    r"promote_inbox_draft|99-Inbox|WORKMEMORY)\b|\.vault-exec-ledger\.json"
+    r"\b(?:coding-vault-search|search_vault|save_inbox_draft|find_similar_drafts|"  # dfs-leak-ignore
+    r"promote_inbox_draft|99-Inbox|WORKMEMORY)\b|\.vault-exec-ledger\.json"  # dfs-leak-ignore
 )
 
 HOST_PATH_RE = re.compile(
@@ -113,6 +113,17 @@ class Allowlist:
             if rx.search(line):
                 return True
         return False
+
+
+def compile_extra_patterns(specs: tuple[str, ...]) -> tuple[re.Pattern[str], ...]:
+    """Compile `.dfs.toml` `[leak] extra_patterns`; a bad regex is a hard error."""
+    compiled: list[re.Pattern[str]] = []
+    for spec in specs:
+        try:
+            compiled.append(re.compile(spec))
+        except re.error as exc:
+            raise ValueError(f"invalid leak regex '{spec}': {exc}") from exc
+    return tuple(compiled)
 
 
 def load_allowlist(root: pathlib.Path, explicit: str | None = None) -> tuple[Allowlist | None, str | None]:
@@ -171,13 +182,19 @@ def detect_magic_header(rel: str, header: bytes) -> str | None:
     return None
 
 
-def scan_text_line(line: str, allowlist: Allowlist) -> tuple[str, str] | None:
-    """Return `(tag, label)` if a text line leaks a secret, PKM keyword, or local path."""
+def scan_text_line(
+    line: str, allowlist: Allowlist, extra_patterns: tuple[re.Pattern[str], ...] = ()
+) -> tuple[str, str] | None:
+    """Return `(tag, label)` if a text line leaks a secret, custom rule, PKM keyword, or local path."""
     if allowlist.line_exempt(line):
         return None
     for label, rx in SECRET_PATTERNS:
         if rx.search(line):
             return "LINE", label
+    for rx in extra_patterns:
+        match = rx.search(line)
+        if match:
+            return "CUSTOM", f"repository rule '{rx.pattern}' matched {match.group(0)!r}"
     m_pkm = PKM_KEYWORD_RE.search(line)
     if m_pkm:
         return "PKM", f"private vault/tooling reference '{m_pkm.group(0)}'"
