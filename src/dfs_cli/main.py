@@ -58,6 +58,7 @@ def _add_check_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) 
     p.add_argument("--ratchet-guard", action="store_true", help="Fail if a baseline allowance rose vs HEAD")
     p.add_argument("--budget-s", type=int, default=180, help="Time budget for --mode pre-push")
     p.add_argument("--range", default=None, help="Explicit git rev range for --mode pre-push")
+    p.add_argument("--claude-hook", action="store_true", help=argparse.SUPPRESS)
     p.set_defaults(func=_cmd_check)
 
 
@@ -109,6 +110,10 @@ def _cmd_run(args: argparse.Namespace) -> int:
 
 def _cmd_check(args: argparse.Namespace) -> int:
     root = _root(args)
+    if args.claude_hook:
+        if args.mode != "stop" or args.only or args.emit_baseline or args.ratchet_guard:
+            raise UsageError("--claude-hook is only for the Stop hook")
+        return check.run_claude_stop(root)
     if args.mode == "pre-push":
         return check.run_push(root, budget_s=args.budget_s, rev_range=args.range)
     return check.run(

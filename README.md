@@ -65,7 +65,7 @@ dfs-cli check --mode pre-commit
 dfs-cli check --mode ci
 ```
 
-`install` **不会**向目标仓库复制任何 Python 脚本：钩子直接调用环境中的 `dfs-cli`。
+`install` **不会**向目标仓库复制任何 Python 脚本：钩子直接调用环境中的 `dfs-cli`。升级 CLI 后，在曾接入旧 Stop 钩子的仓库重跑 `dfs-cli install --agent claude`，即可迁移原有命令；其他钩子和全局设置不变。
 
 ---
 

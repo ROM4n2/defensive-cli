@@ -69,6 +69,9 @@ dfs-cli check --mode ci
 
 `install` copies **no Python scripts** into the target repository: the hook calls the `dfs-cli` on `PATH`.
 
+After upgrading, rerun `dfs-cli install --agent claude` in repositories using the legacy Stop hook.
+This migrates the old command in project settings without changing other hooks or global settings.
+
 ---
 
 ## Command matrix
