@@ -61,22 +61,25 @@ class Config:
     map_max_stale_commits: int
     leak_extra_patterns: tuple[str, ...] = field(default=())
     source: str = "defaults"
+    acceptance_command: tuple[str, ...] | None = None
 
     @property
     def engine(self) -> str:
         """Coarse engine label used for empty-run heuristics."""
-        if not self.test_command:
-            return ""
-        head = pathlib.PurePath(self.test_command[0]).name.lower()
-        if head in ("go",):
-            return "go"
-        if head in ("npm", "yarn", "pnpm", "node"):
-            return "node"
-        if "pytest" in head or "py.test" in head:
-            return "pytest"
-        if head.startswith("python") and "pytest" in " ".join(self.test_command):
-            return "pytest"
-        return head
+        return engine_for(self.test_command)
+
+
+def engine_for(command: list[str] | tuple[str, ...]) -> str:
+    if not command:
+        return ""
+    head = pathlib.PurePath(command[0]).name.lower().removesuffix(".exe")
+    if head in ("npm", "yarn", "pnpm", "node"):
+        return "node"
+    if "pytest" in head or "py.test" in head:
+        return "pytest"
+    if head.startswith("python") and "pytest" in " ".join(command):
+        return "pytest"
+    return head
 
 
 def _venv_pytest(root: pathlib.Path) -> tuple[str, ...] | None:
@@ -157,6 +160,9 @@ def load_config(root: pathlib.Path) -> Config:
     if not command:
         raise ConfigError("tests.command must contain at least one element")
     fast = _as_str_list(tests.get("fast_command"), "tests.fast_command")
+    acceptance = _as_str_list(tests.get("acceptance_command"), "tests.acceptance_command")
+    if acceptance is not None and (not acceptance or not acceptance[0].strip()):
+        raise ConfigError("tests.acceptance_command must contain an executable")
 
     protected = _as_str_list(gate.get("protected_paths"), "gate.protected_paths")
     markers = _as_str_list(gate.get("skip_markers"), "gate.skip_markers")
@@ -178,6 +184,7 @@ def load_config(root: pathlib.Path) -> Config:
         else DEFAULT_MAP_MAX_STALE_COMMITS,
         leak_extra_patterns=tuple(extra) if extra else (),
         source=CONFIG_REL.as_posix(),
+        acceptance_command=acceptance,
     )
 
 

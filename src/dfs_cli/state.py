@@ -7,9 +7,10 @@ Living inside the Git directory (not the worktree) means:
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import pathlib
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 
 from .common import gitops
 from .common.fsio import atomic_replace
@@ -29,10 +30,17 @@ class State:
     target: str = ""
     verified_at: str = ""
     fail_count: int = 0
+    acceptance_key: str = ""
 
     @property
     def verified(self) -> bool:
         return bool(self.tree_hash)
+
+
+def acceptance_key(tree_hash: str, command: list[str] | tuple[str, ...]) -> str:
+    """Bind a local acceptance proof to both the tree and the effective argv."""
+    payload = json.dumps([tree_hash, list(command)], separators=(",", ":"))
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
 def state_path(root: pathlib.Path) -> pathlib.Path | None:
@@ -57,6 +65,7 @@ def load_state(root: pathlib.Path) -> State:
         tree_hash=str(raw.get("tree_hash") or ""),
         target=str(raw.get("target") or ""),
         verified_at=str(raw.get("verified_at") or ""),
+        acceptance_key=str(raw.get("acceptance_key") or ""),
         fail_count=int(fail_count) if isinstance(fail_count, int) and fail_count >= 0 else 0,
     )
 
@@ -72,9 +81,12 @@ def save_state(root: pathlib.Path, state: State) -> bool:
     return True
 
 
-def record_pass(root: pathlib.Path, tree_hash: str, target: str, verified_at: str) -> State:
+def record_pass(
+    root: pathlib.Path, tree_hash: str, target: str, verified_at: str, *, accepted: str = ""
+) -> State:
     """Store a passing receipt and clear the consecutive-block counter."""
-    state = State(tree_hash=tree_hash, target=target, verified_at=verified_at, fail_count=0)
+    key = accepted or load_state(root).acceptance_key
+    state = State(tree_hash=tree_hash, target=target, verified_at=verified_at, acceptance_key=key)
     save_state(root, state)
     return state
 
@@ -82,11 +94,6 @@ def record_pass(root: pathlib.Path, tree_hash: str, target: str, verified_at: st
 def record_failure(root: pathlib.Path) -> State:
     """Increment the consecutive-block counter, preserving the last receipt."""
     current = load_state(root)
-    state = State(
-        tree_hash=current.tree_hash,
-        target=current.target,
-        verified_at=current.verified_at,
-        fail_count=current.fail_count + 1,
-    )
+    state = replace(current, fail_count=current.fail_count + 1)
     save_state(root, state)
     return state

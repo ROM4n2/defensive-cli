@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Add opt-in repository acceptance receipts. A quick or legacy receipt never satisfies an explicit acceptance check; the acceptance receipt matches both the worktree tree and the configured command.
+
 ## v4.2.3 (2026-12-15)
 
 - Refuse to issue a new test receipt when the Git worktree tree differs before and after a passing test run. This does not isolate test execution.

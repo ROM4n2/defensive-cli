@@ -81,6 +81,18 @@ dfs-cli check --mode ci
 
 ---
 
+### 可选：仓库验收回执
+
+在 `.dfs.toml` 的 `[tests]` 添加 `acceptance_command = ["python", "scripts/run_acceptance.py"]`，
+替换成仓库自己的完整验收入口。普通 `dfs-cli run`（含指定测试路径）和日常 Stop 保持原样。
+
+- `dfs-cli run --acceptance` 只运行配置的验收命令，不接受路径参数；成功才记录验收回执。
+- `dfs-cli check --require-acceptance` 单独检查本地验收回执，不执行测试，也不改 Stop 的重试计数。
+  即使工作树干净，也需要匹配的验收回执。普通回执和升级前的旧回执都不算验收。
+
+验收回执只对应当前工作树和验收命令，不证明环境未变、测试被隔离或待合并提交已通过。
+共享仓库合并前，CI 应独立重跑验收，而不是复用 Agent 的本地回执。
+
 ## 配置：可选 `.dfs.toml`
 
 无配置文件时全部使用仓库特征探测出的安全默认值。
