@@ -12,10 +12,12 @@ are binary (0 allow / 1 block); there is no code table to memorise.
 """
 from __future__ import annotations
 
+import json
 import pathlib
 import re
 import sys
 import traceback
+from dataclasses import dataclass
 
 from . import hygiene, map_status, structure
 from .common import gitops
@@ -114,24 +116,30 @@ def _reset_fail_counter(root: pathlib.Path) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _stop_blocked(root: pathlib.Path, cfg: Config, reason: str, action: str) -> int:
+@dataclass(frozen=True)
+class _StopBlock:
+    reason: str
+    action: str
+    retry: bool = True
+
+
+def _stop_blocked(root: pathlib.Path, cfg: Config, reason: str, action: str) -> _StopBlock:
     state = record_failure(root)
     if state.fail_count >= cfg.max_stop_failures:
-        _block(
+        return _StopBlock(
             f"{reason} — {state.fail_count} consecutive blocks",
             "do not modify files again; stop and report the blocker to the user now.",
+            retry=False,
         )
-        return 1
-    _block(reason, f"{action} (attempt {state.fail_count}/{cfg.max_stop_failures}).")
-    return 1
+    return _StopBlock(reason, f"{action} (attempt {state.fail_count}/{cfg.max_stop_failures}).")
 
 
-def _run_stop(root: pathlib.Path, cfg: Config) -> int:
+def _evaluate_stop(root: pathlib.Path, cfg: Config) -> _StopBlock | None:
     entries = _changed_entries(root)
     if not entries:
         # A pure Q&A / read-only turn must never be blocked by a stale counter.
         _reset_fail_counter(root)
-        return 0
+        return None
 
     protected = _protected_hits(entries, cfg.protected_paths)
     if protected:
@@ -181,6 +189,37 @@ def _run_stop(root: pathlib.Path, cfg: Config) -> int:
         )
 
     _reset_fail_counter(root)
+    return None
+
+
+def _run_stop(root: pathlib.Path, cfg: Config) -> int:
+    try:
+        blocked = _evaluate_stop(root, cfg)
+    except (GateError, OSError) as exc:
+        return _report_gate_error(exc)
+    if blocked is None:
+        return 0
+    _block(blocked.reason, blocked.action)
+    return 1
+
+
+def run_claude_stop(root: pathlib.Path) -> int:
+    """Translate a DFS verdict into Claude Code's Stop-hook response."""
+    try:
+        blocked = _evaluate_stop(root, load_config(root))
+    except (ConfigError, GateError, OSError) as exc:
+        blocked = _StopBlock(str(exc), "fix the gate input before continuing.", retry=False)
+    if blocked is None:
+        return 0
+
+    message = f"[BLOCK] {blocked.reason}\n[NEXT] {blocked.action}"
+    if blocked.retry:
+        response = {"decision": "block", "reason": message}
+    else:
+        # The interactive stop reason is not surfaced in all headless outputs.
+        response = {"continue": False, "stopReason": message, "systemMessage": message}
+    # Claude expects a single JSON object on stdout and exit 0 for structured control.
+    print(json.dumps(response))
     return 0
 
 

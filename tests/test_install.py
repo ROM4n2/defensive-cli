@@ -101,7 +101,7 @@ def test_install_print_only_emits_the_stop_snippet(
     assert rc == 0, err
     payload = json.loads(out)
     commands = [hook["command"] for entry in payload["hooks"]["Stop"] for hook in entry["hooks"]]
-    assert commands == ["dfs-cli check --mode stop"]
+    assert commands == ["dfs-cli check --mode stop --claude-hook"]
     assert not _hook(repo).exists()
 
 
@@ -115,7 +115,7 @@ def test_install_writes_a_claude_stop_hook_idempotently(
     payload = json.loads(settings.read_text(encoding="utf-8"))
     stop_entries = payload["hooks"]["Stop"]
     assert len(stop_entries) == 1
-    assert stop_entries[0]["hooks"][0]["command"] == "dfs-cli check --mode stop"
+    assert stop_entries[0]["hooks"][0]["command"] == "dfs-cli check --mode stop --claude-hook"
 
     assert _install(repo, capsys, "--agent", "claude")[0] == 0
     assert len(json.loads(settings.read_text(encoding="utf-8"))["hooks"]["Stop"]) == 1
@@ -156,3 +156,37 @@ def test_install_outside_git_blocks(tmp_path: pathlib.Path, capsys: pytest.Captu
     assert rc == 1
     assert "not a Git repository" in err
     assert "[NEXT]" in err
+
+def test_install_migrates_only_the_legacy_dfs_stop_command(
+    tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = init_git_repo(tmp_path / "legacy")
+    settings = repo / ".claude" / "settings.json"
+    settings.parent.mkdir()
+    custom = {"type": "command", "command": "echo dfs-cli check --mode stop"}
+    group = {
+        "matcher": "",
+        "hooks": [
+            custom,
+            {"type": "command", "command": "dfs-cli check --mode stop", "timeout": 9},
+        ],
+    }
+    settings.write_text(json.dumps({"model": "opus", "hooks": {"Stop": [group]}}), encoding="utf-8")
+    before = settings.read_bytes()
+
+    assert _install(repo, capsys, "--agent", "claude", "--dry-run")[0] == 0
+    assert settings.read_bytes() == before
+
+    assert _install(repo, capsys, "--agent", "claude")[0] == 0
+    updated = json.loads(settings.read_bytes())
+    assert updated["model"] == "opus"
+    assert updated["hooks"]["Stop"] == [{
+        "matcher": "",
+        "hooks": [
+            custom,
+            {"type": "command", "command": "dfs-cli check --mode stop --claude-hook", "timeout": 9},
+        ],
+    }]
+    first_install = settings.read_bytes()
+    assert _install(repo, capsys, "--agent", "claude")[0] == 0
+    assert settings.read_bytes() == first_install

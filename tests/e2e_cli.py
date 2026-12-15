@@ -1,7 +1,9 @@
 """Exercise the installed dfs-cli entry point and real Git hook dispatch."""
 from __future__ import annotations
 
+import json
 import pathlib
+import shlex
 import shutil
 import subprocess
 import sys
@@ -95,3 +97,44 @@ def test_install_keeps_legacy_hooks_running_on_real_commits(tmp_path: pathlib.Pa
     _assert_exit(git(repo, "add", "example.txt"))
     _assert_exit(git(repo, "commit", "-m", "upstream hook vetoes this"), expected=1)
     assert git(repo, "rev-parse", "HEAD").stdout == head
+
+
+def test_installed_claude_stop_command_retries_then_reports_a_blocker(
+    tmp_path: pathlib.Path,
+) -> None:
+    repo = init_git_repo(tmp_path / "claude hook repo")
+    write_dfs_toml(repo, command=[sys.executable, "-c", "print('1 passed')"])
+    _dfs(repo, "install", "--agent", "claude")
+    settings = repo / ".claude" / "settings.json"
+    command = json.loads(settings.read_bytes())["hooks"]["Stop"][0]["hooks"][0]["command"]
+    hook_args = shlex.split(command)[1:]
+    _assert_exit(git(repo, "add", ".dfs.toml", ".claude/settings.json"))
+    _assert_exit(git(repo, "commit", "-m", "wire Claude Stop"))
+    assert _dfs(repo, *hook_args).stdout == ""
+
+    file = repo / "value.txt"
+    file.write_bytes(b"first tree\n")
+    _dfs(repo, "run")
+    file.write_bytes(b"unverified tree\n")
+    blocked = json.loads(_dfs(repo, *hook_args).stdout)
+    assert blocked["decision"] == "block"
+    assert "does not match the last verified tree" in blocked["reason"]
+    assert "attempt 1/3" in blocked["reason"]
+    _dfs(repo, "run")
+    assert _dfs(repo, *hook_args).stdout == ""
+
+    file.write_bytes(b"still unverified\n")
+    for attempt in (1, 2):
+        blocked = json.loads(_dfs(repo, *hook_args).stdout)
+        assert blocked["decision"] == "block"
+        assert f"attempt {attempt}/3" in blocked["reason"]
+    exhausted = json.loads(_dfs(repo, *hook_args).stdout)
+    assert exhausted["continue"] is False
+    assert "decision" not in exhausted
+    assert "3 consecutive blocks" in exhausted["stopReason"]
+    assert exhausted["systemMessage"] == exhausted["stopReason"]
+
+    (repo / ".dfs.toml").write_bytes(b"[invalid\n")
+    bad_config = json.loads(_dfs(repo, *hook_args).stdout)
+    assert bad_config["continue"] is False
+    assert "not valid TOML" in bad_config["stopReason"]

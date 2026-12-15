@@ -26,7 +26,8 @@ FORWARDED_HOOKS = ("pre-push", "commit-msg", "prepare-commit-msg", "post-checkou
 DFS_SCAFFOLD_MARKERS = ("repo-hook-version", "repo-gate-version")
 PRIVATE_EXCLUDES = (".dfs/", ".worktrees/")
 ATTRIBUTES_PIN = ".githooks/** text eol=lf"
-STOP_HOOK_COMMAND = "dfs-cli check --mode stop"
+LEGACY_STOP_HOOK_COMMAND = "dfs-cli check --mode stop"
+STOP_HOOK_COMMAND = f"{LEGACY_STOP_HOOK_COMMAND} --claude-hook"
 
 STOP_HOOK_SNIPPET = (
     "{\n"
@@ -139,6 +140,25 @@ def _render_hook(template: bytes, upstream: str | None) -> bytes:
     return text.replace("__DFS_CLI_BIN__", resolve_cli_bin()).replace("__UPSTREAM_HOOK__", upstream or "").encode("utf-8")
 
 
+def _update_stop_commands(entries: list[object]) -> bool:
+    wired = False
+    migrated = False
+    for entry in entries:
+        if not isinstance(entry, dict) or not isinstance(entry.get("hooks"), list):
+            continue
+        for hook in entry["hooks"]:
+            if not isinstance(hook, dict) or hook.get("type") != "command":
+                continue
+            if hook.get("command") == LEGACY_STOP_HOOK_COMMAND:
+                hook["command"] = STOP_HOOK_COMMAND
+                migrated = True
+            if hook.get("command") == STOP_HOOK_COMMAND:
+                wired = True
+    if not wired:
+        entries.append({"matcher": "", "hooks": [{"type": "command", "command": STOP_HOOK_COMMAND}]})
+    return migrated or not wired
+
+
 def install_stop_hook(root: pathlib.Path, agent: str, *, dry_run: bool) -> list[str]:
     """Write the agent's Stop-hook config (currently: Claude Code settings.json)."""
     notes: list[str] = []
@@ -162,12 +182,9 @@ def install_stop_hook(root: pathlib.Path, agent: str, *, dry_run: bool) -> list[
     if not isinstance(stop_entries, list):
         raise InstallError(f"{target.as_posix()}: 'hooks.Stop' must be an array")
 
-    already = json.dumps(stop_entries)
-    if STOP_HOOK_COMMAND in already:
-        notes.append(f"{target.as_posix()}: Stop hook already wired")
-        return notes
-
-    stop_entries.append({"matcher": "", "hooks": [{"type": "command", "command": STOP_HOOK_COMMAND}]})
+    changed = _update_stop_commands(stop_entries)
+    if not changed:
+        return [f"{target.as_posix()}: Stop hook already wired"]
     body = json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
     if dry_run:
         notes.append(f"would write Stop hook into {target.as_posix()}")
