@@ -17,7 +17,7 @@ import pathlib
 import re
 import sys
 import traceback
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from . import hygiene, map_status, structure
 from .common import gitops
@@ -26,7 +26,7 @@ from .leak.patterns import compile_extra_patterns, load_allowlist
 from .leak.push import run_push_check
 from .leak.staged import run_staged_check
 from .leak.tree import run_tree_check
-from .state import State, load_state, record_failure, save_state
+from .state import acceptance_key, load_state, record_failure, save_state
 
 MODES = ("stop", "pre-commit", "ci")
 CI_STEPS = ("hygiene", "structure", "map-status", "leak")
@@ -108,7 +108,7 @@ def _new_skip_hits(root: pathlib.Path, cfg: Config) -> list[str]:
 def _reset_fail_counter(root: pathlib.Path) -> None:
     state = load_state(root)
     if state.fail_count:
-        save_state(root, State(state.tree_hash, state.target, state.verified_at, 0))
+        save_state(root, replace(state, fail_count=0))
 
 
 # ---------------------------------------------------------------------------
@@ -201,6 +201,27 @@ def _run_stop(root: pathlib.Path, cfg: Config) -> int:
         return 0
     _block(blocked.reason, blocked.action)
     return 1
+
+
+def require_acceptance(root: pathlib.Path) -> int:
+    """Check the explicit local acceptance receipt, not the Stop retry policy."""
+    try:
+        cfg = load_config(root)
+        if not cfg.acceptance_command:
+            _block("no repository acceptance command is configured.",
+                   "configure `[tests] acceptance_command` in .dfs.toml.")
+            return 1
+        tree = gitops.worktree_tree_hash(root)
+        if not tree:
+            raise GateError("cannot compute the worktree tree hash")
+        if load_state(root).acceptance_key != acceptance_key(tree, cfg.acceptance_command):
+            _block("no acceptance receipt matches this worktree.",
+                   "run `dfs-cli run --acceptance` to execute the repository's acceptance command.")
+            return 1
+    except (ConfigError, GateError, OSError) as exc:
+        return _report_gate_error(exc)
+    print(f"[PASS] acceptance: current worktree {tree[:10]} has a local acceptance receipt.")
+    return 0
 
 
 def run_claude_stop(root: pathlib.Path) -> int:

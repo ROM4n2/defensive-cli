@@ -37,6 +37,7 @@ def _root(args: argparse.Namespace) -> pathlib.Path:
 def _add_run_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     p = sub.add_parser("run", help="Run the locked test engine and issue a tree-hash receipt")
     p.add_argument("target", nargs="?", help="Test file, directory, or package path (optional)")
+    p.add_argument("--acceptance", action="store_true", help="Run the configured repository acceptance command")
     p.set_defaults(func=_cmd_run)
 
 
@@ -59,6 +60,7 @@ def _add_check_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) 
     p.add_argument("--budget-s", type=int, default=180, help="Time budget for --mode pre-push")
     p.add_argument("--range", default=None, help="Explicit git rev range for --mode pre-push")
     p.add_argument("--claude-hook", action="store_true", help=argparse.SUPPRESS)
+    p.add_argument("--require-acceptance", action="store_true", help="Require a matching local acceptance receipt")
     p.set_defaults(func=_cmd_check)
 
 
@@ -105,11 +107,15 @@ def _cmd_run(args: argparse.Namespace) -> int:
         print("[NEXT] pass a plain path, e.g. `dfs-cli run tests/test_api.py`.", file=sys.stderr)
         return 1
     # `run`'s positional argument is a test path, so the root comes from -C / the Git toplevel.
-    return runner.run(check.resolve_root(args.global_cwd), target or None)
+    return runner.run(check.resolve_root(args.global_cwd), target or None, acceptance=args.acceptance)
 
 
 def _cmd_check(args: argparse.Namespace) -> int:
     root = _root(args)
+    if args.require_acceptance:
+        if args.mode != "stop" or args.only or args.emit_baseline or args.ratchet_guard or args.claude_hook:
+            raise UsageError("--require-acceptance is a standalone local receipt check")
+        return check.require_acceptance(root)
     if args.claude_hook:
         if args.mode != "stop" or args.only or args.emit_baseline or args.ratchet_guard:
             raise UsageError("--claude-hook is only for the Stop hook")

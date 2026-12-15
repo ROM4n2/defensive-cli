@@ -8,7 +8,7 @@ import shutil
 import subprocess
 import sys
 
-from conftest import git, init_git_repo, write_dfs_toml
+from conftest import git, init_git_repo, toml_array, write_dfs_toml
 
 
 def _assert_exit(result: subprocess.CompletedProcess[str], expected: int = 0) -> None:
@@ -138,3 +138,20 @@ def test_installed_claude_stop_command_retries_then_reports_a_blocker(
     bad_config = json.loads(_dfs(repo, *hook_args).stdout)
     assert bad_config["continue"] is False
     assert "not valid TOML" in bad_config["stopReason"]
+
+
+def test_acceptance_is_a_separate_installed_cli_path(tmp_path: pathlib.Path) -> None:
+    repo = init_git_repo(tmp_path / "acceptance repo")
+    write_dfs_toml(
+        repo,
+        command=[sys.executable, "-c", "print('1 passed')"],
+        extra="acceptance_command = " + toml_array([sys.executable, "-c", "print('repository checks ran')"]),
+    )
+    _assert_exit(git(repo, "add", ".dfs.toml"))
+    _assert_exit(git(repo, "commit", "-m", "configure repository acceptance"))
+
+    assert "1 passed" in _dfs(repo, "run").stdout
+    needs_acceptance = ("check", "--require-acceptance")
+    assert "no acceptance receipt" in _dfs(repo, *needs_acceptance, expected=1).stderr
+    assert "repository checks ran" in _dfs(repo, "run", "--acceptance").stdout
+    _dfs(repo, *needs_acceptance)

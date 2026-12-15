@@ -16,8 +16,8 @@ import subprocess
 import sys
 
 from .common import gitops
-from .config import Config, ConfigError, load_config
-from .state import record_pass
+from .config import Config, ConfigError, engine_for, load_config
+from .state import acceptance_key, record_pass
 
 TAIL_LINES = 40
 _FORBIDDEN_TARGET_CHARS = frozenset(";|&$><`\n\r\t")
@@ -96,12 +96,12 @@ def _spawn(argv: list[str], root: pathlib.Path) -> subprocess.CompletedProcess[s
     except FileNotFoundError as exc:
         raise RunError(
             f"test engine '{argv[0]}' is not on PATH",
-            "[NEXT] install it, or set `[tests] command = [...]` in .dfs.toml.",
+            "[NEXT] install it, or fix the configured command in .dfs.toml.",
         ) from exc
     except OSError as exc:
         raise RunError(
             f"could not start the test engine — {exc}",
-            "[NEXT] fix the command in `[tests] command` and re-run.",
+            "[NEXT] fix the configured command in .dfs.toml and re-run.",
         ) from exc
 
 
@@ -142,22 +142,23 @@ def _print_tail(text: str) -> None:
         print(line)
 
 
-def _verify_and_record(cfg: Config, root: pathlib.Path, proc: subprocess.CompletedProcess[str],
-                       argv: list[str], label: str, initial_tree: str) -> int:
+def _verify_and_record(root: pathlib.Path, proc: subprocess.CompletedProcess[str],
+                       argv: list[str], label: str, initial_tree: str, *, acceptance: bool, engine: str) -> int:
     """Turn the engine result into a receipt or a two-line block."""
+    invocation = "dfs-cli run" + ("" if label == "all" else f" {label}")
     combined = (proc.stdout or "") + (proc.stderr or "")
     _print_tail(combined)
 
     # Zero-case detection comes first: "no tests ran" is a different problem from "tests failed",
     # and pytest/unittest report it with a non-zero code that would otherwise mask the real cause.
-    reason = _empty_run_reason(cfg.engine, combined)
+    reason = _empty_run_reason(engine, combined)
     if reason:
         print(f"[BLOCK] run: zero test cases executed — {reason}.", file=sys.stderr)
-        print("[NEXT] point the target at real tests; an empty run is not a pass.", file=sys.stderr)
+        hint = "configure a command that runs real checks" if acceptance else "point the target at real tests"
+        print(f"[NEXT] {hint}; an empty run is not a pass.", file=sys.stderr)
         return 1
 
     if proc.returncode != 0:
-        invocation = "dfs-cli run" + ("" if label == "all" else f" {label}")
         print(f"[BLOCK] run: `{' '.join(argv)}` exited {proc.returncode}.", file=sys.stderr)
         print(f"[NEXT] fix the failure above, then re-run `{invocation}`.", file=sys.stderr)
         return 1
@@ -166,10 +167,13 @@ def _verify_and_record(cfg: Config, root: pathlib.Path, proc: subprocess.Complet
     if final_tree != initial_tree:
         raise RunError(
             "worktree changed while tests were running; no new receipt was issued.",
-            "[NEXT] stop concurrent edits or tracked output writes, then re-run `dfs-cli run`.",
+            f"[NEXT] stop concurrent edits or tracked output writes, then re-run `{invocation}`.",
         )
-    record_pass(root, initial_tree, label, _now())
-    print(f"verified: {label} @ tree {initial_tree[:10]}")
+    scope = "acceptance" if acceptance else label
+    accepted = acceptance_key(initial_tree, argv) if acceptance else ""
+    record_pass(root, initial_tree, scope, _now(), accepted=accepted)
+    prefix = "verified (repository)" if acceptance else "verified"
+    print(f"{prefix}: {scope} @ tree {initial_tree[:10]}")
     return 0
 
 
@@ -183,7 +187,17 @@ def _snapshot(root: pathlib.Path) -> str:
     return tree_hash
 
 
-def run(root: pathlib.Path, target: str | None = None) -> int:
+def _plan_acceptance(cfg: Config, target: str | None) -> tuple[list[str], str]:
+    if target is not None:
+        raise RunError("--acceptance cannot be combined with a target.",
+                       "[NEXT] run `dfs-cli run --acceptance` without a path.")
+    if not cfg.acceptance_command:
+        raise RunError("no repository acceptance command is configured.",
+                       "[NEXT] configure `[tests] acceptance_command` in .dfs.toml.")
+    return list(cfg.acceptance_command), "--acceptance"
+
+
+def run(root: pathlib.Path, target: str | None = None, *, acceptance: bool = False) -> int:
     """Execute the locked test template and issue a tree-hash receipt on success."""
     try:
         cfg = load_config(root)
@@ -193,10 +207,11 @@ def run(root: pathlib.Path, target: str | None = None) -> int:
         return 1
 
     try:
-        argv, label = _plan(cfg, root, target)
+        argv, label = _plan_acceptance(cfg, target) if acceptance else _plan(cfg, root, target)
         initial_tree = _snapshot(root)
         proc = _spawn(argv, root)
-        return _verify_and_record(cfg, root, proc, argv, label, initial_tree)
+        engine = engine_for(argv) if acceptance else cfg.engine
+        return _verify_and_record(root, proc, argv, label, initial_tree, acceptance=acceptance, engine=engine)
     except RunError as exc:
         print(f"[BLOCK] run: {exc.message}", file=sys.stderr)
         print(exc.hint, file=sys.stderr)
