@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v4.2.3 (2026-12-15)
 
 - Refuse to issue a new test receipt when the Git worktree tree differs before and after a passing test run. This does not isolate test execution.
 
