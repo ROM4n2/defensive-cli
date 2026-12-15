@@ -143,7 +143,7 @@ def _print_tail(text: str) -> None:
 
 
 def _verify_and_record(cfg: Config, root: pathlib.Path, proc: subprocess.CompletedProcess[str],
-                       argv: list[str], label: str) -> int:
+                       argv: list[str], label: str, initial_tree: str) -> int:
     """Turn the engine result into a receipt or a two-line block."""
     combined = (proc.stdout or "") + (proc.stderr or "")
     _print_tail(combined)
@@ -162,15 +162,25 @@ def _verify_and_record(cfg: Config, root: pathlib.Path, proc: subprocess.Complet
         print(f"[NEXT] fix the failure above, then re-run `{invocation}`.", file=sys.stderr)
         return 1
 
-    tree = gitops.worktree_tree_hash(root)
-    if not tree:
-        print("[BLOCK] run: cannot compute the worktree tree hash.", file=sys.stderr)
-        print("[NEXT] check that `git add -A` / `git write-tree` work in this repo.", file=sys.stderr)
-        return 1
-
-    record_pass(root, tree, label, _now())
-    print(f"verified: {label} @ tree {tree[:10]}")
+    final_tree = _snapshot(root)
+    if final_tree != initial_tree:
+        raise RunError(
+            "worktree changed while tests were running; no new receipt was issued.",
+            "[NEXT] stop concurrent edits or tracked output writes, then re-run `dfs-cli run`.",
+        )
+    record_pass(root, initial_tree, label, _now())
+    print(f"verified: {label} @ tree {initial_tree[:10]}")
     return 0
+
+
+def _snapshot(root: pathlib.Path) -> str:
+    tree_hash = gitops.worktree_tree_hash(root)
+    if not tree_hash:
+        raise RunError(
+            "cannot compute the worktree tree hash.",
+            "[NEXT] check that `git add -A` / `git write-tree` work in this repo.",
+        )
+    return tree_hash
 
 
 def run(root: pathlib.Path, target: str | None = None) -> int:
@@ -184,10 +194,10 @@ def run(root: pathlib.Path, target: str | None = None) -> int:
 
     try:
         argv, label = _plan(cfg, root, target)
+        initial_tree = _snapshot(root)
         proc = _spawn(argv, root)
+        return _verify_and_record(cfg, root, proc, argv, label, initial_tree)
     except RunError as exc:
         print(f"[BLOCK] run: {exc.message}", file=sys.stderr)
         print(exc.hint, file=sys.stderr)
         return 1
-
-    return _verify_and_record(cfg, root, proc, argv, label)

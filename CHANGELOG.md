@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Refuse to issue a new test receipt when the Git worktree tree differs before and after a passing test run. This does not isolate test execution.
+
 ## v4.2.2 (2026-12-15)
 
 - Wire Claude Code Stop hooks to its JSON protocol: retry recoverable blocks and report exhausted retries without re-entering the loop. Re-run `dfs-cli install --agent claude` to migrate the old project hook. Direct DFS commands keep their 0/1 exit codes.

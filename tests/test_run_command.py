@@ -130,3 +130,38 @@ def test_run_detects_real_pytest_with_no_tests(
     rc, _, err = run_cli_inproc(["-C", str(repo), "run"], capsys)
     assert rc == 1
     assert "zero test cases executed" in err or "exited 5" in err
+
+
+@pytest.mark.parametrize("with_receipt", [False, True])
+def test_run_rejects_a_tree_changed_by_a_passing_test(
+    gate_repo: pathlib.Path, capsys: pytest.CaptureFixture[str], with_receipt: bool
+) -> None:
+    source = gate_repo / "app.py"
+    source.write_bytes(b"VALUE = 1\n")
+    write_dfs_toml(gate_repo, command=python_snippet(
+        "from pathlib import Path\n"
+        "if Path('.git/change-during-test').exists():\n"
+        "    Path('app.py').write_bytes(b'VALUE = 2\\n')\n"
+        "print('1 passed')"
+    ))
+    assert git(gate_repo, "add", "app.py", ".dfs.toml").returncode == 0
+    assert git(gate_repo, "commit", "-m", "wire a test that may mutate the worktree").returncode == 0
+
+    command = ["-C", str(gate_repo), "run"]
+    receipt = state_path(gate_repo)
+    assert receipt is not None
+    if with_receipt:
+        assert run_cli_inproc(command, capsys)[0] == 0
+    before = receipt.read_bytes() if with_receipt else None
+    (gate_repo / ".git" / "change-during-test").touch()
+
+    rc, out, err = run_cli_inproc(command, capsys)
+    assert source.read_bytes() == b"VALUE = 2\n"
+    assert rc == 1, (out, err)
+    assert "1 passed" in out and "verified:" not in out
+    assert "worktree changed while tests were running" in err
+    assert "[NEXT]" in err
+    if with_receipt:
+        assert receipt.read_bytes() == before
+    else:
+        assert not receipt.exists()
