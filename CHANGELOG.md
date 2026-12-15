@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v4.2.2 (2026-12-15)
 
 - Wire Claude Code Stop hooks to its JSON protocol: retry recoverable blocks and report exhausted retries without re-entering the loop. Re-run `dfs-cli install --agent claude` to migrate the old project hook. Direct DFS commands keep their 0/1 exit codes.
 
