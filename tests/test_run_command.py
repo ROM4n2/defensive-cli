@@ -8,7 +8,8 @@ import sys
 import pytest
 
 from conftest import git, init_git_repo, python_snippet, run_cli_inproc, write_dfs_toml
-from dfs_cli.runner import _empty_run_reason
+from dfs_cli.config import load_config
+from dfs_cli.runner import _empty_run_reason, _plan
 from dfs_cli.state import load_state, state_path
 
 
@@ -165,3 +166,160 @@ def test_run_rejects_a_tree_changed_by_a_passing_test(
         assert receipt.read_bytes() == before
     else:
         assert not receipt.exists()
+
+
+def _init_go_repo(tmp_path: pathlib.Path, *, command: list[str] | None = None) -> pathlib.Path:
+    repo = init_git_repo(tmp_path / "go_repo")
+    (repo / "go.mod").write_text("module example.com/demo\n\ngo 1.22\n", encoding="utf-8", newline="\n")
+    (repo / "main_test.go").write_text("package demo\n", encoding="utf-8", newline="\n")
+    mem = repo / "internal" / "memory"
+    mem.mkdir(parents=True)
+    (mem / "store_test.go").write_text("package memory\n", encoding="utf-8", newline="\n")
+    if command is not None:
+        write_dfs_toml(repo, command=command)
+        git(repo, "add", ".dfs.toml")
+    git(repo, "add", "go.mod", "main_test.go", "internal/memory/store_test.go")
+    git(repo, "commit", "-m", "chore: seed go repo")
+    return repo
+
+
+@pytest.mark.parametrize(
+    "raw_target,expected_arg",
+    [
+        ("internal/memory", "./internal/memory"),
+        ("./internal/memory", "./internal/memory"),
+        (r".\internal\memory\\", "./internal/memory"),
+        ("internal/memory/...", "./internal/memory/..."),
+        ("./internal/memory/...", "./internal/memory/..."),
+        (r".\internal\memory\...", "./internal/memory/..."),
+        (".", "."),
+        ("./", "."),
+        (r".\\", "."),
+        ("./...", "./..."),
+        ("...", "./..."),
+        (r".\...", "./..."),
+        ("internal/memory/store_test.go", "./internal/memory"),
+        (r".\internal\memory\store_test.go", "./internal/memory"),
+        ("main_test.go", "."),
+    ],
+)
+def test_go_plan_replaces_wildcard_and_normalizes_targets(
+    tmp_path: pathlib.Path, raw_target: str, expected_arg: str
+) -> None:
+    repo = _init_go_repo(tmp_path)
+    cfg = load_config(repo)
+    argv, label, _full = _plan(cfg, repo, raw_target)
+    assert argv == ["go", "test", expected_arg]
+    assert label == expected_arg
+
+
+@pytest.mark.parametrize(
+    "command,expected_argv",
+    [
+        (["go", "test", "-race", "-count=1", "./..."], ["go", "test", "-race", "-count=1", "./internal/memory"]),
+        (["go", "test", "-v", "./...", "-run", "TestStore"], ["go", "test", "-v", "./internal/memory", "-run", "TestStore"]),
+        (["go", "test", "-race"], ["go", "test", "-race", "./internal/memory"]),
+    ],
+)
+def test_go_plan_preserves_extra_flags(
+    tmp_path: pathlib.Path, command: list[str], expected_argv: list[str]
+) -> None:
+    repo = _init_go_repo(tmp_path, command=command)
+    cfg = load_config(repo)
+    argv, label, _full = _plan(cfg, repo, "internal/memory")
+    assert argv == expected_argv
+    assert label == "./internal/memory"
+
+
+@pytest.mark.parametrize(
+    "bad_target",
+    [
+        "..",
+        "../outside",
+        "../outside/...",
+        "internal/../../outside",
+        "internal/memory/../../../...",
+        "/...",
+        "/",
+        "main_test.go/...",
+        "missing/pkg",
+        "missing/pkg/...",
+    ],
+)
+def test_go_rejects_escaping_or_invalid_targets(
+    tmp_path: pathlib.Path, bad_target: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = _init_go_repo(tmp_path)
+    rc, _, err = run_cli_inproc(["-C", str(repo), "run", bad_target], capsys)
+    assert rc == 1
+    assert "[BLOCK]" in err and "[NEXT]" in err
+
+
+def test_go_targeted_no_test_files_guard_still_blocks(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import subprocess
+    from dfs_cli import runner
+
+    repo = _init_go_repo(tmp_path)
+    empty = repo / "internal" / "empty"
+    empty.mkdir()
+    (empty / "empty.go").write_text("package empty\n", encoding="utf-8", newline="\n")
+
+    seen: list[list[str]] = []
+
+    def fake_spawn(argv: list[str], root: pathlib.Path) -> subprocess.CompletedProcess[str]:
+        seen.append(argv)
+        return subprocess.CompletedProcess(argv, 0, "?   \texample.com/demo/internal/empty\t[no test files]\n", "")
+
+    monkeypatch.setattr(runner, "_spawn", fake_spawn)
+    rc, _, err = run_cli_inproc(["-C", str(repo), "run", "internal/empty"], capsys)
+    assert seen == [["go", "test", "./internal/empty"]]
+    assert rc == 1
+    assert "go test found no test files" in err
+    assert load_state(repo).tree_hash == ""
+
+
+def test_targeted_run_neither_creates_nor_overwrites_full_suite_receipt(
+    gate_repo: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    tests_dir = gate_repo / "tests"
+    tests_dir.mkdir()
+    (tests_dir / "test_sample.py").write_text("def test_ok():\n    assert True\n", encoding="utf-8", newline="\n")
+
+    rc, _, err = run_cli_inproc(["-C", str(gate_repo), "run", "tests/test_sample.py"], capsys)
+    assert rc == 0, err
+    receipt = state_path(gate_repo)
+    assert receipt is not None and not receipt.exists()
+    assert run_cli_inproc(["-C", str(gate_repo), "check", "--mode", "stop"], capsys)[0] == 1
+
+    assert run_cli_inproc(["-C", str(gate_repo), "run"], capsys)[0] == 0
+    full_bytes = receipt.read_bytes()
+    assert load_state(gate_repo).target == "all"
+    assert run_cli_inproc(["-C", str(gate_repo), "check", "--mode", "stop"], capsys)[0] == 0
+
+    assert run_cli_inproc(["-C", str(gate_repo), "run", "tests/test_sample.py"], capsys)[0] == 0
+    assert receipt.read_bytes() == full_bytes
+    assert run_cli_inproc(["-C", str(gate_repo), "check", "--mode", "stop"], capsys)[0] == 0
+
+
+def test_go_wildcard_full_suite_target_writes_receipt_and_satisfies_stop(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import subprocess
+    from dfs_cli import runner
+
+    repo = _init_go_repo(tmp_path)
+    (repo / "dirty.txt").write_text("change\n", encoding="utf-8", newline="\n")
+    seen: list[list[str]] = []
+
+    def fake_spawn(argv: list[str], root: pathlib.Path) -> subprocess.CompletedProcess[str]:
+        seen.append(argv)
+        return subprocess.CompletedProcess(argv, 0, "ok  \texample.com/demo/internal/memory\t0.01s\n", "")
+
+    monkeypatch.setattr(runner, "_spawn", fake_spawn)
+    rc, _, err = run_cli_inproc(["-C", str(repo), "run", "..."], capsys)
+    assert rc == 0, err
+    assert seen == [["go", "test", "./..."]]
+    assert load_state(repo).target == "./..."
+    assert run_cli_inproc(["-C", str(repo), "check", "--mode", "stop"], capsys)[0] == 0

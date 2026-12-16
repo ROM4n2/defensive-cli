@@ -35,6 +35,8 @@ def test_quick_and_legacy_receipts_cannot_satisfy_acceptance(
 
     rc, out, _ = _cli(git_repo, capsys, "run", "acceptance")
     assert rc == 0 and "1 passed" in out and "acceptance ran" not in out
+    assert _cli(git_repo, capsys, "check", "--mode", "stop")[0] == 1
+    assert _cli(git_repo, capsys, "run")[0] == 0
     assert _cli(git_repo, capsys, "check", "--mode", "stop")[0] == 0
     assert _cli(git_repo, capsys, *check)[0] == 1
 

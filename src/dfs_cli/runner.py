@@ -36,8 +36,7 @@ def _now() -> str:
     return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
 
 
-def validate_target(root: pathlib.Path, target: str) -> str:
-    """Accept only an existing path inside the repository; reject anything that looks like a command."""
+def _check_target_syntax(target: str) -> None:
     hint = "[NEXT] pass a path that exists in the repo, e.g. `dfs-cli run tests/test_api.py`."
     if not target or target.startswith("-"):
         raise RunError(f"invalid target {target!r}: expected a test file, directory, or package path", hint)
@@ -45,14 +44,73 @@ def validate_target(root: pathlib.Path, target: str) -> str:
         raise RunError(
             f"refusing target {target!r}: shell metacharacters are not allowed; pass a plain path", hint
         )
-    candidate = (root / target).resolve()
+
+
+def _resolve_repo_target(root: pathlib.Path, target: str, fs_part: str) -> tuple[pathlib.Path, pathlib.PurePosixPath]:
+    hint = "[NEXT] pass a path that exists in the repo, e.g. `dfs-cli run tests/test_api.py`."
+    root_resolved = root.resolve()
     try:
-        candidate.relative_to(root.resolve())
+        candidate = (root_resolved / fs_part).resolve()
+        rel = candidate.relative_to(root_resolved)
     except ValueError as exc:
         raise RunError(f"refusing target {target!r}: outside the repository root", hint) from exc
+    except OSError as exc:
+        raise RunError(f"target {target!r} is not a valid path relative to {root}", hint) from exc
     if not candidate.exists():
         raise RunError(f"target {target!r} does not exist relative to {root}", hint)
-    return candidate.relative_to(root.resolve()).as_posix()
+    return candidate, pathlib.PurePosixPath(rel.as_posix())
+
+
+def validate_target(root: pathlib.Path, target: str) -> str:
+    """Accept only an existing path inside the repository; reject anything that looks like a command."""
+    _check_target_syntax(target)
+    _candidate, rel = _resolve_repo_target(root, target, target)
+    return rel.as_posix()
+
+
+def _normalize_go_target(root: pathlib.Path, target: str) -> str:
+    """Normalize a Go target across POSIX/Windows separators, `...` wildcards, and `.go` files."""
+    _check_target_syntax(target)
+    raw = target.replace("\\", "/")
+    raw_stripped = raw.rstrip("/") or "/"
+    if raw_stripped in ("...", "./..."):
+        is_recursive = True
+        fs_part = "."
+    elif raw_stripped.endswith("/..."):
+        is_recursive = True
+        fs_part = raw_stripped[:-4] or "/"
+    else:
+        is_recursive = False
+        fs_part = raw_stripped
+
+    candidate, rel = _resolve_repo_target(root, target, fs_part)
+    if is_recursive and not candidate.is_dir():
+        raise RunError(
+            f"target {target!r} is not a directory",
+            "[NEXT] pass a directory with `/...`, e.g. `dfs-cli run internal/memory/...`.",
+        )
+    if not is_recursive and candidate.is_file() and candidate.suffix == ".go":
+        rel = rel.parent
+
+    rel_posix = rel.as_posix()
+    if rel_posix == ".":
+        return "./..." if is_recursive else "."
+    return f"./{rel_posix}/..." if is_recursive else f"./{rel_posix}"
+
+
+def _go_test_argv(command: tuple[str, ...], normalized_target: str) -> list[str]:
+    """Replace `./...` in a Go test command with `normalized_target`, or append if absent."""
+    replaced = False
+    argv: list[str] = []
+    for token in command:
+        if token == "./...":
+            argv.append(normalized_target)
+            replaced = True
+        else:
+            argv.append(token)
+    if not replaced:
+        argv.append(normalized_target)
+    return argv
 
 
 def _changed_test_targets(root: pathlib.Path, cfg: Config) -> list[str]:
@@ -69,17 +127,20 @@ def _changed_test_targets(root: pathlib.Path, cfg: Config) -> list[str]:
     return sorted(dict.fromkeys(targets))[:5]
 
 
-def _plan(cfg: Config, root: pathlib.Path, target: str | None) -> tuple[list[str], str]:
-    """Choose the argv template and its human-readable label."""
+def _plan(cfg: Config, root: pathlib.Path, target: str | None) -> tuple[list[str], str, bool]:
+    """Choose the argv template, its human-readable label, and whether it records a full-suite receipt."""
     if target:
+        if cfg.engine == "go":
+            label = _normalize_go_target(root, target)
+            return _go_test_argv(cfg.test_command, label), label, label == "./..."
         label = validate_target(root, target)
-        return [*cfg.test_command, label], label
+        return [*cfg.test_command, label], label, False
     if cfg.fast_command:
-        return list(cfg.fast_command), "fast"
+        return list(cfg.fast_command), "fast", True
     derived = _changed_test_targets(root, cfg)
     if derived:
-        return [*cfg.test_command, *derived], " ".join(derived)
-    return list(cfg.test_command), "all"
+        return [*cfg.test_command, *derived], " ".join(derived), True
+    return list(cfg.test_command), "all", True
 
 
 def _spawn(argv: list[str], root: pathlib.Path) -> subprocess.CompletedProcess[str]:
@@ -143,7 +204,8 @@ def _print_tail(text: str) -> None:
 
 
 def _verify_and_record(root: pathlib.Path, proc: subprocess.CompletedProcess[str],
-                       argv: list[str], label: str, initial_tree: str, *, acceptance: bool, engine: str) -> int:
+                       argv: list[str], label: str, initial_tree: str,
+                       *, acceptance: bool, engine: str, record_receipt: bool = True) -> int:
     """Turn the engine result into a receipt or a two-line block."""
     invocation = "dfs-cli run" + ("" if label == "all" else f" {label}")
     combined = (proc.stdout or "") + (proc.stderr or "")
@@ -170,8 +232,9 @@ def _verify_and_record(root: pathlib.Path, proc: subprocess.CompletedProcess[str
             f"[NEXT] stop concurrent edits or tracked output writes, then re-run `{invocation}`.",
         )
     scope = "acceptance" if acceptance else label
-    accepted = acceptance_key(initial_tree, argv) if acceptance else ""
-    record_pass(root, initial_tree, scope, _now(), accepted=accepted)
+    if record_receipt:
+        accepted = acceptance_key(initial_tree, argv) if acceptance else ""
+        record_pass(root, initial_tree, scope, _now(), accepted=accepted)
     prefix = "verified (repository)" if acceptance else "verified"
     print(f"{prefix}: {scope} @ tree {initial_tree[:10]}")
     return 0
@@ -187,14 +250,14 @@ def _snapshot(root: pathlib.Path) -> str:
     return tree_hash
 
 
-def _plan_acceptance(cfg: Config, target: str | None) -> tuple[list[str], str]:
+def _plan_acceptance(cfg: Config, target: str | None) -> tuple[list[str], str, bool]:
     if target is not None:
         raise RunError("--acceptance cannot be combined with a target.",
                        "[NEXT] run `dfs-cli run --acceptance` without a path.")
     if not cfg.acceptance_command:
         raise RunError("no repository acceptance command is configured.",
                        "[NEXT] configure `[tests] acceptance_command` in .dfs.toml.")
-    return list(cfg.acceptance_command), "--acceptance"
+    return list(cfg.acceptance_command), "--acceptance", True
 
 
 def run(root: pathlib.Path, target: str | None = None, *, acceptance: bool = False) -> int:
@@ -207,11 +270,16 @@ def run(root: pathlib.Path, target: str | None = None, *, acceptance: bool = Fal
         return 1
 
     try:
-        argv, label = _plan_acceptance(cfg, target) if acceptance else _plan(cfg, root, target)
+        argv, label, record_receipt = (
+            _plan_acceptance(cfg, target) if acceptance else _plan(cfg, root, target)
+        )
         initial_tree = _snapshot(root)
         proc = _spawn(argv, root)
         engine = engine_for(argv) if acceptance else cfg.engine
-        return _verify_and_record(root, proc, argv, label, initial_tree, acceptance=acceptance, engine=engine)
+        return _verify_and_record(
+            root, proc, argv, label, initial_tree,
+            acceptance=acceptance, engine=engine, record_receipt=record_receipt,
+        )
     except RunError as exc:
         print(f"[BLOCK] run: {exc.message}", file=sys.stderr)
         print(exc.hint, file=sys.stderr)

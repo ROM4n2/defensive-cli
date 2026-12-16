@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import pathlib
 import shlex
 import shutil
@@ -18,12 +19,15 @@ def _assert_exit(result: subprocess.CompletedProcess[str], expected: int = 0) ->
     )
 
 
-def _dfs(repo: pathlib.Path, *args: str, expected: int = 0) -> subprocess.CompletedProcess[str]:
+def _dfs(
+    repo: pathlib.Path, *args: str, expected: int = 0, env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
     entry_point = shutil.which("dfs-cli")
     assert entry_point is not None, "Install the package and put dfs-cli on PATH before running E2E tests."
     result = subprocess.run(
         [entry_point, *args],
         cwd=repo,
+        env=env,
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -224,3 +228,74 @@ def test_installed_structure_delta_reports_the_added_finding(tmp_path: pathlib.P
     _assert_exit(git(repo, "commit", "-m", "replace old debt with new debt"))
     result = _dfs(repo, *command, expected=1)
     assert "[STUB] added.py:1: pending()" in result.stderr and "old.py" not in result.stderr
+
+
+def _install_go_shim(bin_dir: pathlib.Path, log_file: pathlib.Path) -> dict[str, str]:
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    driver = bin_dir / "fake_go.py"
+    driver.write_text(
+        "import json, pathlib, sys\n"
+        f"log = pathlib.Path({str(log_file)!r})\n"
+        "prev = json.loads(log.read_text('utf-8')) if log.exists() else []\n"
+        "prev.append(sys.argv[1:])\n"
+        "log.write_text(json.dumps(prev), 'utf-8')\n"
+        "print('ok  \\texample.com/demo\\t0.01s')\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    if os.name == "nt":
+        shim = bin_dir / "go.cmd"
+        shim.write_text(f'@"{sys.executable}" "{driver}" %*\n', encoding="utf-8", newline="\n")
+    else:
+        shim = bin_dir / "go"
+        shim.write_text(f'#!/usr/bin/env sh\nexec "{sys.executable}" "{driver}" "$@"\n', encoding="utf-8", newline="\n")
+        shim.chmod(0o755)
+    env = os.environ.copy()
+    env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
+    return env
+
+
+def test_go_targeted_run_normalizes_paths_and_preserves_full_receipt(tmp_path: pathlib.Path) -> None:
+    repo = init_git_repo(tmp_path / "go e2e repo")
+    (repo / "go.mod").write_bytes(b"module example.com/demo\n\ngo 1.22\n")
+    (repo / "main_test.go").write_bytes(b"package demo\n")
+    mem = repo / "internal" / "memory"
+    mem.mkdir(parents=True)
+    (mem / "store_test.go").write_bytes(b"package memory\n")
+    _assert_exit(git(repo, "add", "."))
+    _assert_exit(git(repo, "commit", "-m", "seed go module"))
+
+    log_file = tmp_path / "go_argv.json"
+    env = _install_go_shim(tmp_path / "bin", log_file)
+    (repo / "dirty.txt").write_bytes(b"pending change\n")
+
+    _dfs(repo, "run", "internal/memory", env=env)
+    _dfs(repo, "run", "./internal/memory/...", env=env)
+    _dfs(repo, "run", r".\internal\memory\store_test.go", env=env)
+    _dfs(repo, "run", "../outside", expected=1, env=env)
+    assert not (repo / ".git" / "dfs-state.json").exists()
+    _dfs(repo, "check", "--mode", "stop", expected=1, env=env)
+
+    _dfs(repo, "run", env=env)
+    receipt = repo / ".git" / "dfs-state.json"
+    full_bytes = receipt.read_bytes()
+    assert json.loads(full_bytes)["target"] == "all"
+    _dfs(repo, "check", "--mode", "stop", env=env)
+
+    _dfs(repo, "run", "internal/memory", env=env)
+    assert receipt.read_bytes() == full_bytes
+    _dfs(repo, "check", "--mode", "stop", env=env)
+
+    (repo / "dirty.txt").write_bytes(b"second change\n")
+    _dfs(repo, "run", "./...", env=env)
+    assert json.loads(receipt.read_bytes())["target"] == "./..."
+    _dfs(repo, "check", "--mode", "stop", env=env)
+
+    assert json.loads(log_file.read_text(encoding="utf-8")) == [
+        ["test", "./internal/memory"],
+        ["test", "./internal/memory/..."],
+        ["test", "./internal/memory"],
+        ["test", "./..."],
+        ["test", "./internal/memory"],
+        ["test", "./..."],
+    ]
