@@ -55,8 +55,9 @@ dfs-cli install
 # 直接把 Stop 钩子写进 .claude/settings.json
 dfs-cli install --agent claude
 
-# Agent 唯一需要记住的高频命令：跑测试并签发树哈希回执
+# 按仓库默认策略跑测试并记录 Stop 所需的树哈希回执
 dfs-cli run
+# 定向测试只用于快速反馈，不创建或覆盖上述回执
 dfs-cli run tests/test_api.py
 
 # 收尾/提交前自检（钩子通常已自动调用）
@@ -165,8 +166,10 @@ dfs-cli check --mode ci --only structure --structure-base "$PR_BASE_SHA"
 
 ```
 [BLOCK] worktree does not match the last verified tree (verified=8f1c2a90bb, now=9d3e4f01cc)
-[NEXT] run `dfs-cli run` (or `dfs-cli run <target>`) to re-verify before ending the turn
+[NEXT] run `dfs-cli run` to re-verify before ending the turn
 ```
+
+Go 仓库也可用 `dfs-cli run ./...` 验证整个包集合并写入 Stop 回执；单包、子树或 `.go` 文件的定向测试不更新回执。若需要仓库验收回执，仍应使用 `dfs-cli run --acceptance`。
 
 连续阻断达到 `max_stop_failures`（默认 3）时：
 
