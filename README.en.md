@@ -70,6 +70,11 @@ dfs-cli check --mode ci
 `install` copies **no Python scripts** into the target repository: the hook calls the `dfs-cli` on `PATH`.
 
 After upgrading, rerun `dfs-cli install --agent claude` in repositories using the legacy Stop hook.
+
+**Pi Coding Agent (verified with 1.10.0):** Run `dfs-cli install --agent pi` in your repository, then restart Pi or use `/reload` in the trusted project. Installation writes `.pi/extensions/dfs-cli.ts` and repository-local Git configuration only. It does not modify `~/.pi` or overwrite an unrelated extension. The generated extension is excluded locally by Git. Pi must be able to run `dfs-cli` from PATH (on Windows use the native `dfs-cli.exe` launcher from `uv tool install`, not a shell alias or a `.cmd` shim).
+
+The extension checks the same Stop rules at Pi's `agent_before_settle` boundary and requests at most one continuation when a retry is allowed. An unresolved verdict is reported; Pi cannot retract streamed output or change its process exit code through this event. Non-interactive runs emit `[DFS-PI] {"status":"pass|blocked|unavailable",…}` on **stderr**. A disabled or untrusted extension emits no status; a command or protocol failure emits `unavailable`. Neither is a pass. This reports the Stop check only, not independent repository acceptance.
+
 This migrates the old command in project settings without changing other hooks or global settings.
 
 ---
@@ -82,7 +87,7 @@ This migrates the old command in project settings without changing other hooks o
 | `dfs-cli check` | `--mode stop\|pre-commit\|ci\|pre-push`, `--only hygiene\|structure\|map-status\|leak`, `--emit-baseline`, `--ratchet-guard`, `--budget-s`, `--range` | Unified progressive gate; `pre-push` is an optional push-time anti-leak layer |
 | `dfs-cli handoff rotate` | `--target`, `--json` | Atomically rotates `.dfs/handoff.md` → `.dfs/handoff.prev.md` and writes a `head_sha`/`branch`-only frontmatter |
 | `dfs-cli handoff verify` | `--target` | Verifies existence, untracked + ignored state, and frontmatter parity with `HEAD`/branch (short SHA prefixes accepted) |
-| `dfs-cli install` | `--target`, `--agent none\|claude`, `--dry-run`, `--print` | Mounts `check --mode pre-commit` in overlay mode (chaining existing hooks) and wires the agent Stop hook |
+| `dfs-cli install` | `--target`, `--agent none\|claude\|pi`, `--dry-run`, `--print` | Mounts `check --mode pre-commit` in overlay mode (chaining existing hooks) and wires the agent Stop hook |
 
 ---
 

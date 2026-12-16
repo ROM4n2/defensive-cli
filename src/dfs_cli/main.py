@@ -81,11 +81,11 @@ def _add_handoff_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]
 
 
 def _add_install_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
-    p = sub.add_parser("install", help="Mount the overlay pre-commit hook and agent Stop hook")
+    p = sub.add_parser("install", help="Mount the overlay pre-commit hook and agent hook")
     p.add_argument("--target", default=".", help="Target repository root")
-    p.add_argument("--agent", choices=("none", "claude"), default="none", help="Write the agent Stop hook config")
+    p.add_argument("--agent", choices=("none", "claude", "pi"), default="none", help="Write a project-local agent completion check")
     p.add_argument("--dry-run", action="store_true", help="Preview changes without writing")
-    p.add_argument("--print", dest="print_only", action="store_true", help="Print the Stop hook snippet and exit")
+    p.add_argument("--print", dest="print_only", action="store_true", help="Print the selected agent adapter and exit")
     p.set_defaults(func=_cmd_install)
 
 

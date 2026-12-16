@@ -190,3 +190,51 @@ def test_install_migrates_only_the_legacy_dfs_stop_command(
     first_install = settings.read_bytes()
     assert _install(repo, capsys, "--agent", "claude")[0] == 0
     assert settings.read_bytes() == first_install
+
+
+def test_install_pi_wires_only_project_extension_and_ignores_it_locally(
+    tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = init_git_repo(tmp_path / "pi")
+    extensions = repo / ".pi" / "extensions"
+    extensions.mkdir(parents=True)
+    custom = extensions / "custom.ts"
+    custom.write_text("// custom extension\n", encoding="utf-8")
+    target = extensions / "dfs-cli.ts"
+
+    rc, out, err = _install(repo, capsys, "--agent", "pi", "--dry-run")
+    assert rc == 0, err
+    assert "would write Pi extension" in out
+    assert not target.exists() and not _hook(repo).exists()
+    assert git(repo, "check-ignore", ".pi/extensions/dfs-cli.ts").returncode != 0
+
+    assert _install(repo, capsys, "--agent", "pi")[0] == 0
+    body = target.read_bytes()
+    assert b"agent_before_settle" in body and b"\r\n" not in body
+    assert _hook(repo).exists() and not (repo / ".claude").exists()
+    assert git(repo, "check-ignore", ".pi/extensions/dfs-cli.ts").returncode == 0
+    assert git(repo, "check-ignore", ".pi/extensions/custom.ts").returncode != 0
+
+    rc, out, err = _install(repo, capsys, "--agent", "pi")
+    assert rc == 0, err
+    assert "already wired" in out
+    assert target.read_bytes() == body
+    assert custom.read_text(encoding="utf-8") == "// custom extension\n"
+
+
+def test_install_pi_print_only_and_refuses_unmanaged_file(
+    tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = init_git_repo(tmp_path / "pi_custom")
+    target = repo / ".pi" / "extensions" / "dfs-cli.ts"
+    rc, out, err = _install(repo, capsys, "--agent", "pi", "--print")
+    assert rc == 0, err
+    assert out.startswith("// Managed by dfs-cli: Pi stop adapter")
+    assert not target.exists() and not _hook(repo).exists()
+
+    target.parent.mkdir(parents=True)
+    target.write_text("// my extension", encoding="utf-8")
+    rc, _, err = _install(repo, capsys, "--agent", "pi")
+    assert rc == 1 and "will not overwrite" in err
+    assert target.read_text(encoding="utf-8") == "// my extension"
+    assert not _hook(repo).exists()

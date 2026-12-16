@@ -68,6 +68,11 @@ dfs-cli check --mode ci
 
 `install` **不会**向目标仓库复制任何 Python 脚本：钩子直接调用环境中的 `dfs-cli`。升级 CLI 后，在曾接入旧 Stop 钩子的仓库重跑 `dfs-cli install --agent claude`，即可迁移原有命令；其他钩子和全局设置不变。
 
+**Pi Coding Agent（已验证 1.10.0）**：在仓库执行 `dfs-cli install --agent pi`，在已信任的 Pi 项目重启或 `/reload`。安装只写项目的 `.pi/extensions/dfs-cli.ts` 和本仓库 Git 配置；不改 `~/.pi`，不覆盖同名自定义扩展。扩展文件默认通过 Git 的本地 exclude 忽略。Pi 的 PATH 必须能运行 `dfs-cli`（Windows 使用 `uv tool install` 生成的 `dfs-cli.exe`，不经过 shell 执行 `.cmd`）。
+
+该扩展在 Pi 的 `agent_before_settle` 检查同一套 Stop 规则，需要刷新回执时最多请求一次补跑；仍不通过就显示阻断原因。它不会撤回 Pi 已流式显示的回复或改变 Pi 的退出码。非交互模式在 **stderr** 输出 `[DFS-PI] {"status":"pass|blocked|unavailable",…}`；禁用扩展或未信任项目时没有该行，命令或协议错误返回 `unavailable`，两者都不算通过。这个结果仅表示 Stop 检查，不是仓库验收，不能用 Pi 的退出码代替。
+
+
 ---
 
 ## 命令矩阵（全部命令）
@@ -78,7 +83,7 @@ dfs-cli check --mode ci
 | `dfs-cli check` | `--mode stop\|pre-commit\|ci\|pre-push`、`--only hygiene\|structure\|map-status\|leak`、`--emit-baseline`、`--ratchet-guard`、`--budget-s`、`--range` | 统一渐进式门禁；`pre-push` 为可选的推送前防泄漏层 |
 | `dfs-cli handoff rotate` | `--target`、`--json` | 原子轮转 `.dfs/handoff.md` → `.dfs/handoff.prev.md`，写入仅含 `head_sha`、`branch` 的新 frontmatter |
 | `dfs-cli handoff verify` | `--target` | 校验存在性、未被跟踪、已被忽略，且 frontmatter 与当前 `HEAD`/分支一致（支持短 SHA 前缀） |
-| `dfs-cli install` | `--target`、`--agent none\|claude`、`--dry-run`、`--print` | 以 overlay 模式串联已有钩子并挂载 `check --mode pre-commit`；输出/安装 Agent `Stop` 钩子 |
+| `dfs-cli install` | `--target`、`--agent none\|claude\|pi`、`--dry-run`、`--print` | 以 overlay 模式串联已有钩子并挂载 `check --mode pre-commit`；输出/安装 Agent `Stop` 钩子 |
 
 ---
 
