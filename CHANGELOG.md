@@ -1,10 +1,17 @@
 # Changelog
 
-## Unreleased
+## v4.3.0 (2026-12-17)
 
-- Add opt-in `check --mode ci --structure-base REV` to block new Python structure findings against a committed base, rather than sharing a count allowance with old debt.
+### Added
 
-- Add opt-in repository acceptance receipts. A quick or legacy receipt never satisfies an explicit acceptance check; the acceptance receipt matches both the worktree tree and the configured command.
+- **Pi Stop checks:** `dfs-cli install --agent pi` installs a project-local extension for trusted projects. It uses Pi's completion boundary, reuses DFS receipt checks, and requests at most one retry when allowed. The final verdict is reported separately; it does not change Pi's exit code or retract streamed output. Verified with Pi 1.10.0.
+- **Explicit repository acceptance:** `dfs-cli run --acceptance` runs the configured command and issues a receipt tied to that command and the worktree tree. Use `dfs-cli check --require-acceptance` to check it; a quick or legacy receipt does not count.
+- **Incremental Python structure checks:** `dfs-cli check --mode ci --structure-base REV` blocks new findings relative to a committed base without forcing projects to clear existing debt first.
+
+### Fixed
+
+- Normalize explicit Go file and package targets, including Windows paths. A focused Go run no longer refreshes the general Stop receipt; an explicit repository-wide `./...` run still can.
+- Keep pre-push checks from hanging when non-terminal stdin is left open.
 
 ## v4.2.3 (2026-12-15)
 
