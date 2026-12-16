@@ -119,6 +119,20 @@ extra_patterns = ["INTERNAL-[0-9]{4}"]       # 追加到密钥扫描的自定义
 卫生/结构门禁的**债务基线**仍保存在可被审查的 JSON 中（`data/repo_hygiene.json`、`data/repo_structure.json`），
 由 `dfs-cli check --emit-baseline`（结构用 `--emit-baseline --only structure`）自动测量写入，`--ratchet-guard` 只允许基线下降。
 
+PR 可以另外启用**按问题对比**的 Python 门禁：
+
+```sh
+dfs-cli check --mode ci --only structure --structure-base "$PR_BASE_SHA"
+```
+
+让 CI 拉取 Git 历史（GitHub Actions checkout 设 `fetch-depth: 0`），在 PR 的合并检出中传入
+`github.event.pull_request.base.sha`；直接检出分支时传入与目标分支的 merge base。
+比较的是两个已提交的树，不读取未提交或未跟踪文件。旧问题按路径、限定符号名或依赖边识别，
+不因行号变动而重报；删除一个问题不能抵消另一个。重命名视为新位置，已超阈值的同一符号
+不因数值变化而重复报告。两个树都使用基准提交的阈值，`allowed_*` 不参与比较；配置变更请单独审查。
+基线缺失、不是 HEAD 的祖先，或任一树有无法解析的 Python 时，检查会失败。未加参数时行为不变。
+
+
 ---
 
 ## 运行态与隔离

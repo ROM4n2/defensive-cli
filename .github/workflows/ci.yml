@@ -23,6 +23,7 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
         with:
           python-version: ${{ matrix.python-version }}
@@ -34,3 +35,9 @@ jobs:
         run: python -m pytest -q tests/e2e_cli.py
       - name: Audit the checkout with dfs-cli
         run: dfs-cli check --mode ci
+      - name: Block new Python structure findings in the PR
+        if: github.event_name == 'pull_request'
+        env:
+          STRUCTURE_BASE: ${{ github.event.pull_request.base.sha }}
+        shell: bash
+        run: dfs-cli check --mode ci --only structure --structure-base "$STRUCTURE_BASE"

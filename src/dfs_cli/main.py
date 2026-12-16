@@ -57,6 +57,8 @@ def _add_check_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) 
     )
     p.add_argument("--emit-baseline", action="store_true", help="Refresh the hygiene ratchet baseline")
     p.add_argument("--ratchet-guard", action="store_true", help="Fail if a baseline allowance rose vs HEAD")
+    p.add_argument("--structure-base", default=None, metavar="REV",
+                   help="Compare committed Python structure in HEAD against REV in CI")
     p.add_argument("--budget-s", type=int, default=180, help="Time budget for --mode pre-push")
     p.add_argument("--range", default=None, help="Explicit git rev range for --mode pre-push")
     p.add_argument("--claude-hook", action="store_true", help=argparse.SUPPRESS)
@@ -112,6 +114,11 @@ def _cmd_run(args: argparse.Namespace) -> int:
 
 def _cmd_check(args: argparse.Namespace) -> int:
     root = _root(args)
+    if args.structure_base is not None and (
+        not args.structure_base.strip() or args.mode != "ci" or args.only not in (None, "structure")
+        or args.emit_baseline or args.require_acceptance or args.claude_hook
+    ):
+        raise UsageError("--structure-base requires --mode ci with the structure step and no --emit-baseline")
     if args.require_acceptance:
         if args.mode != "stop" or args.only or args.emit_baseline or args.ratchet_guard or args.claude_hook:
             raise UsageError("--require-acceptance is a standalone local receipt check")
@@ -128,6 +135,7 @@ def _cmd_check(args: argparse.Namespace) -> int:
         only=args.only,
         emit_baseline=args.emit_baseline,
         ratchet_guard=args.ratchet_guard,
+        structure_base=args.structure_base,
     )
 
 

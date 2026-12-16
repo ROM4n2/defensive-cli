@@ -27,11 +27,15 @@ Suppressed counts are always printed in the verdict line.
 from __future__ import annotations
 
 import ast
+from collections import Counter
+from dataclasses import dataclass
 import json
 import re
 import subprocess
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+
+from .common.git_snapshot import SnapshotError, read_snapshot, require_ancestor, resolve_commit
 
 CONFIG_PATH = Path("data") / "repo_structure.json"
 
@@ -111,18 +115,28 @@ class StructureError(Exception):
     """The gate could not run (bad config). Never reported as a violation."""
 
 
-def load_config(root: Path) -> dict[str, int]:
-    """Optional per-repo overrides. Malformed config raises, never a silent fallback."""
+@dataclass(frozen=True)
+class Finding:
+    tag: str
+    subject: tuple[str, ...]
+    detail: str
+
+    @property
+    def key(self) -> tuple[str, ...]:
+        return (self.tag, *self.subject)
+
+    def __str__(self) -> str:
+        return f"{self.tag} {self.detail}"
+
+
+def _parse_config(text: str | None) -> dict[str, int]:
     cfg = dict(DEFAULTS)
-    path = root / CONFIG_PATH
-    if not path.is_file():
+    if text is None:
         return cfg
     try:
-        loaded = json.loads(path.read_text(encoding="utf-8"))
+        loaded = json.loads(text)
     except json.JSONDecodeError as exc:
         raise StructureError(f"{CONFIG_PATH.as_posix()} is not valid JSON: {exc}") from exc
-    except OSError as exc:
-        raise StructureError(f"cannot read {CONFIG_PATH.as_posix()}: {exc}") from exc
     if not isinstance(loaded, dict):
         raise StructureError(f"{CONFIG_PATH.as_posix()} must contain a JSON object")
     for key in DEFAULTS:
@@ -132,21 +146,40 @@ def load_config(root: Path) -> dict[str, int]:
     return cfg
 
 
+def load_config(root: Path) -> dict[str, int]:
+    """Optional per-repo overrides. Malformed config raises, never a silent fallback."""
+    path = root / CONFIG_PATH
+    try:
+        return _parse_config(path.read_text(encoding="utf-8") if path.is_file() else None)
+    except (OSError, UnicodeError) as exc:
+        raise StructureError(f"cannot read {CONFIG_PATH.as_posix()}: {exc}") from exc
+
+
+def _is_python_path(path: PurePosixPath) -> bool:
+    return path.name.endswith(".py") and not SKIP_DIRS.intersection(path.parts[:-1])
+
+
 def iter_python_files(root: Path) -> list[Path]:
-    out: list[Path] = []
-    for path in sorted(root.rglob("*.py")):
-        rel_parts = path.relative_to(root).parts
-        if any(part in SKIP_DIRS for part in rel_parts[:-1]):
-            continue
-        out.append(path)
-    return out
+    return [
+        path for path in sorted(root.rglob("*.py"))
+        if _is_python_path(PurePosixPath(path.relative_to(root).as_posix()))
+    ]
 
 
-def module_name(root: Path, path: Path) -> str:
-    parts = list(path.relative_to(root).with_suffix("").parts)
+def _module_name(rel: str) -> str:
+    parts = list(PurePosixPath(rel).with_suffix("").parts)
     if parts and parts[-1] == "__init__":
         parts = parts[:-1]
     return ".".join(parts)
+
+
+def _scoped_nodes(node: ast.AST, scope: tuple[str, ...] = ()):
+    """Yield named definitions with their lexical path rather than their line number."""
+    if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+        scope = (*scope, node.name)
+        yield node, scope
+    for child in ast.iter_child_nodes(node):
+        yield from _scoped_nodes(child, scope)
 
 
 def _is_abstract_class(node: ast.ClassDef) -> bool:
@@ -215,56 +248,49 @@ def _span_lines(node: ast.AST) -> int:
     return end - start + 1
 
 
-def analyse_module(rel: str, tree: ast.Module, cfg: dict[str, int]) -> list[str]:
+def analyse_module(rel: str, tree: ast.Module, cfg: dict[str, int]) -> list[Finding]:
     """Shape checks for one parsed module."""
-    failures: list[str] = []
-
-    # [FUNC_LEN] / [NEST] / [STUB] / [VACUOUS_TEST]
-    for node in ast.walk(tree):
-        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+    findings: list[Finding] = []
+    for node, scope in _scoped_nodes(tree):
+        subject = (rel, *scope)
+        location = f"{rel}:{node.lineno}: {'.'.join(scope)}"
+        if isinstance(node, ast.ClassDef):
+            methods = sum(isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) for n in node.body)
+            if methods > cfg["max_methods"]:
+                findings.append(Finding(
+                    "[CLASS]", subject, f"{location} has {methods} methods (> {cfg['max_methods']}); split responsibilities",
+                ))
             continue
         length = _span_lines(node)
         if length > cfg["max_function_lines"]:
-            failures.append(
-                f"[FUNC_LEN] {rel}:{node.lineno}: {node.name}() is {length} lines "
-                f"(> {cfg['max_function_lines']}); extract helpers"
-            )
+            findings.append(Finding(
+                "[FUNC_LEN]", subject, f"{location}() is {length} lines (> {cfg['max_function_lines']}); extract helpers",
+            ))
         depth = _nesting_depth(node)
         if depth > cfg["max_nesting"]:
-            failures.append(
-                f"[NEST] {rel}:{node.lineno}: {node.name}() nests {depth} levels "
-                f"(> {cfg['max_nesting']}); use guard clauses"
-            )
+            findings.append(Finding(
+                "[NEST]", subject, f"{location}() nests {depth} levels (> {cfg['max_nesting']}); use guard clauses",
+            ))
         reason = _body_is_stub(node)
         if reason:
-            # A bodyless `test_*` function is its own class: it is a fake green, not merely bloat.
             tag = "[VACUOUS_TEST]" if node.name.startswith("test_") else "[STUB]"
-            failures.append(f"{tag} {rel}:{node.lineno}: {node.name}(): {reason}")
-
-    # [CLASS]
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.ClassDef):
-            continue
-        methods = [n for n in node.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
-        if len(methods) > cfg["max_methods"]:
-            failures.append(
-                f"[CLASS] {rel}:{node.lineno}: {node.name} has {len(methods)} methods "
-                f"(> {cfg['max_methods']}); split responsibilities"
-            )
-    return failures
+            findings.append(Finding(tag, subject, f"{location}(): {reason}"))
+    return findings
 
 
-def _scan_text_markers(rel: str, text: str) -> list[str]:
-    """Elision comments and TODO/FIXME markers — the comment-level stub signature."""
-    failures: list[str] = []
+def _scan_text_markers(rel: str, text: str) -> list[Finding]:
+    """Compare markers by full stripped line; preserve duplicates as separate findings."""
+    findings: list[Finding] = []
     for lineno, line in enumerate(text.splitlines(), 1):
         if STUB_COMMENT_RE.search(line):
-            failures.append(
-                f"[STUB] {rel}:{lineno}: elision marker (context-truncated generation): {line.strip()[:70]}"
-            )
+            label = "elision marker (context-truncated generation)"
         elif TODO_RE.search(line):
-            failures.append(f"[STUB] {rel}:{lineno}: placeholder marker: {line.strip()[:70]}")
-    return failures
+            label = "placeholder marker"
+        else:
+            continue
+        marker = line.strip()
+        findings.append(Finding("[STUB]", (rel, "", marker), f"{rel}:{lineno}: {label}: {marker[:70]}"))
+    return findings
 
 
 def _public_symbols(tree: ast.Module) -> list[tuple[str, int]]:
@@ -285,43 +311,39 @@ def _public_symbols(tree: ast.Module) -> list[tuple[str, int]]:
     return out
 
 
-def check_dead_exports(root: Path, trees: dict[str, ast.Module], rel_of: dict[str, str],
-                       cfg: dict[str, int]) -> list[str]:
+def check_dead_exports(sources: dict[str, str], trees: dict[str, ast.Module], rel_of: dict[str, str],
+                       cfg: dict[str, int]) -> list[Finding]:
     """[DEAD] public symbols that nothing in the repo imports or references."""
     limit = cfg["max_dead_exports"]
     if limit < 0:
         return []
     corpus = "\n".join(
-        p.read_text(encoding="utf-8", errors="replace")
-        for p in iter_python_files(root)
-        if p.relative_to(root).parts[0] not in TEST_ROOTS
+        text for rel, text in sources.items() if PurePosixPath(rel).parts[0] not in TEST_ROOTS
     )
-    failures: list[str] = []
+    failures: list[Finding] = []
     for mod, tree in sorted(trees.items()):
         rel = rel_of[mod]
-        if Path(rel).parts[0] in TEST_ROOTS:
+        if PurePosixPath(rel).parts[0] in TEST_ROOTS:
             continue
         for name, lineno in _public_symbols(tree):
             # Count occurrences: one is the definition itself. More than one means it is referenced.
             if corpus.count(name) > 1:
                 continue
-            failures.append(
-                f"[DEAD] {rel}:{lineno}: '{name}' is defined but never referenced "
-                "(delete it, or export it from an entry point)"
-            )
+            failures.append(Finding("[DEAD]", (rel, name), f"{rel}:{lineno}: '{name}' is never referenced"))
     if len(failures) <= limit:
         return []
     return failures
 
 
-def check_test_coverage_by_file(root: Path, trees: dict[str, ast.Module], rel_of: dict[str, str],
-                                cfg: dict[str, int]) -> list[str]:
+def check_test_coverage_by_file(sources: dict[str, str], trees: dict[str, ast.Module], rel_of: dict[str, str],
+                                cfg: dict[str, int]) -> list[Finding]:
     """[TEST_GAP] every module under a source root must have a corresponding test file."""
     if cfg["require_test_for_src"] <= 0:
         return []
     test_stems: set[str] = set()
-    for p in iter_python_files(root):
-        if p.relative_to(root).parts[0] not in TEST_ROOTS:
+    for rel in sources:
+        p = PurePosixPath(rel)
+        if p.parts[0] not in TEST_ROOTS:
             continue
         stem = p.stem
         test_stems.add(stem)
@@ -330,19 +352,18 @@ def check_test_coverage_by_file(root: Path, trees: dict[str, ast.Module], rel_of
             test_stems.add(stem[len("test_"):])
         elif stem.endswith("_test"):
             test_stems.add(stem[: -len("_test")])
-    failures: list[str] = []
+    failures: list[Finding] = []
     for mod in sorted(trees):
         rel = rel_of[mod]
-        top = Path(rel).parts[0]
+        top = PurePosixPath(rel).parts[0]
         if top not in SOURCE_ROOTS:
             continue
-        stem = Path(rel).stem
+        stem = PurePosixPath(rel).stem
         if stem == "__init__" or stem in test_stems:
             continue
-        failures.append(
-            f"[TEST_GAP] {rel}: no test file for this module "
-            f"(expected tests/test_{stem}.py or tests/{stem}_test.py)"
-        )
+        failures.append(Finding(
+            "[TEST_GAP]", (rel,), f"{rel}: no test file (expected tests/test_{stem}.py or tests/{stem}_test.py)",
+        ))
     return failures
 
 
@@ -416,14 +437,14 @@ def _is_mirrored_copy(rel: str, other: str) -> bool:
     return a[-min(len(a), len(b)):] == b[-min(len(a), len(b)):] and (len(a) != len(b))
 
 
-def check_duplicates(root: Path, trees: dict[str, ast.Module], rel_of: dict[str, str],
-                     cfg: dict[str, int]) -> list[str]:
+def check_duplicates(trees: dict[str, ast.Module], rel_of: dict[str, str],
+                     cfg: dict[str, int]) -> list[Finding]:
     """[DUP] the same function body appearing in more than one place."""
     min_lines = cfg["max_dup_lines"]
     if min_lines <= 0:
         return []
     seen: dict[str, tuple[str, int]] = {}
-    failures: list[str] = []
+    failures: list[Finding] = []
     for mod in sorted(trees):
         rel = rel_of[mod]
         for shape, lineno in _function_shapes(trees[mod], min_lines).items():
@@ -433,10 +454,9 @@ def check_duplicates(root: Path, trees: dict[str, ast.Module], rel_of: dict[str,
             first_rel, first_line = seen[shape]
             if _is_mirrored_copy(rel, first_rel):
                 continue
-            failures.append(
-                f"[DUP] {rel}:{lineno}: function body duplicates {first_rel}:{first_line} "
-                "(identical structure and literals); extract a shared helper"
-            )
+            failures.append(Finding(
+                "[DUP]", (rel, shape), f"{rel}:{lineno}: function body duplicates {first_rel}:{first_line}",
+            ))
     return failures
 
 
@@ -529,52 +549,72 @@ def apply_baseline_tolerance(
     return kept, report
 
 
-def collect_failures(root: Path, cfg: dict[str, int]) -> tuple[list[str], int, list[str]]:
-    """Run the full analysis and return (raw findings, module count, syntax-skipped modules)."""
-    files = iter_python_files(root)
-    if not files:
-        return [], 0, []
-
+def _collect_findings(
+    sources: dict[str, str], cfg: dict[str, int], *, cycle_edges: bool = False,
+) -> tuple[list[Finding], int, list[str]]:
     trees: dict[str, ast.Module] = {}
-    failures: list[str] = []
+    rel_of: dict[str, str] = {}
+    findings: list[Finding] = []
     skipped: list[str] = []
-
-    for path in files:
-        rel = path.relative_to(root).as_posix()
+    for rel, source in sorted(sources.items()):
         try:
-            text = path.read_text(encoding="utf-8", errors="replace")
-            tree = ast.parse(text, filename=rel)
-        except (SyntaxError, OSError) as exc:
-            lineno = getattr(exc, "lineno", 0)
-            skipped.append(f"{rel}:{lineno}")
+            tree = ast.parse(source, filename=rel)
+        except SyntaxError as exc:
+            skipped.append(f"{rel}:{exc.lineno}")
             continue
-        mod = module_name(root, path)
-        trees[mod] = tree
-        failures.extend(analyse_module(rel, tree, cfg))
-        failures.extend(_scan_text_markers(rel, text))
+        mod = _module_name(rel)
+        trees[mod], rel_of[mod] = tree, rel
+        findings.extend(analyse_module(rel, tree, cfg))
+        findings.extend(_scan_text_markers(rel, source))
 
     known = set(trees)
-    graph: dict[str, set[str]] = {}
-    rel_of = {module_name(root, p): p.relative_to(root).as_posix() for p in files}
-    for mod, tree in trees.items():
-        targets = resolve_imports(mod, tree, known)
-        graph[mod] = targets
-        if len(targets) > cfg["max_fanout"]:
-            failures.append(
-                f"[FANOUT] {rel_of[mod]}: imports {len(targets)} internal modules "
-                f"(> {cfg['max_fanout']}); this is a hub — split it or introduce a seam"
-            )
+    graph = {mod: resolve_imports(mod, tree, known) for mod, tree in trees.items()}
+    findings.extend(_graph_findings(graph, rel_of, cfg, cycle_edges=cycle_edges))
+    findings.extend(check_dead_exports(sources, trees, rel_of, cfg))
+    findings.extend(check_test_coverage_by_file(sources, trees, rel_of, cfg))
+    findings.extend(check_duplicates(trees, rel_of, cfg))
+    return findings, len(trees), skipped
 
+
+def _graph_findings(
+    graph: dict[str, set[str]], rel_of: dict[str, str], cfg: dict[str, int], *, cycle_edges: bool,
+) -> list[Finding]:
+    findings: list[Finding] = []
+    for mod, targets in graph.items():
+        if len(targets) > cfg["max_fanout"]:
+            rel = rel_of[mod]
+            findings.append(Finding(
+                "[FANOUT]", (rel,), f"{rel}: imports {len(targets)} internal modules "
+                f"(> {cfg['max_fanout']}); split it or introduce a seam",
+            ))
     for component in find_cycles(graph):
         if cfg["max_cycle_length"] and len(component) > cfg["max_cycle_length"]:
             continue
-        members = " <-> ".join(rel_of.get(m, m) for m in component)
-        failures.append(f"[CYCLE] import cycle among {len(component)} modules: {members}")
+        if cycle_edges:
+            members = set(component)
+            for source in component:
+                for target in sorted(graph[source] & members):
+                    src, dst = rel_of[source], rel_of[target]
+                    findings.append(Finding("[CYCLE]", (src, dst), f"{src} -> {dst} (cyclic import)"))
+        else:
+            paths = tuple(rel_of[mod] for mod in component)
+            members_text = " <-> ".join(paths)
+            findings.append(Finding("[CYCLE]", paths, f"import cycle among {len(paths)} modules: {members_text}"))
+    return findings
 
-    failures.extend(check_dead_exports(root, trees, rel_of, cfg))
-    failures.extend(check_test_coverage_by_file(root, trees, rel_of, cfg))
-    failures.extend(check_duplicates(root, trees, rel_of, cfg))
-    return failures, len(trees), skipped
+
+def collect_failures(root: Path, cfg: dict[str, int]) -> tuple[list[str], int, list[str]]:
+    """Run the existing working-tree audit, preserving count-based reports."""
+    sources: dict[str, str] = {}
+    unreadable: list[str] = []
+    for path in iter_python_files(root):
+        rel = path.relative_to(root).as_posix()
+        try:
+            sources[rel] = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            unreadable.append(f"{rel}:0")
+    findings, count, skipped = _collect_findings(sources, cfg)
+    return [str(item) for item in findings], count, skipped + unreadable
 
 
 def _report(
@@ -613,6 +653,55 @@ def run_audit(root: Path) -> int:
         return 0
     failures, suppressed = apply_baseline_tolerance(failures, cfg)
     return _report(failures, module_count, skipped, suppressed)
+
+
+def _snapshot(root: Path, sha: str) -> tuple[dict[str, str], str | None]:
+    config_path = CONFIG_PATH.as_posix()
+    entries = read_snapshot(root, sha, lambda rel: rel == config_path or _is_python_path(PurePosixPath(rel)))
+    config = None
+    if config_path in entries:
+        mode, blob = entries.pop(config_path)
+        if mode not in {b"100644", b"100755"}:
+            raise StructureError(f"{config_path} must be a regular file")
+        config = blob.decode("utf-8")
+    sources = {
+        rel: blob.decode("utf-8", errors="replace")
+        for rel, (mode, blob) in entries.items() if mode in {b"100644", b"100755"}
+    }
+    return sources, config
+
+
+def run_delta(root: Path, base_ref: str) -> int:
+    """Ignore old finding identities under the base commit's effective rules."""
+    try:
+        base, head = resolve_commit(root, base_ref), resolve_commit(root, "HEAD")
+        require_ancestor(root, base, head)
+        before, policy = _snapshot(root, base)
+        after, proposed_policy = _snapshot(root, head)
+    except (SnapshotError, UnicodeError, OSError) as exc:
+        raise StructureError(str(exc)) from exc
+    cfg = _parse_config(policy)
+    old, _, skipped_base = _collect_findings(before, cfg, cycle_edges=True)
+    current, count, skipped_head = _collect_findings(after, cfg, cycle_edges=True)
+    if skipped_base or skipped_head:
+        raise StructureError(f"cannot compare unparsed Python: base={skipped_base[:5]}, HEAD={skipped_head[:5]}")
+    if _parse_config(proposed_policy) != cfg:
+        print("[NOTICE] structure policy changed in HEAD; this comparison uses the base policy. Review changes separately.")
+    budget = Counter(item.key for item in old)
+    added = []
+    for item in current:
+        if budget[item.key]:
+            budget[item.key] -= 1
+        else:
+            added.append(item)
+    comparison = f"{base[:12]}..{head[:12]}"
+    if added:
+        print(f"[FAIL] structure delta ({comparison}): {len(added)} new finding(s)", file=sys.stderr)
+        for item in added:
+            print(f"  - {item}", file=sys.stderr)
+        return 1
+    print(f"[PASS] structure delta ({comparison}): {count} Python module(s), no new findings")
+    return 0
 
 
 def _baseline_counts(root: Path) -> dict[str, int]:

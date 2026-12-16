@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add opt-in `check --mode ci --structure-base REV` to block new Python structure findings against a committed base, rather than sharing a count allowance with old debt.
+
 - Add opt-in repository acceptance receipts. A quick or legacy receipt never satisfies an explicit acceptance check; the acceptance receipt matches both the worktree tree and the configured command.
 
 ## v4.2.3 (2026-12-15)
