@@ -257,6 +257,7 @@ def _go_fixture(repo: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path]:
 def test_go_targeted_run_normalizes_paths_and_preserves_full_receipt(tmp_path: pathlib.Path) -> None:
     repo = init_git_repo(tmp_path / "go e2e repo")
     root_test, child_test = _go_fixture(repo)
+    (repo / "dirty.txt").write_bytes(b"pending change\n")
     env = dict(os.environ, GOENV="off", GOFLAGS="", GOPROXY="off", GOTOOLCHAIN="local", GOWORK="off")
     stop = ("check", "--mode", "stop")
     receipt = repo / ".git" / "dfs-state.json"
