@@ -111,7 +111,8 @@ def test_installed_claude_stop_command_retries_then_reports_a_blocker(
     tmp_path: pathlib.Path,
 ) -> None:
     repo = init_git_repo(tmp_path / "claude hook repo")
-    write_dfs_toml(repo, command=[sys.executable, "-c", "print('1 passed')"])
+    # Avoid sys.executable here because a repo-local .venv path trips the installed [ABS_PATH] pre-commit gate.
+    write_dfs_toml(repo, command=["git", "--version"])
     _dfs(repo, "install", "--agent", "claude")
     settings = repo / ".claude" / "settings.json"
     command = json.loads(settings.read_bytes())["hooks"]["Stop"][0]["hooks"][0]["command"]
