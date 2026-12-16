@@ -140,18 +140,70 @@ def test_installed_claude_stop_command_retries_then_reports_a_blocker(
     assert "not valid TOML" in bad_config["stopReason"]
 
 
-def test_acceptance_is_a_separate_installed_cli_path(tmp_path: pathlib.Path) -> None:
-    repo = init_git_repo(tmp_path / "acceptance repo")
+def _acceptance_candidate(path: pathlib.Path) -> tuple[pathlib.Path, str]:
+    builder = init_git_repo(path)
+    pytest_cmd = [sys.executable, "-B", "-m", "pytest", "-q", "-p", "no:cacheprovider"]
     write_dfs_toml(
-        repo,
-        command=[sys.executable, "-c", "print('1 passed')"],
-        extra="acceptance_command = " + toml_array([sys.executable, "-c", "print('repository checks ran')"]),
+        builder,
+        command=[*pytest_cmd, "test_quick.py"],
+        extra="acceptance_command = " + toml_array([*pytest_cmd, "test_quick.py", "test_contract.py"]),
     )
-    _assert_exit(git(repo, "add", ".dfs.toml"))
-    _assert_exit(git(repo, "commit", "-m", "configure repository acceptance"))
+    (builder / "labels.py").write_bytes(b"def label(items):\n    return items[0]\n")
+    (builder / "test_quick.py").write_bytes(
+        b"from labels import label\n\n"
+        b"def test_nonempty():\n    assert label(['value']) == 'value'\n"
+    )
+    (builder / "test_contract.py").write_bytes(
+        b"from labels import label\n\n"
+        b"def test_empty():\n    assert label([]) == 'empty'\n"
+    )
+    _assert_exit(git(builder, "add", "."))
+    _assert_exit(git(builder, "commit", "-m", "candidate with incomplete empty handling"))
+    return builder, git(builder, "rev-parse", "HEAD").stdout.strip()
 
-    assert "1 passed" in _dfs(repo, "run").stdout
+
+def test_independent_acceptance_rejects_quick_only_and_stale_evidence(
+    tmp_path: pathlib.Path,
+) -> None:
+    builder, candidate_a = _acceptance_candidate(tmp_path / "builder repo")
+    assert "1 passed" in _dfs(builder, "run").stdout
+    assert (builder / ".git" / "dfs-state.json").is_file()
+
+    verifier = tmp_path / "verifier repo"
+    _assert_exit(git(tmp_path, "clone", "--no-local", str(builder), str(verifier)))
+    _assert_exit(git(verifier, "checkout", "--detach", candidate_a))
+    assert git(verifier, "rev-parse", "HEAD").stdout.strip() == candidate_a
+    assert git(verifier, "status", "--porcelain").stdout == ""
+    receipt = verifier / ".git" / "dfs-state.json"
+    assert not receipt.exists(), "the Builder's local receipt must not travel with its commit"
+
     needs_acceptance = ("check", "--require-acceptance")
-    assert "no acceptance receipt" in _dfs(repo, *needs_acceptance, expected=1).stderr
-    assert "repository checks ran" in _dfs(repo, "run", "--acceptance").stdout
-    _dfs(repo, *needs_acceptance)
+    accept = ("run", "--acceptance")
+
+    # The same candidate even passes a quick run in the independent checkout.
+    assert "1 passed" in _dfs(verifier, "run").stdout
+    assert "no acceptance receipt" in _dfs(verifier, *needs_acceptance, expected=1).stderr
+    before_failed_acceptance = receipt.read_bytes()
+    failed = _dfs(verifier, *accept, expected=1)
+    assert "test_contract.py::test_empty" in failed.stdout
+    assert receipt.read_bytes() == before_failed_acceptance
+    assert "no acceptance receipt" in _dfs(verifier, *needs_acceptance, expected=1).stderr
+
+    # Only the implementation changes. The same repository acceptance command now passes.
+    for key, value in (("user.name", "Test User"), ("user.email", "test@example.invalid")):
+        _assert_exit(git(verifier, "config", key, value))
+    (verifier / "labels.py").write_bytes(b"def label(items):\n    return items[0] if items else 'empty'\n")
+    _assert_exit(git(verifier, "add", "labels.py"))
+    _assert_exit(git(verifier, "commit", "-m", "handle empty items"))
+    candidate_b = git(verifier, "rev-parse", "HEAD").stdout.strip()
+    assert candidate_b != candidate_a
+    assert "2 passed" in _dfs(verifier, *accept).stdout
+    _dfs(verifier, *needs_acceptance)
+
+    # A later changed tree is not covered by the old acceptance, even after a new quick pass.
+    (verifier / "labels.py").write_bytes(b"def label(items):\n    return items[0] if items else 'wrong'\n")
+    _assert_exit(git(verifier, "add", "labels.py"))
+    _assert_exit(git(verifier, "commit", "-m", "change the accepted behavior"))
+    assert git(verifier, "rev-parse", "HEAD").stdout.strip() != candidate_b
+    assert "1 passed" in _dfs(verifier, "run").stdout
+    assert "no acceptance receipt" in _dfs(verifier, *needs_acceptance, expected=1).stderr
