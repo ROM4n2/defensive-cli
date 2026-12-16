@@ -271,11 +271,12 @@ def test_go_targeted_run_normalizes_paths_and_preserves_full_receipt(tmp_path: p
     _dfs(repo, "run", "../outside", expected=1, env=env)
     assert not receipt.exists()
     _dfs(repo, *stop, expected=1, env=env)
+    blocked_state = receipt.read_bytes()
 
     for test, package in [(root_test, "demo"), (child_test, "nested")]:
         _put_go_test(test, package)
     _dfs(repo, "run", "./internal/memory/...", env=env)
-    assert not receipt.exists()
+    assert receipt.read_bytes() == blocked_state
     _dfs(repo, "run", env=env)
     full_bytes = receipt.read_bytes()
     assert json.loads(full_bytes)["target"] == "all"

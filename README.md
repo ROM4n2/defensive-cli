@@ -74,7 +74,7 @@ dfs-cli check --mode ci
 
 | 命令 | 关键参数 | 职责 |
 |---|---|---|
-| `dfs-cli run [target]` | `target` 仅接受仓库内已存在的测试文件/目录/包路径 | 以锁定模板（参数数组、`shell=False`）执行测试；0 用例的“假绿”判定为失败；通过后签发 `<git-dir>/dfs-state.json` 回执 |
+| `dfs-cli run [target]` | `target` 仅接受仓库内已存在的测试文件/目录/包路径 | 以锁定模板（参数数组、`shell=False`）执行测试；0 用例的“假绿”判定为失败；默认运行（或 Go 的 `./...`）通过后写入 `<git-dir>/dfs-state.json`，其他定向测试不写回执 |
 | `dfs-cli check` | `--mode stop\|pre-commit\|ci\|pre-push`、`--only hygiene\|structure\|map-status\|leak`、`--emit-baseline`、`--ratchet-guard`、`--budget-s`、`--range` | 统一渐进式门禁；`pre-push` 为可选的推送前防泄漏层 |
 | `dfs-cli handoff rotate` | `--target`、`--json` | 原子轮转 `.dfs/handoff.md` → `.dfs/handoff.prev.md`，写入仅含 `head_sha`、`branch` 的新 frontmatter |
 | `dfs-cli handoff verify` | `--target` | 校验存在性、未被跟踪、已被忽略，且 frontmatter 与当前 `HEAD`/分支一致（支持短 SHA 前缀） |
