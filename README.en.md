@@ -125,6 +125,22 @@ Debt baselines for the hygiene/structure gates stay in reviewable JSON (`data/re
 `data/repo_structure.json`), measured by `dfs-cli check --emit-baseline`
 (`--emit-baseline --only structure` for the AST gate); `--ratchet-guard` only allows them to shrink.
 
+A PR can opt into a **finding-by-finding** Python structure gate:
+
+```sh
+dfs-cli check --mode ci --only structure --structure-base "$PR_BASE_SHA"
+```
+
+Fetch Git history (`fetch-depth: 0` for GitHub Actions checkout). With a PR merge checkout, pass
+`github.event.pull_request.base.sha`; when checking out the PR branch directly, pass its merge base
+with the target branch. The gate compares committed trees, ignoring local changes and untracked files.
+Finding identities use paths, qualified symbols or import edges, not line numbers: fixing one issue
+cannot pay for a new one elsewhere. Renames count as new locations; a change to an already over-limit
+symbol is not a new finding. Both trees use base thresholds, not `allowed_*`; review policy changes
+separately. A missing/non-ancestor base or unparseable Python blocks the comparison. No flag means
+the existing behavior is unchanged.
+
+
 ---
 
 ## Runtime state and isolation

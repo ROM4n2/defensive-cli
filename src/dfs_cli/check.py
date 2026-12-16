@@ -304,7 +304,9 @@ def _run_pre_commit(root: pathlib.Path, cfg: Config, *, ratchet_guard: bool, onl
 # ---------------------------------------------------------------------------
 
 
-def _run_step(name: str, root: pathlib.Path, cfg: Config, *, ratchet_guard: bool) -> bool:
+def _run_step(
+    name: str, root: pathlib.Path, cfg: Config, *, ratchet_guard: bool, structure_base: str | None,
+) -> bool:
     """Run one CI step; returns True when it passed. Prints nothing on success except its own verdict."""
     if name == "hygiene":
         if hygiene.run_audit(root) != 0:
@@ -315,7 +317,11 @@ def _run_step(name: str, root: pathlib.Path, cfg: Config, *, ratchet_guard: bool
             return False
         return True
     if name == "structure":
-        if structure.run_audit(root) != 0:
+        if structure_base is not None:
+            rc = structure.run_delta(root, structure_base)
+        else:
+            rc = structure.run_audit(root)
+        if rc != 0:
             print("[FAIL] step: structure", file=sys.stderr)
             return False
         if ratchet_guard and structure.ratchet_guard(root) != 0:
@@ -342,12 +348,14 @@ def _run_step(name: str, root: pathlib.Path, cfg: Config, *, ratchet_guard: bool
     raise GateError(f"unknown check step: {name}")
 
 
-def _run_ci(root: pathlib.Path, cfg: Config, *, ratchet_guard: bool, only: str | None) -> int:
+def _run_ci(
+    root: pathlib.Path, cfg: Config, *, ratchet_guard: bool, only: str | None, structure_base: str | None,
+) -> int:
     steps = [only] if only else list(CI_STEPS)
     failed: list[str] = []
     for name in steps:
         try:
-            if not _run_step(name, root, cfg, ratchet_guard=ratchet_guard):
+            if not _run_step(name, root, cfg, ratchet_guard=ratchet_guard, structure_base=structure_base):
                 failed.append(name)
         except (hygiene.HygieneError, structure.StructureError, GateError, ValueError) as exc:
             _report_gate_error(exc)
@@ -379,6 +387,7 @@ def run(
     only: str | None = None,
     emit_baseline: bool = False,
     ratchet_guard: bool = False,
+    structure_base: str | None = None,
     push_range: str | None = None,
     budget_s: int = 180,
     stdin_text: str | None = None,
@@ -406,7 +415,7 @@ def run(
     if mode == "pre-commit":
         return _run_pre_commit(root, cfg, ratchet_guard=ratchet_guard, only=only)
     if mode == "ci":
-        return _run_ci(root, cfg, ratchet_guard=ratchet_guard, only=only)
+        return _run_ci(root, cfg, ratchet_guard=ratchet_guard, only=only, structure_base=structure_base)
 
     return _report_gate_error(GateError(f"unknown mode: {mode}"))
 

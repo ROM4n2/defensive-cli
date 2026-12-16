@@ -207,3 +207,20 @@ def test_independent_acceptance_rejects_quick_only_and_stale_evidence(
     assert git(verifier, "rev-parse", "HEAD").stdout.strip() != candidate_b
     assert "1 passed" in _dfs(verifier, "run").stdout
     assert "no acceptance receipt" in _dfs(verifier, *needs_acceptance, expected=1).stderr
+
+
+def test_installed_structure_delta_reports_the_added_finding(tmp_path: pathlib.Path) -> None:
+    repo = init_git_repo(tmp_path / "structure repo")
+    (repo / "old.py").write_bytes(b"def deferred():\n    pass\n")
+    _assert_exit(git(repo, "add", "old.py"))
+    _assert_exit(git(repo, "commit", "-m", "record existing debt"))
+    base = git(repo, "rev-parse", "HEAD").stdout.strip()
+    command = ("check", "--mode", "ci", "--only", "structure", "--structure-base", base)
+    _dfs(repo, *command)
+
+    (repo / "old.py").write_bytes(b"def deferred():\n    return 1\n")
+    (repo / "added.py").write_bytes(b"def pending():\n    pass\n")
+    _assert_exit(git(repo, "add", "-A"))
+    _assert_exit(git(repo, "commit", "-m", "replace old debt with new debt"))
+    result = _dfs(repo, *command, expected=1)
+    assert "[STUB] added.py:1: pending()" in result.stderr and "old.py" not in result.stderr
