@@ -1,13 +1,17 @@
 """Anti-leak scanning: staged (pre-commit), whole-tree (ci), and pre-push."""
 from __future__ import annotations
 
+import io
+import os
 import pathlib
+import subprocess
+import sys
 
 import pytest
 
 from conftest import git, init_git_repo, python_snippet, run_cli_inproc, write_dfs_toml
 from dfs_cli.leak.patterns import Allowlist
-from dfs_cli.leak.push import run_push_check
+from dfs_cli.leak.push import read_stdin_nonblocking, run_push_check
 
 
 def _pre_commit(repo: pathlib.Path, capsys: pytest.CaptureFixture[str]):
@@ -134,3 +138,129 @@ def test_pre_push_mode_via_cli(tmp_path: pathlib.Path, capsys: pytest.CaptureFix
     assert rc == 1
     assert "[LINE]" in err
     assert "[BLOCK] pre-push leak scan failed" in err
+
+
+def _seed_leaking_commit(tmp_path: pathlib.Path, name: str) -> tuple[pathlib.Path, str, str]:
+    repo = init_git_repo(tmp_path / name)
+    base_sha = git(repo, "rev-parse", "HEAD").stdout.strip()
+    secret = "sk-" + "D" * 28
+    (repo / "creds.py").write_text(f"KEY = '{secret}'\n", encoding="utf-8", newline="\n")
+    git(repo, "add", "creds.py")
+    git(repo, "commit", "-m", "feat: add secret")
+    leak_sha = git(repo, "rev-parse", "HEAD").stdout.strip()
+    return repo, base_sha, leak_sha
+
+
+def test_pre_push_open_empty_pipe_does_not_hang(tmp_path: pathlib.Path) -> None:
+    repo = init_git_repo(tmp_path / "open_pipe_repo")
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(pathlib.Path(__file__).resolve().parents[1] / "src")
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "dfs_cli", "-C", str(repo), "check", "--mode", "pre-push"],
+        env=env,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    try:
+        # Leave proc.stdin open with zero bytes written (simulating a non-TTY background runner).
+        rc = proc.wait(timeout=5)
+        out = proc.stdout.read() if proc.stdout else ""
+        err = proc.stderr.read() if proc.stderr else ""
+        assert rc == 0, out + err
+        assert "0 commits to scan" in err
+    finally:
+        if proc.stdin and not proc.stdin.closed:
+            proc.stdin.close()
+        if proc.stdout:
+            proc.stdout.close()
+        if proc.stderr:
+            proc.stderr.close()
+
+
+def test_pre_push_reads_refs_from_closed_pipe(tmp_path: pathlib.Path) -> None:
+    repo, base_sha, leak_sha = _seed_leaking_commit(tmp_path, "closed_pipe_repo")
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(pathlib.Path(__file__).resolve().parents[1] / "src")
+    ref_line = f"refs/heads/main {leak_sha} refs/heads/main {base_sha}\n"
+    proc = subprocess.run(
+        [sys.executable, "-m", "dfs_cli", "-C", str(repo), "check", "--mode", "pre-push"],
+        env=env,
+        input=ref_line,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=10,
+        check=False,
+    )
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert "[LINE]" in proc.stderr
+    assert "[BLOCK] pre-push leak scan failed" in proc.stderr
+
+
+def test_pre_push_range_and_stdin_text_bypass_sys_stdin(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, base_sha, leak_sha = _seed_leaking_commit(tmp_path, "bypass_stdin_repo")
+
+    class _ExplodingStdin:
+        closed = False
+
+        def isatty(self) -> bool:
+            raise AssertionError("stdin should not be inspected")
+
+        def fileno(self) -> int:
+            raise AssertionError("stdin.fileno should not be called")
+
+        def read(self) -> str:
+            raise AssertionError("stdin.read should not be called")
+
+    monkeypatch.setattr(sys, "stdin", _ExplodingStdin())
+    assert run_push_check(repo, Allowlist([], []), rev_range=f"{base_sha}..{leak_sha}") == 1
+    ref_line = f"refs/heads/main {leak_sha} refs/heads/main {base_sha}\n"
+    assert run_push_check(repo, Allowlist([], []), stdin_text=ref_line) == 1
+
+
+def test_read_stdin_nonblocking_variants(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sys, "stdin", None)
+    assert read_stdin_nonblocking() == ""
+
+    closed_stream = io.StringIO("ignored")
+    closed_stream.close()
+    monkeypatch.setattr(sys, "stdin", closed_stream)
+    assert read_stdin_nonblocking() == ""
+
+    class _TtyStream:
+        closed = False
+
+        def isatty(self) -> bool:
+            return True
+
+        def read(self) -> str:
+            raise AssertionError("TTY stream should not be read")
+
+    monkeypatch.setattr(sys, "stdin", _TtyStream())
+    assert read_stdin_nonblocking() == ""
+
+    monkeypatch.setattr(sys, "stdin", io.StringIO("refs/heads/main abc\n"))
+    assert read_stdin_nonblocking() == "refs/heads/main abc\n"
+
+    reg = tmp_path / "refs.txt"
+    reg.write_text("refs/heads/main def\n", encoding="utf-8", newline="\n")
+    with reg.open("r", encoding="utf-8") as handle:
+        monkeypatch.setattr(sys, "stdin", handle)
+        assert read_stdin_nonblocking() == "refs/heads/main def\n"
+
+    r_fd, w_fd = os.pipe()
+    try:
+        with os.fdopen(r_fd, "r", encoding="utf-8") as pipe_reader:
+            monkeypatch.setattr(sys, "stdin", pipe_reader)
+            assert read_stdin_nonblocking(timeout=0.05) == ""
+    finally:
+        os.close(w_fd)

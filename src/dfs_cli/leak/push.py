@@ -1,8 +1,10 @@
 """Pre-push anti-leak layer (`dfs-cli check --mode pre-push`) with move exemption and fail-closed budget."""
 from __future__ import annotations
 
+import os
 import pathlib
 import re
+import stat
 import sys
 import time
 
@@ -10,6 +12,128 @@ from ..common.gitops import run_git
 from .patterns import Allowlist, is_private_path, is_sensitive_filename, scan_text_line
 
 ZERO_SHA = "0" * 40
+DEFAULT_STDIN_TIMEOUT_S = 0.2
+_READ_CHUNK_BYTES = 4096
+_WIN_PIPE_POLL_S = 0.01
+_WIN_FILE_TYPE_PIPE = 3
+
+
+def _read_pipe_posix(fd: int, timeout: float) -> bytes:
+    import select
+
+    chunks: list[bytes] = []
+    deadline = time.monotonic() + max(0.0, timeout)
+    while True:
+        remaining = max(0.0, deadline - time.monotonic())
+        try:
+            ready, _, _ = select.select([fd], [], [], remaining)
+        except (OSError, ValueError):
+            break
+        if not ready:
+            break
+        try:
+            chunk = os.read(fd, _READ_CHUNK_BYTES)
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                break
+            continue
+        except OSError:
+            break
+        if not chunk:
+            break
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _read_pipe_windows(fd: int, timeout: float) -> bytes:
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.GetFileType.argtypes = [wintypes.HANDLE]
+    kernel32.GetFileType.restype = wintypes.DWORD
+    kernel32.PeekNamedPipe.argtypes = [
+        wintypes.HANDLE,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+        ctypes.POINTER(wintypes.DWORD),
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    kernel32.PeekNamedPipe.restype = wintypes.BOOL
+
+    try:
+        handle = msvcrt.get_osfhandle(fd)
+    except OSError:
+        return b""
+    if kernel32.GetFileType(handle) != _WIN_FILE_TYPE_PIPE:
+        return b""
+
+    chunks: list[bytes] = []
+    deadline = time.monotonic() + max(0.0, timeout)
+    while True:
+        avail = wintypes.DWORD()
+        ok = kernel32.PeekNamedPipe(handle, None, 0, None, ctypes.byref(avail), None)
+        if ok and avail.value > 0:
+            try:
+                chunk = os.read(fd, min(int(avail.value), _READ_CHUNK_BYTES))
+            except OSError:
+                break
+            if not chunk:
+                break
+            chunks.append(chunk)
+            continue
+        if not ok:
+            # ERROR_BROKEN_PIPE means EOF; any other error also fails safe without blocking.
+            break
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        time.sleep(min(_WIN_PIPE_POLL_S, remaining))
+    return b"".join(chunks)
+
+
+def read_stdin_nonblocking(timeout: float = DEFAULT_STDIN_TIMEOUT_S) -> str:
+    """Read stdin without hanging on open pipes that never receive data or EOF."""
+    stream = sys.stdin
+    if stream is None or getattr(stream, "closed", False):
+        return ""
+    try:
+        if stream.isatty():
+            return ""
+    except (OSError, ValueError):
+        return ""
+
+    try:
+        fd = stream.fileno()
+    except (AttributeError, OSError, ValueError):
+        try:
+            return stream.read()
+        except (OSError, ValueError):
+            return ""
+    if not isinstance(fd, int) or fd < 0:
+        return ""
+
+    try:
+        mode = os.fstat(fd).st_mode
+    except OSError:
+        return ""
+    if stat.S_ISREG(mode):
+        try:
+            return stream.read()
+        except (OSError, ValueError):
+            return ""
+
+    if os.name == "nt":
+        raw = _read_pipe_windows(fd, timeout)
+    elif stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode):
+        raw = _read_pipe_posix(fd, timeout)
+    else:
+        return ""
+
+    encoding = getattr(stream, "encoding", None) or "utf-8"
+    return raw.decode(encoding, errors="replace")
 
 
 def _commits_from_stdin(root: pathlib.Path, stdin_text: str) -> list[str]:
@@ -135,7 +259,7 @@ def run_push_check(
             print("[NEXT] pass a range Git can resolve, e.g. `origin/main..HEAD`.", file=sys.stderr)
             return 1
     else:
-        raw_in = stdin_text if stdin_text is not None else ("" if sys.stdin.isatty() else sys.stdin.read())
+        raw_in = stdin_text if stdin_text is not None else read_stdin_nonblocking()
         shas = _commits_from_stdin(root, raw_in)
 
     if not shas:
