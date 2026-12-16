@@ -1,8 +1,4 @@
-"""`dfs-cli install`: overlay Git hook + agent Stop hook wiring.
-
-Nothing is copied into the target repository: the hook proxy calls whatever ``dfs-cli``
-is on PATH, so upgrades are a re-install of the tool, not a re-vendor of scripts.
-"""
+"""Install a Git hook overlay and optional thin project-local agent adapters."""
 from __future__ import annotations
 
 import importlib.resources as pkg_resources
@@ -28,6 +24,8 @@ PRIVATE_EXCLUDES = (".dfs/", ".worktrees/")
 ATTRIBUTES_PIN = ".githooks/** text eol=lf"
 LEGACY_STOP_HOOK_COMMAND = "dfs-cli check --mode stop"
 STOP_HOOK_COMMAND = f"{LEGACY_STOP_HOOK_COMMAND} --claude-hook"
+PI_EXTENSION = ".pi/extensions/dfs-cli.ts"
+_PI_MANAGED_HEADER = b"// Managed by dfs-cli: Pi stop adapter"
 
 STOP_HOOK_SNIPPET = (
     "{\n"
@@ -194,6 +192,43 @@ def install_stop_hook(root: pathlib.Path, agent: str, *, dry_run: bool) -> list[
     return notes
 
 
+def _pi_extension_body() -> bytes:
+    return pkg_resources.files("dfs_cli.data.hooks").joinpath("pi-stop.ts").read_bytes()
+
+
+def _pi_extension_target(root: pathlib.Path) -> pathlib.Path:
+    target = root / PI_EXTENSION
+    for path in (target.parent.parent, target.parent, target):
+        if path.is_symlink() or path.resolve() != path.absolute():
+            raise InstallError(f"{path.as_posix()}: refusing to follow a Pi extension link")
+    if target.exists() and (
+        not target.is_file() or not target.read_bytes().startswith(_PI_MANAGED_HEADER + b"\n")
+    ):
+        raise InstallError(f"{target.as_posix()}: existing unmanaged Pi extension; will not overwrite it")
+    return target
+
+
+def _install_pi_extension(root: pathlib.Path, target: pathlib.Path, *, dry_run: bool) -> None:
+    git_path = gitops.run_git(root, "rev-parse", "--git-path", "info/exclude")
+    if git_path.returncode or not git_path.stdout.strip():
+        raise InstallError(f"{root.as_posix()}: cannot resolve Git's local exclude file")
+    excludes = pathlib.Path(git_path.stdout.strip())
+    if not excludes.is_absolute():
+        excludes = root / excludes
+    note = _ensure_lines(
+        excludes, ("/" + PI_EXTENSION,), "# Local DFS Pi adapter", dry_run=dry_run, noun="private exclude"
+    )
+    print(f"[OK] {note}")
+    body = _pi_extension_body()
+    if target.is_file() and target.read_bytes() == body:
+        print(f"[OK] {target.as_posix()}: Pi extension already wired")
+    elif dry_run:
+        print(f"[DRY] would write Pi extension into {target.as_posix()}")
+    else:
+        atomic_replace(target, body)
+        print(f"[OK] wrote Pi extension into {target.as_posix()}")
+
+
 def _write_overlay_hook(root: pathlib.Path, gdir: pathlib.Path, *, dry_run: bool) -> tuple[str, str | None]:
     """Write `<git-dir>/dfs-hooks/pre-commit`; returns (hooksPath value, upstream hook)."""
     upstream = _detect_upstream(root, gdir)
@@ -245,22 +280,29 @@ def _apply_git_config(gdir: pathlib.Path, root: pathlib.Path, hooks_path: str, *
 def install(root: pathlib.Path, *, agent: str = "none", dry_run: bool = False, print_only: bool = False) -> int:
     """Mount the overlay pre-commit hook and optionally the agent Stop hook."""
     if print_only:
-        print(STOP_HOOK_SNIPPET, end="")
+        print(_pi_extension_body().decode("utf-8") if agent == "pi" else STOP_HOOK_SNIPPET, end="")
         return 0
 
-    if gitops.toplevel(root) is None:
+    repo_root = gitops.toplevel(root)
+    if repo_root is None:
         raise InstallError(f"{root} is not a Git repository")
+    if agent == "pi":
+        root = repo_root
     gdir = gitops.git_dir(root)
     if gdir is None:
         raise InstallError(f"cannot resolve the Git directory for {root}")
 
+    target = _pi_extension_target(root) if agent == "pi" else None
     hooks_path, _upstream = _write_overlay_hook(root, gdir, dry_run=dry_run)
     for note in _mirror_extra_hooks(root, gdir, dry_run=dry_run):
         print(f"[OK] {note}")
     _apply_git_config(gdir, root, hooks_path, dry_run=dry_run)
 
-    for note in install_stop_hook(root, agent, dry_run=dry_run):
-        print(f"[OK] {note}")
+    if target is not None:
+        _install_pi_extension(root, target, dry_run=dry_run)
+    elif agent == "claude":
+        for note in install_stop_hook(root, agent, dry_run=dry_run):
+            print(f"[OK] {note}")
     if agent == "none":
         print("[NOTE] Agent Stop hook (add to .claude/settings.json, or re-run with --agent claude):")
         print(STOP_HOOK_SNIPPET, end="")
