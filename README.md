@@ -55,8 +55,9 @@ dfs-cli install
 # 直接把 Stop 钩子写进 .claude/settings.json
 dfs-cli install --agent claude
 
-# Agent 唯一需要记住的高频命令：跑测试并签发树哈希回执
+# 按仓库默认策略跑测试并记录 Stop 所需的树哈希回执
 dfs-cli run
+# 定向测试只用于快速反馈，不创建或覆盖上述回执
 dfs-cli run tests/test_api.py
 
 # 收尾/提交前自检（钩子通常已自动调用）
@@ -73,7 +74,7 @@ dfs-cli check --mode ci
 
 | 命令 | 关键参数 | 职责 |
 |---|---|---|
-| `dfs-cli run [target]` | `target` 仅接受仓库内已存在的测试文件/目录/包路径 | 以锁定模板（参数数组、`shell=False`）执行测试；0 用例的“假绿”判定为失败；通过后签发 `<git-dir>/dfs-state.json` 回执 |
+| `dfs-cli run [target]` | `target` 仅接受仓库内已存在的测试文件/目录/包路径 | 以锁定模板（参数数组、`shell=False`）执行测试；0 用例的“假绿”判定为失败；默认运行（或 Go 的 `./...`）通过后写入 `<git-dir>/dfs-state.json`，其他定向测试不写回执 |
 | `dfs-cli check` | `--mode stop\|pre-commit\|ci\|pre-push`、`--only hygiene\|structure\|map-status\|leak`、`--emit-baseline`、`--ratchet-guard`、`--budget-s`、`--range` | 统一渐进式门禁；`pre-push` 为可选的推送前防泄漏层 |
 | `dfs-cli handoff rotate` | `--target`、`--json` | 原子轮转 `.dfs/handoff.md` → `.dfs/handoff.prev.md`，写入仅含 `head_sha`、`branch` 的新 frontmatter |
 | `dfs-cli handoff verify` | `--target` | 校验存在性、未被跟踪、已被忽略，且 frontmatter 与当前 `HEAD`/分支一致（支持短 SHA 前缀） |
@@ -165,8 +166,10 @@ dfs-cli check --mode ci --only structure --structure-base "$PR_BASE_SHA"
 
 ```
 [BLOCK] worktree does not match the last verified tree (verified=8f1c2a90bb, now=9d3e4f01cc)
-[NEXT] run `dfs-cli run` (or `dfs-cli run <target>`) to re-verify before ending the turn
+[NEXT] run `dfs-cli run` to re-verify before ending the turn
 ```
+
+Go 仓库也可用 `dfs-cli run ./...` 验证整个包集合并写入 Stop 回执；单包、子树或 `.go` 文件的定向测试不更新回执。若需要仓库验收回执，仍应使用 `dfs-cli run --acceptance`。
 
 连续阻断达到 `max_stop_failures`（默认 3）时：
 

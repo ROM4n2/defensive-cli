@@ -20,7 +20,11 @@ def _assert_exit(result: subprocess.CompletedProcess[str], expected: int = 0) ->
 
 
 def _dfs(
-    repo: pathlib.Path, *args: str, expected: int = 0, env: dict[str, str] | None = None
+    repo: pathlib.Path,
+    *args: str,
+    expected: int = 0,
+    env: dict[str, str] | None = None,
+    timeout: int = 60,
 ) -> subprocess.CompletedProcess[str]:
     entry_point = shutil.which("dfs-cli")
     assert entry_point is not None, "Install the package and put dfs-cli on PATH before running E2E tests."
@@ -32,7 +36,7 @@ def _dfs(
         text=True,
         encoding="utf-8",
         errors="replace",
-        timeout=60,
+        timeout=timeout,
         check=False,
     )
     _assert_exit(result, expected)
@@ -230,72 +234,59 @@ def test_installed_structure_delta_reports_the_added_finding(tmp_path: pathlib.P
     assert "[STUB] added.py:1: pending()" in result.stderr and "old.py" not in result.stderr
 
 
-def _install_go_shim(bin_dir: pathlib.Path, log_file: pathlib.Path) -> dict[str, str]:
-    bin_dir.mkdir(parents=True, exist_ok=True)
-    driver = bin_dir / "fake_go.py"
-    driver.write_text(
-        "import json, pathlib, sys\n"
-        f"log = pathlib.Path({str(log_file)!r})\n"
-        "prev = json.loads(log.read_text('utf-8')) if log.exists() else []\n"
-        "prev.append(sys.argv[1:])\n"
-        "log.write_text(json.dumps(prev), 'utf-8')\n"
-        "print('ok  \\texample.com/demo\\t0.01s')\n",
-        encoding="utf-8",
-        newline="\n",
+def _put_go_test(path: pathlib.Path, package: str, failure: str = "") -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    statement = f't.Fatal("{failure}")' if failure else ""
+    path.write_bytes(
+        f'package {package}\n\nimport "testing"\n\nfunc TestFixture(t *testing.T) {{ {statement} }}\n'.encode()
     )
-    if os.name == "nt":
-        shim = bin_dir / "go.cmd"
-        shim.write_text(f'@"{sys.executable}" "{driver}" %*\n', encoding="utf-8", newline="\n")
-    else:
-        shim = bin_dir / "go"
-        shim.write_text(f'#!/usr/bin/env sh\nexec "{sys.executable}" "{driver}" "$@"\n', encoding="utf-8", newline="\n")
-        shim.chmod(0o755)
-    env = os.environ.copy()
-    env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
-    return env
+
+
+def _go_fixture(repo: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path]:
+    (repo / "go.mod").write_bytes(b"module example.com/demo\n\ngo 1.22\n")
+    root_test = repo / "main_test.go"
+    child_test = repo / "internal" / "memory" / "nested" / "nested_test.go"
+    _put_go_test(root_test, "demo", "root sentinel")
+    _put_go_test(repo / "internal" / "memory" / "store_test.go", "memory")
+    _put_go_test(child_test, "nested", "nested sentinel")
+    _assert_exit(git(repo, "add", "."))
+    _assert_exit(git(repo, "commit", "-m", "seed Go packages with scope sentinels"))
+    return root_test, child_test
 
 
 def test_go_targeted_run_normalizes_paths_and_preserves_full_receipt(tmp_path: pathlib.Path) -> None:
     repo = init_git_repo(tmp_path / "go e2e repo")
-    (repo / "go.mod").write_bytes(b"module example.com/demo\n\ngo 1.22\n")
-    (repo / "main_test.go").write_bytes(b"package demo\n")
-    mem = repo / "internal" / "memory"
-    mem.mkdir(parents=True)
-    (mem / "store_test.go").write_bytes(b"package memory\n")
-    _assert_exit(git(repo, "add", "."))
-    _assert_exit(git(repo, "commit", "-m", "seed go module"))
-
-    log_file = tmp_path / "go_argv.json"
-    env = _install_go_shim(tmp_path / "bin", log_file)
+    root_test, child_test = _go_fixture(repo)
     (repo / "dirty.txt").write_bytes(b"pending change\n")
-
-    _dfs(repo, "run", "internal/memory", env=env)
-    _dfs(repo, "run", "./internal/memory/...", env=env)
-    _dfs(repo, "run", r".\internal\memory\store_test.go", env=env)
-    _dfs(repo, "run", "../outside", expected=1, env=env)
-    assert not (repo / ".git" / "dfs-state.json").exists()
-    _dfs(repo, "check", "--mode", "stop", expected=1, env=env)
-
-    _dfs(repo, "run", env=env)
+    env = dict(os.environ, GOENV="off", GOFLAGS="", GOPROXY="off", GOTOOLCHAIN="local", GOWORK="off")
+    stop = ("check", "--mode", "stop")
     receipt = repo / ".git" / "dfs-state.json"
+
+    _dfs(repo, "run", "internal/memory", env=env, timeout=180)
+    _dfs(repo, "run", r".\internal\memory\store_test.go", env=env)
+    nested = _dfs(repo, "run", "./internal/memory/...", expected=1, env=env)
+    assert "nested sentinel" in nested.stdout and "root sentinel" not in nested.stdout
+    full_red = _dfs(repo, "run", "./...", expected=1, env=env)
+    assert "nested sentinel" in full_red.stdout and "root sentinel" in full_red.stdout
+    _dfs(repo, "run", "../outside", expected=1, env=env)
+    assert not receipt.exists()
+    _dfs(repo, *stop, expected=1, env=env)
+    blocked_state = receipt.read_bytes()
+
+    for test, package in [(root_test, "demo"), (child_test, "nested")]:
+        _put_go_test(test, package)
+    _dfs(repo, "run", "./internal/memory/...", env=env)
+    assert receipt.read_bytes() == blocked_state
+    _dfs(repo, "run", env=env)
     full_bytes = receipt.read_bytes()
     assert json.loads(full_bytes)["target"] == "all"
-    _dfs(repo, "check", "--mode", "stop", env=env)
+    _dfs(repo, *stop, env=env)
 
     _dfs(repo, "run", "internal/memory", env=env)
     assert receipt.read_bytes() == full_bytes
-    _dfs(repo, "check", "--mode", "stop", env=env)
+    _dfs(repo, *stop, env=env)
 
-    (repo / "dirty.txt").write_bytes(b"second change\n")
+    (repo / "dirty.txt").write_bytes(b"new change\n")
     _dfs(repo, "run", "./...", env=env)
     assert json.loads(receipt.read_bytes())["target"] == "./..."
-    _dfs(repo, "check", "--mode", "stop", env=env)
-
-    assert json.loads(log_file.read_text(encoding="utf-8")) == [
-        ["test", "./internal/memory"],
-        ["test", "./internal/memory/..."],
-        ["test", "./internal/memory"],
-        ["test", "./..."],
-        ["test", "./internal/memory"],
-        ["test", "./..."],
-    ]
+    _dfs(repo, *stop, env=env)
