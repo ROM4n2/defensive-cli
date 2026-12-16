@@ -44,7 +44,8 @@ def _prepared_repo(repo: pathlib.Path, extra: str = "") -> pathlib.Path:
     """A repo with a real unittest suite wired through `.dfs.toml`, committed."""
     init_repo(repo)
     _write_sample_app(repo)
-    _write_gate_config(repo, [sys.executable, "-m", "unittest", "discover", "-s", "tests"], extra)
+    # Bytecode caches must not change the fixture tree during receipt verification.
+    _write_gate_config(repo, [sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests"], extra)
     assert run_git(repo, "add", "-A").returncode == 0
     assert run_git(repo, "commit", "-m", "chore: wire gate").returncode == 0
     return repo
