@@ -103,6 +103,9 @@ def test_pi_project_stop_hook(tmp_path: pathlib.Path, scenario: str) -> None:
                 if line.startswith(_STATUS_PREFIX)]
     expected = "blocked" if scenario == "stale" else "pass"
     assert [verdict["status"] for verdict in verdicts] == [expected], result.stderr
-    assert len(calls) == (1 if scenario == "verified" else 2)
+    expected_calls = {"verified": 1, "recover": 2, "stale": 3}[scenario]
+    assert len(calls) == expected_calls
     if scenario != "verified":
         assert "does not match the last verified tree" in calls[1]
+    if scenario == "stale":
+        assert "attempt 2/3" in calls[2]
