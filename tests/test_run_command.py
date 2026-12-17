@@ -47,7 +47,9 @@ def test_run_appends_a_validated_path_target(
     rc, out, err = run_cli_inproc(["-C", str(gate_repo), "run", "tests/test_sample.py"], capsys)
     assert rc == 0, err
     assert "ARG=tests/test_sample.py" in out
-    assert "verified: tests/test_sample.py @ tree" in out
+    assert "targeted pass (no stop-gate receipt): tests/test_sample.py @ tree" in out
+    assert "verified:" not in out
+    assert "[NEXT]" in out and "bare `dfs-cli run`" in out
 
 
 @pytest.mark.parametrize(
@@ -318,8 +320,89 @@ def test_go_wildcard_full_suite_target_writes_receipt_and_satisfies_stop(
         return subprocess.CompletedProcess(argv, 0, "ok  \texample.com/demo/internal/memory\t0.01s\n", "")
 
     monkeypatch.setattr(runner, "_spawn", fake_spawn)
-    rc, _, err = run_cli_inproc(["-C", str(repo), "run", "..."], capsys)
+    rc, out, err = run_cli_inproc(["-C", str(repo), "run", "..."], capsys)
     assert rc == 0, err
+    assert "verified: ./... @ tree " in out
     assert seen == [["go", "test", "./..."]]
     assert load_state(repo).target == "./..."
     assert run_cli_inproc(["-C", str(repo), "check", "--mode", "stop"], capsys)[0] == 0
+
+
+def test_config_rejects_unknown_top_level_section_with_tests_hint(
+    gate_repo: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (gate_repo / ".dfs.toml").write_text('[run]\ncommand = ["pytest", "-q"]\n', encoding="utf-8", newline="\n")
+    rc, _, err = run_cli_inproc(["-C", str(gate_repo), "run"], capsys)
+    assert rc == 1
+    assert "unknown section" in err.lower()
+    assert "[run]" in err and "[tests]" in err
+
+
+@pytest.mark.parametrize(
+    "toml_body,bad_key",
+    [
+        ('[tests]\ncmd = ["pytest"]\n', "cmd"),
+        ("[gate]\nmax_file = 5\n", "max_file"),
+        ('[leak]\npatterns = ["foo"]\n', "patterns"),
+        ("[unknown_table]\nfoo = 1\n", "unknown_table"),
+    ],
+)
+def test_config_rejects_unknown_sections_and_keys(
+    gate_repo: pathlib.Path, toml_body: str, bad_key: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (gate_repo / ".dfs.toml").write_text(toml_body, encoding="utf-8", newline="\n")
+    rc, _, err = run_cli_inproc(["-C", str(gate_repo), "run"], capsys)
+    assert rc == 1
+    assert bad_key in err
+
+
+def test_run_src_layout_auto_adds_src_to_pythonpath(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = init_git_repo(tmp_path / "src_layout")
+    pkg = repo / "src" / "demo_auto_pkg"
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_text("ANSWER = 42\n", encoding="utf-8", newline="\n")
+    tests_dir = repo / "tests"
+    tests_dir.mkdir()
+    (tests_dir / "test_demo.py").write_text(
+        "from demo_auto_pkg import ANSWER\n\n\ndef test_answer():\n    assert ANSWER == 42\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    (repo / ".gitignore").write_text("__pycache__/\n", encoding="utf-8", newline="\n")
+    write_dfs_toml(repo, command=[sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"])
+    git(repo, "add", ".gitignore", "src/demo_auto_pkg/__init__.py", "tests/test_demo.py", ".dfs.toml")
+    git(repo, "commit", "-m", "chore: seed src layout repo")
+
+    monkeypatch.delenv("PYTHONPATH", raising=False)
+    rc, out, err = run_cli_inproc(["-C", str(repo), "run"], capsys)
+    assert rc == 0, out + err
+    assert "1 passed" in out
+
+
+def test_spawn_env_respects_existing_pythonpath_and_non_pytest(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+    from dfs_cli.runner import _spawn_env
+
+    repo = tmp_path / "env_repo"
+    (repo / "src").mkdir(parents=True)
+    src_str = str((repo / "src").resolve())
+
+    monkeypatch.delenv("PYTHONPATH", raising=False)
+    assert _spawn_env(["go", "test", "./..."], repo) is None
+    env_clean = _spawn_env(["pytest", "-q"], repo)
+    assert env_clean is not None and env_clean["PYTHONPATH"] == src_str
+
+    monkeypatch.setenv("PYTHONPATH", "/custom/override")
+    env_existing = _spawn_env(["pytest", "-q"], repo)
+    assert env_existing is not None
+    assert env_existing["PYTHONPATH"] == f"/custom/override{os.pathsep}{src_str}"
+
+    monkeypatch.setenv("PYTHONPATH", src_str)
+    assert _spawn_env(["pytest", "-q"], repo) is None
+
+    monkeypatch.setenv("PYTHONPATH", "src")
+    assert _spawn_env(["pytest", "-q"], repo) is None

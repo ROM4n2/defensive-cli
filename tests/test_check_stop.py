@@ -32,7 +32,7 @@ def test_dirty_turn_without_receipt_blocks_with_two_lines(
     lines = [line for line in err.splitlines() if line.strip()]
     assert len(lines) == 2, lines
     assert lines[0].startswith("[BLOCK]") and "verified tree" in lines[0]
-    assert lines[1].startswith("[NEXT]") and "dfs-cli run" in lines[1]
+    assert lines[1].startswith("[NEXT]") and "bare `dfs-cli run`" in lines[1] and "no target path" in lines[1]
     assert load_state(gate_repo).fail_count == 1
 
 

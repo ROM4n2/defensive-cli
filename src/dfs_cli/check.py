@@ -185,7 +185,7 @@ def _evaluate_stop(root: pathlib.Path, cfg: Config) -> _StopBlock | None:
             root,
             cfg,
             f"worktree does not match the last verified tree (verified={verified}, now={current[:10]})",
-            "run `dfs-cli run` to re-verify before ending the turn",
+            "run bare `dfs-cli run` (with no target path) to record a receipt before ending the turn",
         )
 
     _reset_fail_counter(root)
