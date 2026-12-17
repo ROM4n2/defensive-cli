@@ -10,6 +10,7 @@ Two hard rules keep this honest:
 from __future__ import annotations
 
 import datetime
+import os
 import pathlib
 import re
 import subprocess
@@ -143,11 +144,33 @@ def _plan(cfg: Config, root: pathlib.Path, target: str | None) -> tuple[list[str
     return list(cfg.test_command), "all", True
 
 
+def _spawn_env(argv: list[str], root: pathlib.Path) -> dict[str, str] | None:
+    """Include `src/` on PYTHONPATH for pytest runs in src-layout repositories."""
+    if engine_for(argv) != "pytest":
+        return None
+    src = root / "src"
+    if not src.is_dir():
+        return None
+    src_dir = os.path.realpath(src)
+    src_norm = os.path.normcase(src_dir)
+    existing = os.environ.get("PYTHONPATH", "")
+    for entry in existing.split(os.pathsep):
+        if not entry:
+            continue
+        resolved_entry = os.path.realpath(entry if os.path.isabs(entry) else root / entry)
+        if os.path.normcase(resolved_entry) == src_norm:
+            return None
+    env = dict(os.environ)
+    env["PYTHONPATH"] = f"{existing}{os.pathsep}{src_dir}" if existing else src_dir
+    return env
+
+
 def _spawn(argv: list[str], root: pathlib.Path) -> subprocess.CompletedProcess[str]:
     try:
         return subprocess.run(
             argv,
             cwd=str(root),
+            env=_spawn_env(argv, root),
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -232,9 +255,15 @@ def _verify_and_record(root: pathlib.Path, proc: subprocess.CompletedProcess[str
             f"[NEXT] stop concurrent edits or tracked output writes, then re-run `{invocation}`.",
         )
     scope = "acceptance" if acceptance else label
-    if record_receipt:
-        accepted = acceptance_key(initial_tree, argv) if acceptance else ""
-        record_pass(root, initial_tree, scope, _now(), accepted=accepted)
+    if not record_receipt:
+        print(f"targeted pass (no stop-gate receipt): {scope} @ tree {initial_tree[:10]}")
+        print(
+            "[NEXT] run bare `dfs-cli run` (without a target path) before ending the turn"
+            " to record the stop-gate receipt."
+        )
+        return 0
+    accepted = acceptance_key(initial_tree, argv) if acceptance else ""
+    record_pass(root, initial_tree, scope, _now(), accepted=accepted)
     prefix = "verified (repository)" if acceptance else "verified"
     print(f"{prefix}: {scope} @ tree {initial_tree[:10]}")
     return 0

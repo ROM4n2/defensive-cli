@@ -41,9 +41,45 @@ DEFAULT_MAX_CHANGED_LINES = 900
 DEFAULT_MAX_STOP_FAILURES = 3
 DEFAULT_MAP_MAX_STALE_COMMITS = 20
 
-
 class ConfigError(Exception):
     """Malformed `.dfs.toml`; surfaced as a one-line blocking instruction, never a silent skip."""
+
+
+_ALLOWED_SECTION_KEYS: dict[str, frozenset[str]] = {
+    "tests": frozenset({"command", "fast_command", "acceptance_command"}),
+    "gate": frozenset({
+        "protected_paths",
+        "skip_markers",
+        "max_files",
+        "max_changed_lines",
+        "max_stop_failures",
+        "map_max_stale_commits",
+    }),
+    "leak": frozenset({"extra_patterns"}),
+}
+
+
+def _validate_schema(raw: dict[str, object]) -> None:
+    unknown_sections = sorted(set(raw) - set(_ALLOWED_SECTION_KEYS))
+    if unknown_sections:
+        if "run" in unknown_sections:
+            raise ConfigError("unknown section [run] in .dfs.toml (did you mean [tests]?)")
+        allowed = ", ".join(sorted(_ALLOWED_SECTION_KEYS))
+        raise ConfigError(
+            f"unknown section(s) in .dfs.toml: {', '.join(unknown_sections)} (allowed: {allowed})"
+        )
+    for name, allowed_keys in _ALLOWED_SECTION_KEYS.items():
+        section = raw.get(name)
+        if section is None:
+            continue
+        if not isinstance(section, dict):
+            raise ConfigError(f"[{name}] must be a table")
+        unknown_keys = sorted(set(section) - allowed_keys)
+        if unknown_keys:
+            allowed = ", ".join(sorted(allowed_keys))
+            raise ConfigError(
+                f"unknown key(s) in [{name}]: {', '.join(unknown_keys)} (allowed: {allowed})"
+            )
 
 
 @dataclass(frozen=True)
@@ -149,12 +185,10 @@ def load_config(root: pathlib.Path) -> Config:
     except (tomllib.TOMLDecodeError, OSError) as exc:
         raise ConfigError(f"{CONFIG_REL.as_posix()} is not valid TOML: {exc}") from exc
 
+    _validate_schema(raw)
     tests = raw.get("tests") or {}
     gate = raw.get("gate") or {}
     leak = raw.get("leak") or {}
-    for name, section in (("tests", tests), ("gate", gate), ("leak", leak)):
-        if not isinstance(section, dict):
-            raise ConfigError(f"[{name}] must be a table")
 
     command = _as_str_list(tests.get("command"), "tests.command") or detected
     if not command:
