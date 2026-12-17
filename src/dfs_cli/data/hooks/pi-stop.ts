@@ -35,8 +35,10 @@ async function checkStop(pi: ExtensionAPI, ctx: ExtensionContext): Promise<Verdi
   return unavailable("DFS check did not return a valid verdict; run dfs-cli check --mode stop manually.");
 }
 
+const MAX_RETRIES = 3;
+
 export default function dfsStop(pi: ExtensionAPI): void {
-  let retried = false;
+  let retries = 0;
   let verdict = unavailable("Pi settled without completing the DFS check.");
   pi.on("agent_before_settle", async (event, ctx) => {
     if (event.outcome !== "completed") {
@@ -44,8 +46,8 @@ export default function dfsStop(pi: ExtensionAPI): void {
       return;
     }
     verdict = await checkStop(pi, ctx);
-    if (verdict.status !== "blocked" || !verdict.retry || !verdict.reason || retried) return;
-    retried = true;
+    if (verdict.status !== "blocked" || !verdict.retry || !verdict.reason || retries >= MAX_RETRIES) return;
+    retries += 1;
     return {
       entries: [...event.entries, {
         type: "custom_message",
@@ -62,7 +64,7 @@ export default function dfsStop(pi: ExtensionAPI): void {
     // Do not pollute JSON/RPC stdout or misrepresent Pi's own exit code.
     if (ctx.mode !== "tui") process.stderr.write("[DFS-PI] " + JSON.stringify({ status, reason }) + "\n");
     if (ctx.hasUI && status !== "pass") ctx.ui.notify(reason ?? "DFS did not verify this run.", "warning");
-    retried = false;
+    retries = 0;
     verdict = unavailable("Pi settled without completing the DFS check.");
   });
 }

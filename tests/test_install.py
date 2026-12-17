@@ -211,6 +211,7 @@ def test_install_pi_wires_only_project_extension_and_ignores_it_locally(
     assert _install(repo, capsys, "--agent", "pi")[0] == 0
     body = target.read_bytes()
     assert b"agent_before_settle" in body and b"\r\n" not in body
+    assert b"MAX_RETRIES = 3" in body and b"let retried = false" not in body
     assert _hook(repo).exists() and not (repo / ".claude").exists()
     assert git(repo, "check-ignore", ".pi/extensions/dfs-cli.ts").returncode == 0
     assert git(repo, "check-ignore", ".pi/extensions/custom.ts").returncode != 0
