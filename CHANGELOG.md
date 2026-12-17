@@ -1,5 +1,15 @@
 # Changelog
 
+## v4.3.1 (2026-12-17)
+
+### Fixed
+
+- **Clearer targeted run output:** `dfs-cli run <target>` no longer prints `verified:` when no Stop-gate receipt is written; it prints `targeted pass (no stop-gate receipt)` plus a `[NEXT]` reminder to run bare `dfs-cli run`.
+- **Explicit Stop-gate guidance:** `dfs-cli check --mode stop` now instructs running bare `dfs-cli run` (with no target path) to record a receipt before ending the turn.
+- **Strict `.dfs.toml` schema validation:** Unknown top-level sections (with an explicit `[run]` → `[tests]` hint) and unknown keys inside `[tests]`, `[gate]`, or `[leak]` now fail closed with `ConfigError` instead of being silently ignored.
+- **Auto `PYTHONPATH` for `src/`-layout Python repos:** `dfs-cli run` automatically includes repo `src/` on `PYTHONPATH` for `pytest` runs while preserving explicit `PYTHONPATH` precedence and symmetric `realpath` deduplication.
+- **Aligned Pi Stop hook retries:** `pi-stop.ts` now honors `dfs-cli`'s `continue: false` circuit breaker with a `MAX_RETRIES = 3` safety cap instead of hardcoding a single retry.
+
 ## v4.3.0 (2026-12-17)
 
 ### Added
