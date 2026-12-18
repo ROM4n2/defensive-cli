@@ -1,5 +1,11 @@
 # Changelog
 
+## v4.3.2 (2026-12-19)
+
+### Fixed
+
+- **Non-interactive child processes:** `dfs-cli run` and `dfs-cli run --acceptance` now attach child stdin to `DEVNULL`, so spawned commands immediately see EOF instead of hanging on an inherited caller pipe. Repository acceptance commands that require stdin now fail clearly instead of blocking; the README documents both commands as non-interactive.
+
 ## v4.3.1 (2026-12-17)
 
 ### Fixed
