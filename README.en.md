@@ -91,10 +91,12 @@ This migrates the old command in project settings without changing other hooks o
 
 ---
 
+`dfs-cli run` and `dfs-cli run --acceptance` are non-interactive: child commands see EOF on stdin and do not receive piped input from the caller. Pass test or acceptance data through files or arguments, and make acceptance commands exit nonzero when required input is missing rather than passing without checks.
+
 ### Optional repository acceptance receipt
 
 Add `acceptance_command = ["python", "scripts/run_acceptance.py"]` under `[tests]` in `.dfs.toml`,
-using your repository's full acceptance entry point. Ordinary `dfs-cli run` and Stop are unchanged.
+using your repository's full acceptance entry point. This receipt does not replace the Stop receipt from an ordinary `dfs-cli run`.
 
 - `dfs-cli run --acceptance` runs only that configured command. It takes no path target.
 - `dfs-cli check --require-acceptance` checks the local receipt without running tests or updating the Stop
