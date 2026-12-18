@@ -87,10 +87,12 @@ dfs-cli check --mode ci
 
 ---
 
+`dfs-cli run` 和 `dfs-cli run --acceptance` 都是非交互命令：子进程从标准输入立即读到 EOF，不会收到调用方的管道输入。测试或验收需要数据时，请通过文件或参数传入；验收缺少必需输入时，入口脚本应返回非零，而不是把空跑当作通过。
+
 ### 可选：仓库验收回执
 
 在 `.dfs.toml` 的 `[tests]` 添加 `acceptance_command = ["python", "scripts/run_acceptance.py"]`，
-替换成仓库自己的完整验收入口。普通 `dfs-cli run`（含指定测试路径）和日常 Stop 保持原样。
+替换成仓库自己的完整验收入口。该选项运行的是仓库验收命令，而不是普通测试命令。
 
 - `dfs-cli run --acceptance` 只运行配置的验收命令，不接受路径参数；成功才记录验收回执。
 - `dfs-cli check --require-acceptance` 单独检查本地验收回执，不执行测试，也不改 Stop 的重试计数。

@@ -171,6 +171,7 @@ def _spawn(argv: list[str], root: pathlib.Path) -> subprocess.CompletedProcess[s
             argv,
             cwd=str(root),
             env=_spawn_env(argv, root),
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             encoding="utf-8",

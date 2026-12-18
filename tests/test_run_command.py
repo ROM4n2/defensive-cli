@@ -406,3 +406,75 @@ def test_spawn_env_respects_existing_pythonpath_and_non_pytest(
 
     monkeypatch.setenv("PYTHONPATH", "src")
     assert _spawn_env(["pytest", "-q"], repo) is None
+
+
+def test_run_closes_child_stdin_to_prevent_interactive_hang(gate_repo: pathlib.Path) -> None:
+    import os
+    import subprocess
+
+    write_dfs_toml(
+        gate_repo,
+        command=python_snippet("import sys; data = sys.stdin.read(); print(f'1 passed len={len(data)}')"),
+    )
+    env = dict(os.environ)
+    src_dir = str(pathlib.Path(__file__).resolve().parents[1] / "src")
+    env["PYTHONPATH"] = f"{src_dir}{os.pathsep}{env['PYTHONPATH']}" if env.get("PYTHONPATH") else src_dir
+
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "dfs_cli", "-C", str(gate_repo), "run"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=env,
+    )
+    try:
+        try:
+            rc = proc.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.communicate()
+            pytest.fail("dfs-cli run hung waiting on inherited stdin instead of detaching child stdin")
+        out = proc.stdout.read() if proc.stdout else ""
+        err = proc.stderr.read() if proc.stderr else ""
+    finally:
+        for stream in (proc.stdin, proc.stdout, proc.stderr):
+            if stream is not None and not stream.closed:
+                stream.close()
+
+    assert rc == 0, out + err
+    assert "1 passed len=0" in out
+
+
+def test_acceptance_with_required_stdin_fails_without_a_receipt(gate_repo: pathlib.Path) -> None:
+    import os
+    import subprocess
+
+    command = python_snippet(
+        "import sys; data = sys.stdin.read(); "
+        "print('validated input' if data == 'fixture\\n' else 'required input missing'); "
+        "sys.exit(0 if data == 'fixture\\n' else 3)"
+    )
+    write_dfs_toml(gate_repo, extra=f"[tests]\nacceptance_command = {json.dumps(command)}")
+    src = pathlib.Path(__file__).resolve().parents[1] / "src"
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, (str(src), env.get("PYTHONPATH"))))
+
+    proc = subprocess.run(
+        [sys.executable, "-m", "dfs_cli", "-C", str(gate_repo), "run", "--acceptance"],
+        input="fixture\n",
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=env,
+        timeout=15,
+        check=False,
+    )
+
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert "required input missing" in proc.stdout
+    assert "exited 3" in proc.stderr
+    assert "verified (repository)" not in proc.stdout
+    assert not load_state(gate_repo).acceptance_key
