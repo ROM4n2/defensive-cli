@@ -96,7 +96,7 @@ This migrates the old command in project settings without changing other hooks o
 ### Optional repository acceptance receipt
 
 Add `acceptance_command = ["python", "scripts/run_acceptance.py"]` under `[tests]` in `.dfs.toml`,
-using your repository's full acceptance entry point. This receipt does not replace the Stop receipt from an ordinary `dfs-cli run`.
+using your repository's full acceptance entry point. This option runs the repository acceptance command rather than the ordinary test command.
 
 - `dfs-cli run --acceptance` runs only that configured command. It takes no path target.
 - `dfs-cli check --require-acceptance` checks the local receipt without running tests or updating the Stop

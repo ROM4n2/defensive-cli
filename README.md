@@ -92,7 +92,7 @@ dfs-cli check --mode ci
 ### 可选：仓库验收回执
 
 在 `.dfs.toml` 的 `[tests]` 添加 `acceptance_command = ["python", "scripts/run_acceptance.py"]`，
-替换成仓库自己的完整验收入口。仓库验收回执不替代普通 `dfs-cli run` 生成的 Stop 回执。
+替换成仓库自己的完整验收入口。该选项运行的是仓库验收命令，而不是普通测试命令。
 
 - `dfs-cli run --acceptance` 只运行配置的验收命令，不接受路径参数；成功才记录验收回执。
 - `dfs-cli check --require-acceptance` 单独检查本地验收回执，不执行测试，也不改 Stop 的重试计数。
