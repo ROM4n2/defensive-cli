@@ -20,7 +20,7 @@ import sys
 from .common import gitops
 from .config import Config, ConfigError, engine_for, load_config
 from .state import acceptance_key, record_pass
-from .subprojects import DiscoveryError, discover, eligible, has_root_marker
+from .subprojects import eligible, has_root_marker
 
 TAIL_LINES = 40
 _FORBIDDEN_TARGET_CHARS = frozenset(";|&$><`\n\r\t")
@@ -230,35 +230,24 @@ def _go_suite_invocations(
 
 def _rootless_go(
     cfg: Config, root: pathlib.Path, target: str | None, base: pathlib.Path | None,
-) -> tuple[Config, pathlib.Path | None]:
-    """Override default pytest only when a rootless Go choice is grounded."""
+) -> Config:
+    """Keep ordinary runs off the discovery path; a scoped Go target needs only its ancestors."""
     if cfg.test_command_explicit or cfg.fast_command or has_root_marker(root):
-        return cfg, None
-    if target is not None:
-        try:
-            label, _, module = _go_plan_target(root, target, base)
-        except RunError:
-            return cfg, None  # The original target validator reports the error.
-        if module == root.resolve() or not eligible(module.relative_to(root.resolve()).parts):
-            return cfg, None
-        if (module / "go.mod").is_symlink() or not (root / label.removesuffix("/...")).is_dir():
-            return cfg, None
-        return replace(cfg, test_command=("go", "test", "./...")), None
-
-    hint = "[NEXT] configure [tests].command in .dfs.toml to run the intended suite(s)."
+        return cfg
+    if target is None:
+        raise RunError(
+            "no root test manifest or configured test command.",
+            "[NEXT] run `dfs-cli run --discover` to inspect subprojects, then set [tests].command in .dfs.toml.",
+        )
     try:
-        candidates = discover(root)
-    except DiscoveryError as exc:
-        raise RunError(str(exc), hint) from exc
-    if not candidates:
-        return cfg, None
-    if len(candidates) == 1 and candidates[0][1] == "go":
-        return replace(cfg, test_command=("go", "test", "./...")), candidates[0][0]
-    labels = [f"{path.relative_to(root.resolve()).as_posix()} ({engine})" for path, engine in candidates]
-    detail = ", ".join(labels[:12])
-    if len(labels) > 12:
-        detail += f", +{len(labels) - 12} more"
-    raise RunError(f"cannot select a single Go subproject: {detail}.", hint)
+        label, _, module = _go_plan_target(root, target, base)
+    except RunError:
+        return cfg  # The original target validator reports the error.
+    if module == root.resolve() or not eligible(module.relative_to(root.resolve()).parts):
+        return cfg
+    if (module / "go.mod").is_symlink() or not (root / label.removesuffix("/...")).is_dir():
+        return cfg
+    return replace(cfg, test_command=("go", "test", "./..."))
 
 
 def _spawn_env(argv: list[str], root: pathlib.Path) -> dict[str, str] | None:
@@ -463,13 +452,9 @@ def run(
             argv, label, record_receipt = _plan_acceptance(cfg, target)
             invocations = [(argv, "")]
         else:
-            cfg, discovered_module = _rootless_go(cfg, root, target, base)
+            cfg = _rootless_go(cfg, root, target, base)
             argv, label, record_receipt = _plan(cfg, root, target, base=base)
-            if discovered_module is not None:
-                argv = _with_go_dir(argv, discovered_module, root)
-                invocations = [(argv, "")]
-            else:
-                invocations = _go_suite_invocations(cfg, root, argv, target)
+            invocations = _go_suite_invocations(cfg, root, argv, target)
         initial_tree = _snapshot(root)
         proc, failed_modules = _spawn_all(invocations, root)
         engine = engine_for(argv) if acceptance else cfg.engine
