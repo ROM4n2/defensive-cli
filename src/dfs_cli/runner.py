@@ -47,30 +47,50 @@ def _check_target_syntax(target: str) -> None:
         )
 
 
-def _resolve_repo_target(root: pathlib.Path, target: str, fs_part: str) -> tuple[pathlib.Path, pathlib.PurePosixPath]:
+def _resolve_repo_target(
+    root: pathlib.Path, target: str, fs_part: str, base: pathlib.Path | None = None
+) -> tuple[pathlib.Path, pathlib.PurePosixPath]:
     hint = "[NEXT] pass a path that exists in the repo, e.g. `dfs-cli run tests/test_api.py`."
     root_resolved = root.resolve()
+    anchor = (base or root_resolved).resolve()
     try:
-        candidate = (root_resolved / fs_part).resolve()
+        candidate = (anchor / fs_part).resolve()
         rel = candidate.relative_to(root_resolved)
     except ValueError as exc:
         raise RunError(f"refusing target {target!r}: outside the repository root", hint) from exc
     except OSError as exc:
-        raise RunError(f"target {target!r} is not a valid path relative to {root}", hint) from exc
+        raise RunError(f"target {target!r} is not a valid path relative to {anchor}", hint) from exc
     if not candidate.exists():
-        raise RunError(f"target {target!r} does not exist relative to {root}", hint)
+        raise RunError(f"target {target!r} does not exist relative to {anchor}", hint)
     return candidate, pathlib.PurePosixPath(rel.as_posix())
 
 
-def validate_target(root: pathlib.Path, target: str) -> str:
+def validate_target(root: pathlib.Path, target: str, base: pathlib.Path | None = None) -> str:
     """Accept only an existing path inside the repository; reject anything that looks like a command."""
     _check_target_syntax(target)
-    _candidate, rel = _resolve_repo_target(root, target, target)
+    _candidate, rel = _resolve_repo_target(root, target, target, base)
     return rel.as_posix()
 
 
-def _normalize_go_target(root: pathlib.Path, target: str) -> str:
-    """Normalize a Go target across POSIX/Windows separators, `...` wildcards, and `.go` files."""
+def _nearest_go_module(root: pathlib.Path, start: pathlib.Path) -> pathlib.Path | None:
+    """Return the closest ancestor of `start` (within `root`) that contains `go.mod`."""
+    current = start if start.is_dir() else start.parent
+    while True:
+        if (current / "go.mod").is_file():
+            return current
+        if current == root or current.parent == current:
+            return None
+        current = current.parent
+
+
+def _go_plan_target(
+    root: pathlib.Path, target: str, base: pathlib.Path | None = None
+) -> tuple[str, str, pathlib.Path]:
+    """Return `(repo_label, module_arg, module_dir)` for a Go target.
+
+    `repo_label` is always relative to the git root (used for display and receipt scope);
+    `module_arg` is relative to the nearest Go module root that contains the target.
+    """
     _check_target_syntax(target)
     raw = target.replace("\\", "/")
     raw_stripped = raw.rstrip("/") or "/"
@@ -84,19 +104,44 @@ def _normalize_go_target(root: pathlib.Path, target: str) -> str:
         is_recursive = False
         fs_part = raw_stripped
 
-    candidate, rel = _resolve_repo_target(root, target, fs_part)
+    root_resolved = root.resolve()
+    candidate, rel = _resolve_repo_target(root, target, fs_part, base)
     if is_recursive and not candidate.is_dir():
         raise RunError(
             f"target {target!r} is not a directory",
             "[NEXT] pass a directory with `/...`, e.g. `dfs-cli run internal/memory/...`.",
         )
+    package_dir = candidate
     if not is_recursive and candidate.is_file() and candidate.suffix == ".go":
-        rel = rel.parent
+        package_dir = candidate.parent
+        rel = pathlib.PurePosixPath(package_dir.relative_to(root_resolved).as_posix())
 
     rel_posix = rel.as_posix()
     if rel_posix == ".":
-        return "./..." if is_recursive else "."
-    return f"./{rel_posix}/..." if is_recursive else f"./{rel_posix}"
+        repo_label = "./..." if is_recursive else "."
+    else:
+        repo_label = f"./{rel_posix}/..." if is_recursive else f"./{rel_posix}"
+
+    module_dir = _nearest_go_module(root_resolved, package_dir)
+    if module_dir is None:
+        return repo_label, repo_label, root_resolved
+
+    rel_module = package_dir.relative_to(module_dir).as_posix()
+    if rel_module == ".":
+        module_arg = "./..." if is_recursive else "."
+    else:
+        module_arg = f"./{rel_module}/..." if is_recursive else f"./{rel_module}"
+    return repo_label, module_arg, module_dir
+
+
+def _with_go_dir(argv: list[str], module_dir: pathlib.Path, root: pathlib.Path) -> list[str]:
+    """Insert `-C <moduleRel>` after the `go` executable when running outside the root module."""
+    root_resolved = root.resolve()
+    module_resolved = module_dir.resolve()
+    if module_resolved == root_resolved:
+        return list(argv)
+    rel = module_resolved.relative_to(root_resolved).as_posix()
+    return [argv[0], "-C", rel, *argv[1:]]
 
 
 def _go_test_argv(command: tuple[str, ...], normalized_target: str) -> list[str]:
@@ -128,13 +173,16 @@ def _changed_test_targets(root: pathlib.Path, cfg: Config) -> list[str]:
     return sorted(dict.fromkeys(targets))[:5]
 
 
-def _plan(cfg: Config, root: pathlib.Path, target: str | None) -> tuple[list[str], str, bool]:
+def _plan(
+    cfg: Config, root: pathlib.Path, target: str | None, *, base: pathlib.Path | None = None
+) -> tuple[list[str], str, bool]:
     """Choose the argv template, its human-readable label, and whether it records a full-suite receipt."""
     if target:
         if cfg.engine == "go":
-            label = _normalize_go_target(root, target)
-            return _go_test_argv(cfg.test_command, label), label, label == "./..."
-        label = validate_target(root, target)
+            label, module_arg, module_dir = _go_plan_target(root, target, base)
+            argv = _go_test_argv(cfg.test_command, module_arg)
+            return _with_go_dir(argv, module_dir, root), label, label == "./..."
+        label = validate_target(root, target, base)
         return [*cfg.test_command, label], label, False
     if cfg.fast_command:
         return list(cfg.fast_command), "fast", True
@@ -290,7 +338,10 @@ def _plan_acceptance(cfg: Config, target: str | None) -> tuple[list[str], str, b
     return list(cfg.acceptance_command), "--acceptance", True
 
 
-def run(root: pathlib.Path, target: str | None = None, *, acceptance: bool = False) -> int:
+def run(
+    root: pathlib.Path, target: str | None = None, *, acceptance: bool = False,
+    base: pathlib.Path | None = None,
+) -> int:
     """Execute the locked test template and issue a tree-hash receipt on success."""
     try:
         cfg = load_config(root)
@@ -301,7 +352,7 @@ def run(root: pathlib.Path, target: str | None = None, *, acceptance: bool = Fal
 
     try:
         argv, label, record_receipt = (
-            _plan_acceptance(cfg, target) if acceptance else _plan(cfg, root, target)
+            _plan_acceptance(cfg, target) if acceptance else _plan(cfg, root, target, base=base)
         )
         initial_tree = _snapshot(root)
         proc = _spawn(argv, root)

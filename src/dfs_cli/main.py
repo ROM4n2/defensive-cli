@@ -108,8 +108,11 @@ def _cmd_run(args: argparse.Namespace) -> int:
         print(f"[BLOCK] run: refusing option-like target {target!r}", file=sys.stderr)
         print("[NEXT] pass a plain path, e.g. `dfs-cli run tests/test_api.py`.", file=sys.stderr)
         return 1
-    # `run`'s positional argument is a test path, so the root comes from -C / the Git toplevel.
-    return runner.run(check.resolve_root(args.global_cwd), target or None, acceptance=args.acceptance)
+    # `run`'s positional argument is a test path, so the root comes from -C / the Git toplevel;
+    # an explicit -C subdirectory still anchors relative target paths.
+    root = check.resolve_root(args.global_cwd)
+    base = check.resolve_target_base(args.global_cwd, root)
+    return runner.run(root, target or None, acceptance=args.acceptance, base=base)
 
 
 def _cmd_check(args: argparse.Namespace) -> int:
