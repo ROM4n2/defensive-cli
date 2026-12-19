@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Bare `dfs-cli run` can use a single Go subproject in an unconfigured repository without a root test manifest. Mixed, incomplete or ambiguous discovery blocks and asks for an explicit `[tests].command`; a scoped Go path can select its nearest module without creating a full-suite receipt.
+
 ## v4.3.3 (2026-12-20)
 
 ### Fixed
