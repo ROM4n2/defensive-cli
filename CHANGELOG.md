@@ -1,5 +1,12 @@
 # Changelog
 
+## v4.3.3 (2026-12-20)
+
+### Fixed
+
+- **Nested Go modules:** `dfs-cli run <go target>` now resolves the target against its nearest `go.mod` and runs `go -C <module> test ...` for nested modules; `dfs-cli -C <subdir> run <target>` anchors relative targets at that subdirectory; bare `dfs-cli run` discovers nested `go.mod` modules (skipping `vendor`, `testdata`, dependency and hidden directories), runs each module's suite, and writes the `all` receipt only when every module passes. Go's test cache is left untouched. Nested wildcard targets such as `desktop/...` remain targeted passes without a full-suite receipt.
+- **Zero-test heuristics:** the generic engine fallback no longer treats `[no test files]` as an empty run when `ok` lines exist, and Go failures with `FAIL` output are not misclassified as empty runs.
+
 ## v4.3.2 (2026-12-19)
 
 ### Fixed
