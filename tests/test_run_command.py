@@ -113,8 +113,11 @@ def test_run_without_git_repository_fails_closed(tmp_path: pathlib.Path, capsys:
         ("pytest", "2 skipped in 0.01s", True),
         ("go", "?   pkg [no test files]", True),
         ("go", "ok  pkg 0.01s", False),
+        ("go", "FAIL\tpkg [build failed]\n?   \tpkg2 [no test files]", False),
         ("node", "0 passing (2ms)", True),
         ("python", "1 passed", False),
+        ("pwsh", "ok  \tpkg\t0.01s\n?   \tpkg2\t[no test files]\n", False),
+        ("pwsh", "?   \tpkg [no test files]", True),
     ],
 )
 def test_empty_run_heuristics(engine: str, output: str, expected: bool) -> None:
@@ -182,6 +185,23 @@ def _init_go_repo(tmp_path: pathlib.Path, *, command: list[str] | None = None) -
         git(repo, "add", ".dfs.toml")
     git(repo, "add", "go.mod", "main_test.go", "internal/memory/store_test.go")
     git(repo, "commit", "-m", "chore: seed go repo")
+    return repo
+
+
+def _init_go_modules_repo(tmp_path: pathlib.Path) -> pathlib.Path:
+    repo = _init_go_repo(tmp_path)
+    desktop = repo / "desktop"
+    bridge = desktop / "bridge"
+    bridge.mkdir(parents=True)
+    (desktop / "go.mod").write_text(
+        "module example.com/demo/desktop\n\ngo 1.22\n\n"
+        "require example.com/demo v0.0.0\n\nreplace example.com/demo => ..\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    (bridge / "bridge_test.go").write_text("package bridge\n", encoding="utf-8", newline="\n")
+    git(repo, "add", "desktop")
+    git(repo, "commit", "-m", "chore: add nested go module")
     return repo
 
 
@@ -326,6 +346,125 @@ def test_go_wildcard_full_suite_target_writes_receipt_and_satisfies_stop(
     assert seen == [["go", "test", "./..."]]
     assert load_state(repo).target == "./..."
     assert run_cli_inproc(["-C", str(repo), "check", "--mode", "stop"], capsys)[0] == 0
+
+
+def test_go_targeted_nested_module_runs_in_module_dir(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import subprocess
+    from dfs_cli import runner
+
+    repo = _init_go_modules_repo(tmp_path)
+    seen: list[list[str]] = []
+
+    def fake_spawn(argv: list[str], root: pathlib.Path) -> subprocess.CompletedProcess[str]:
+        seen.append(argv)
+        return subprocess.CompletedProcess(argv, 0, "ok  \texample.com/demo/desktop/bridge\t0.01s\n", "")
+
+    monkeypatch.setattr(runner, "_spawn", fake_spawn)
+    rc, out, err = run_cli_inproc(["-C", str(repo), "run", "./desktop/bridge"], capsys)
+    assert rc == 0, err
+    assert seen == [["go", "-C", "desktop", "test", "./bridge"]]
+    assert "targeted pass (no stop-gate receipt): ./desktop/bridge @ tree " in out
+    assert load_state(repo).tree_hash == ""
+
+
+def test_go_nested_wildcard_target_does_not_claim_full_receipt(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import subprocess
+    from dfs_cli import runner
+
+    repo = _init_go_modules_repo(tmp_path)
+    seen: list[list[str]] = []
+
+    def fake_spawn(argv: list[str], root: pathlib.Path) -> subprocess.CompletedProcess[str]:
+        seen.append(argv)
+        return subprocess.CompletedProcess(argv, 0, "ok  \texample.com/demo/desktop/bridge\t0.01s\n", "")
+
+    monkeypatch.setattr(runner, "_spawn", fake_spawn)
+    rc, out, err = run_cli_inproc(["-C", str(repo), "run", "desktop/..."], capsys)
+    assert rc == 0, err
+    assert seen == [["go", "-C", "desktop", "test", "./..."]]
+    assert "targeted pass (no stop-gate receipt): ./desktop/... @ tree " in out
+    assert load_state(repo).tree_hash == ""
+
+
+def test_run_dash_c_subdir_resolves_target_relative_to_that_directory(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import subprocess
+    from dfs_cli import runner
+
+    repo = _init_go_modules_repo(tmp_path)
+    seen: list[list[str]] = []
+
+    def fake_spawn(argv: list[str], root: pathlib.Path) -> subprocess.CompletedProcess[str]:
+        seen.append(argv)
+        return subprocess.CompletedProcess(argv, 0, "ok  \texample.com/demo/desktop/bridge\t0.01s\n", "")
+
+    monkeypatch.setattr(runner, "_spawn", fake_spawn)
+    rc, out, err = run_cli_inproc(["-C", str(repo / "desktop"), "run", "./bridge"], capsys)
+    assert rc == 0, err
+    assert seen == [["go", "-C", "desktop", "test", "./bridge"]]
+    assert "targeted pass (no stop-gate receipt): ./desktop/bridge @ tree " in out
+
+
+def test_go_bare_run_expands_nested_modules(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import subprocess
+    from dfs_cli import runner
+
+    repo = _init_go_modules_repo(tmp_path)
+    seen: list[list[str]] = []
+
+    def fake_spawn(argv: list[str], root: pathlib.Path) -> subprocess.CompletedProcess[str]:
+        seen.append(argv)
+        if "-C" in argv:
+            return subprocess.CompletedProcess(argv, 0, "ok  \texample.com/demo/desktop/bridge\t0.01s\n", "")
+        return subprocess.CompletedProcess(argv, 0, "ok  \texample.com/demo/internal/memory\t0.01s\n", "")
+
+    monkeypatch.setattr(runner, "_spawn", fake_spawn)
+    rc, out, err = run_cli_inproc(["-C", str(repo), "run"], capsys)
+    assert rc == 0, err
+    assert seen == [["go", "test", "./..."], ["go", "-C", "desktop", "test", "./..."]]
+    assert "== go module desktop ==" in out
+    assert "verified: all @ tree " in out
+    assert load_state(repo).target == "all"
+
+
+def test_go_bare_run_blocks_and_names_failing_nested_module(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import subprocess
+    from dfs_cli import runner
+
+    repo = _init_go_modules_repo(tmp_path)
+
+    def fake_spawn(argv: list[str], root: pathlib.Path) -> subprocess.CompletedProcess[str]:
+        if "-C" in argv:
+            return subprocess.CompletedProcess(argv, 1, "FAIL\texample.com/demo/desktop/bridge [build failed]\n", "")
+        return subprocess.CompletedProcess(argv, 0, "ok  \texample.com/demo/internal/memory\t0.01s\n", "")
+
+    monkeypatch.setattr(runner, "_spawn", fake_spawn)
+    rc, out, err = run_cli_inproc(["-C", str(repo), "run"], capsys)
+    assert rc == 1
+    assert "[BLOCK] run: go test failed in module(s): desktop (exit 1)." in err
+    assert "[NEXT]" in err
+    assert "verified:" not in out
+    assert load_state(repo).tree_hash == ""
+
+
+def test_go_module_discovery_skips_vendor_and_testdata(tmp_path: pathlib.Path) -> None:
+    from dfs_cli.runner import _go_module_dirs
+
+    repo = _init_go_modules_repo(tmp_path)
+    for rel in ("vendor/x", "testdata/fixture", "node_modules/pkg", "desktop/vendor/y", ".hidden/z"):
+        directory = repo / rel
+        directory.mkdir(parents=True)
+        (directory / "go.mod").write_text("module example.com/ignored\n", encoding="utf-8", newline="\n")
+    assert [path.relative_to(repo).as_posix() for path in _go_module_dirs(repo)] == [".", "desktop"]
 
 
 def test_config_rejects_unknown_top_level_section_with_tests_hint(

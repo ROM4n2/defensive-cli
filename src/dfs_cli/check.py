@@ -445,3 +445,15 @@ def resolve_root(explicit: str | None) -> pathlib.Path:
     resolved = candidate.resolve()
     top = gitops.toplevel(resolved)
     return top or resolved
+
+
+def resolve_target_base(explicit: str | None, root: pathlib.Path) -> pathlib.Path:
+    """Directory `run` targets resolve against: the `-C` directory when it lies inside `root`."""
+    if not explicit:
+        return root
+    candidate = pathlib.Path(explicit).expanduser().resolve()
+    try:
+        candidate.relative_to(root.resolve())
+    except ValueError:
+        return root
+    return candidate
