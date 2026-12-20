@@ -70,7 +70,7 @@ dfs-cli check --mode ci
 
 **Pi Coding Agent（已验证 1.10.0）**：在仓库执行 `dfs-cli install --agent pi`，在已信任的 Pi 项目重启或 `/reload`。安装只写项目的 `.pi/extensions/dfs-cli.ts` 和本仓库 Git 配置；不改 `~/.pi`，不覆盖同名自定义扩展。扩展文件默认通过 Git 的本地 exclude 忽略。Pi 的 PATH 必须能运行 `dfs-cli`（Windows 使用 `uv tool install` 生成的 `dfs-cli.exe`，不经过 shell 执行 `.cmd`）。
 
-该扩展在 Pi 的 `agent_before_settle` 检查同一套 Stop 规则，需要刷新回执时最多请求一次补跑；仍不通过就显示阻断原因。它不会撤回 Pi 已流式显示的回复或改变 Pi 的退出码。非交互模式在 **stderr** 输出 `[DFS-PI] {"status":"pass|blocked|unavailable",…}`；禁用扩展或未信任项目时没有该行，命令或协议错误返回 `unavailable`，两者都不算通过。这个结果仅表示 Stop 检查，不是仓库验收，不能用 Pi 的退出码代替。
+该扩展在 Pi 的 `agent_before_settle` 检查同一套 Stop 规则，同一次 Pi 运行最多请求三次额外续跑（首次请求不计入）。仓库的 `[gate].max_stop_failures` 是另一道上限：默认值为 3，若从零连续阻断计数开始且始终不通过，通常第二次续跑后就会终止；已有阻断计数或不可重试判定可能更早终止。仍不通过就显示阻断原因。它不会撤回 Pi 已流式显示的回复或改变 Pi 的退出码。非交互模式在 **stderr** 输出 `[DFS-PI] {"status":"pass|blocked|unavailable",…}`；禁用扩展或未信任项目时没有该行，命令或协议错误返回 `unavailable`，两者都不算通过。这个结果仅表示 Stop 检查，不是仓库验收，不能用 Pi 的退出码代替。
 
 
 ---

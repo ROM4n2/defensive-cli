@@ -70,13 +70,15 @@ def _pi_run(pi: str, repo: pathlib.Path, agent: pathlib.Path, url: str) -> subpr
     )
 
 
-@pytest.mark.parametrize("scenario", ["verified", "stale", "recover"])
+@pytest.mark.parametrize("scenario", ["verified", "stale", "recover", "cap", "no_retry"])
 def test_pi_project_stop_hook(tmp_path: pathlib.Path, scenario: str) -> None:
     pi = shutil.which("pi")
     if pi is None:
         pytest.skip("Pi is not installed; install Pi 1.10 to run this optional native smoke test")
     repo = init_git_repo(tmp_path / "example repo")
-    write_dfs_toml(repo, command=[sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"])
+    limit = {"cap": 10, "no_retry": 1}.get(scenario)
+    extra = "" if limit is None else f"[gate]\nmax_stop_failures = {limit}"
+    write_dfs_toml(repo, command=[sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"], extra=extra)
     (repo / ".gitignore").write_bytes(b"__pycache__/\n")
     (repo / "test_fixture.py").write_bytes(b"def test_always_passes():\n    assert True\n")
     assert git(repo, "add", ".dfs.toml", ".gitignore", "test_fixture.py").returncode == 0
@@ -101,11 +103,20 @@ def test_pi_project_stop_hook(tmp_path: pathlib.Path, scenario: str) -> None:
     assert all(json.loads(line) for line in result.stdout.splitlines())
     verdicts = [json.loads(line[len(_STATUS_PREFIX):]) for line in result.stderr.splitlines()
                 if line.startswith(_STATUS_PREFIX)]
-    expected = "blocked" if scenario == "stale" else "pass"
+    expected = "blocked" if scenario in {"stale", "cap", "no_retry"} else "pass"
     assert [verdict["status"] for verdict in verdicts] == [expected], result.stderr
-    expected_calls = {"verified": 1, "recover": 2, "stale": 3}[scenario]
+    expected_calls = {"verified": 1, "recover": 2, "stale": 3, "cap": 4, "no_retry": 1}[scenario]
     assert len(calls) == expected_calls
-    if scenario != "verified":
+    if expected_calls > 1:
         assert "does not match the last verified tree" in calls[1]
     if scenario == "stale":
         assert "attempt 2/3" in calls[2]
+
+    if scenario in {"stale", "cap", "no_retry"}:
+        state = json.loads((repo / ".git" / "dfs-state.json").read_text(encoding="utf-8"))
+        assert state["fail_count"] == expected_calls
+    if scenario == "cap":
+        assert "attempt 3/10" in calls[3]
+        assert "attempt 4/10" in verdicts[0]["reason"]
+    if scenario == "no_retry":
+        assert "1 consecutive blocks" in verdicts[0]["reason"]
