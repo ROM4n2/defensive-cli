@@ -30,11 +30,13 @@ import ast
 from collections import Counter
 from dataclasses import dataclass
 import json
+import os
 import re
 import subprocess
 import sys
 from pathlib import Path, PurePosixPath
 
+from .common import gitops
 from .common.git_snapshot import SnapshotError, read_snapshot, require_ancestor, resolve_commit
 from .structure_graph import find_cycles as find_cycles, resolve_imports as resolve_imports
 
@@ -160,11 +162,31 @@ def _is_python_path(path: PurePosixPath) -> bool:
     return path.name.endswith(".py") and not SKIP_DIRS.intersection(path.parts[:-1])
 
 
+def _isolated_dfs_directory(root: Path) -> bool:
+    if not (root / ".dfs").is_dir():
+        return False
+    try:
+        if not gitops.is_ignored(root, ".dfs/"):
+            return False
+        tracked = gitops.run_git_bytes(root, "ls-files", "-z", "--", ".dfs")
+        return tracked.returncode == 0 and not tracked.stdout
+    except OSError:
+        return False
+
+
 def iter_python_files(root: Path) -> list[Path]:
-    return [
-        path for path in sorted(root.rglob("*.py"))
-        if _is_python_path(PurePosixPath(path.relative_to(root).as_posix()))
-    ]
+    prune_private = _isolated_dfs_directory(root)
+    paths = []
+    for directory, dirs, files in os.walk(root):
+        current = Path(directory)
+        if prune_private and current == root and ".dfs" in dirs:
+            dirs.remove(".dfs")
+        for name in (*dirs, *files):
+            if name.endswith(".py"):
+                path = current / name
+                if _is_python_path(PurePosixPath(path.relative_to(root).as_posix())):
+                    paths.append(path)
+    return sorted(paths)
 
 
 def _module_name(rel: str) -> str:

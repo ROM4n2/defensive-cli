@@ -146,8 +146,9 @@ with the target branch. The gate compares committed trees, ignoring local change
 Finding identities use paths, qualified symbols or import edges, not line numbers: fixing one issue
 cannot pay for a new one elsewhere. Renames count as new locations; a change to an already over-limit
 symbol is not a new finding. Both trees use base thresholds, not `allowed_*`; review policy changes
-separately. A missing/non-ancestor base or unparseable Python blocks the comparison. No flag means
-the existing behavior is unchanged.
+separately. A missing/non-ancestor base or unparseable Python blocks the comparison. Without
+the flag, the full audit reads the working tree. It excludes root `.dfs/` only when Git ignores
+the directory and tracks no entries there. Other ignored paths are not newly excluded.
 
 
 ---

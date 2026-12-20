@@ -135,3 +135,43 @@ def test_structure_base_not_silently_ignored(git_repo, args):
     result = run_cli_subproc(["check", *args, "--structure-base", "HEAD"], cwd=git_repo)
     assert result.returncode == 1
     assert "--structure-base requires --mode ci" in result.stderr
+
+
+def test_full_audit_prunes_only_ignored_untracked_root_dfs(git_repo):
+    repo = git_repo
+    base = git(repo, "rev-parse", "HEAD").stdout.strip()
+    (repo / ".git/info/exclude").write_text("/.dfs/\n/ignored.py\n/nested/.dfs/\n", encoding="utf-8")
+    bad = "def too_long():\n" + "    value = 1\n" * 65 + "    return value\n"
+    full = ["check", "--mode", "ci", "--only", "structure"]
+    baseline = run_cli_subproc(full, cwd=repo)
+    _write(repo, ".dfs/private.py", bad)
+    isolated = run_cli_subproc(full, cwd=repo)
+    assert baseline.returncode == isolated.returncode == 0, isolated.stderr
+    assert (baseline.stdout, baseline.stderr) == (isolated.stdout, isolated.stderr)
+
+    _write(repo, "ignored.py", bad)
+    _write(repo, "nested/.dfs/source.py", bad)
+    result = run_cli_subproc(full, cwd=repo)
+    assert result.returncode == 1
+    assert "[FUNC_LEN] ignored.py:" in result.stderr
+    assert "[FUNC_LEN] nested/.dfs/source.py:" in result.stderr
+    assert ".dfs/private.py" not in result.stderr
+
+    assert git(repo, "add", "-f", "--", ".dfs/private.py").returncode == 0
+    result = run_cli_subproc(full, cwd=repo)
+    assert result.returncode == 1
+    assert "[FUNC_LEN] .dfs/private.py:" in result.stderr
+    assert _delta(repo, base).returncode == 0
+    assert git(repo, "commit", "-m", "tracked private path").returncode == 0
+    committed = _delta(repo, base)
+    assert committed.returncode == 1
+    assert "[FUNC_LEN] .dfs/private.py:" in committed.stderr
+
+
+def test_full_audit_does_not_prune_root_dfs_with_only_a_file_ignore(git_repo):
+    repo = git_repo
+    (repo / ".git/info/exclude").write_text("/.dfs/handoff.md\n", encoding="utf-8")
+    _write(repo, ".dfs/source.py", "def incomplete():\n    pass\n")
+    result = run_cli_subproc(["check", "--mode", "ci", "--only", "structure"], cwd=repo)
+    assert result.returncode == 1
+    assert "[STUB] .dfs/source.py:" in result.stderr
