@@ -636,9 +636,9 @@ def test_run_emits_live_progress_heartbeat_for_slow_engines(
     original = runner._emit_progress
     ticks: list[tuple[float, bool]] = []
 
-    def spy(argv: list[str], elapsed: float) -> None:
+    def spy(argv: list[str], elapsed: float, **details: object) -> None:
         ticks.append((elapsed, marker.exists()))
-        original(argv, elapsed)
+        original(argv, elapsed, **details)
 
     monkeypatch.setattr(runner, "PROGRESS_INTERVAL_S", 0.05)
     monkeypatch.setattr(runner, "_emit_progress", spy)
@@ -683,3 +683,89 @@ def test_progress_label_stays_single_line_and_bounded() -> None:
     assert "\n" not in label
     assert label.endswith("...")
     assert len(label) <= 80
+
+
+def test_heartbeat_reports_last_output_for_stalled_engine(
+    gate_repo: pathlib.Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from dfs_cli import runner
+
+    write_dfs_toml(gate_repo, command=python_snippet(
+        "import time\n"
+        "print('tests/test_hang.py::test_stuck', flush=True)\n"
+        "time.sleep(0.4)\n"
+        "print('1 passed')"
+    ))
+    monkeypatch.setattr(runner, "PROGRESS_INTERVAL_S", 0.05)
+    rc, out, err = run_cli_inproc(["-C", str(gate_repo), "run"], capsys)
+
+    assert rc == 0, out + err
+    heartbeats = [line for line in err.splitlines() if line.startswith("[RUN]")]
+    assert any(
+        "last output" in line and "tests/test_hang.py::test_stuck" in line for line in heartbeats
+    ), err
+    assert "1 passed" in out and "verified: all @ tree " in out
+
+
+def test_heartbeat_marks_engine_with_no_output_yet(
+    gate_repo: pathlib.Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from dfs_cli import runner
+
+    write_dfs_toml(gate_repo, command=python_snippet(
+        "import time\n"
+        "time.sleep(0.3)\n"
+        "print('1 passed')"
+    ))
+    monkeypatch.setattr(runner, "PROGRESS_INTERVAL_S", 0.05)
+    rc, out, err = run_cli_inproc(["-C", str(gate_repo), "run"], capsys)
+
+    assert rc == 0, out + err
+    heartbeats = [line for line in err.splitlines() if line.startswith("[RUN]")]
+    assert any("no output yet" in line for line in heartbeats), err
+
+
+def test_heartbeat_surfaces_partial_output_without_trailing_newline(
+    gate_repo: pathlib.Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from dfs_cli import runner
+
+    write_dfs_toml(gate_repo, command=python_snippet(
+        "import sys, time\n"
+        "sys.stdout.write('partial-progress...')\n"
+        "sys.stdout.flush()\n"
+        "time.sleep(0.4)\n"
+        "print()\n"
+        "print('1 passed')"
+    ))
+    monkeypatch.setattr(runner, "PROGRESS_INTERVAL_S", 0.05)
+    rc, out, err = run_cli_inproc(["-C", str(gate_repo), "run"], capsys)
+
+    assert rc == 0, out + err
+    heartbeats = [line for line in err.splitlines() if line.startswith("[RUN]")]
+    assert any("partial-progress" in line for line in heartbeats), err
+
+
+def test_progress_excerpt_stays_single_line_and_bounded() -> None:
+    from dfs_cli.runner import _progress_excerpt
+
+    excerpt = _progress_excerpt("line one\nline two" + "x" * 200)
+    assert "\n" not in excerpt
+    assert excerpt.endswith("...")
+    assert len(excerpt) <= 80
+
+
+def test_run_captures_output_beyond_pipe_buffer_without_blocking(
+    gate_repo: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_dfs_toml(gate_repo, command=python_snippet(
+        "for i in range(4000):\n"
+        "    print(f'line-{i}')\n"
+        "print('1 passed')"
+    ))
+    rc, out, err = run_cli_inproc(["-C", str(gate_repo), "run"], capsys)
+
+    assert rc == 0, out + err
+    assert "earlier line(s) omitted" in out
+    assert "line-3998" in out
+    assert "verified: all @ tree " in out

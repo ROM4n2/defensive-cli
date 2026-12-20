@@ -89,7 +89,15 @@ dfs-cli check --mode ci
 
 `dfs-cli run` 和 `dfs-cli run --acceptance` 都是非交互命令：子进程从标准输入立即读到 EOF，不会收到调用方的管道输入。测试或验收需要数据时，请通过文件或参数传入；验收缺少必需输入时，入口脚本应返回非零，而不是把空跑当作通过。
 
-长耗时运行期间，`dfs-cli run` 每 10 秒向 stderr 输出一行心跳（`[RUN] <command> still running (elapsed Ns)`）；短于 10 秒的运行输出不变。心跳只能提供进度并被调用方杀掉前的现场，不能延长调用方的硬超时——如果全量套件可能超过 Agent shell 工具的默认超时（例如 120 秒），请在调用时显式调大 timeout，或在迭代阶段使用定向 target / `fast_command`。
+长耗时运行期间，`dfs-cli run` 每 10 秒向 stderr 输出一行心跳，并附带最近一次引擎输出和静默时长（`[RUN] <command> still running (elapsed Ns, last output Ms ago: "<latest output>")`；尚无输出时为 `no output yet`），没有换行符的部分输出也会被即时跟踪，因此测试卡死时能看出最后停在哪一步以及已经静默多久。短于 10 秒的运行输出不变。心跳只能提供进度并被调用方杀掉前的现场，不能延长调用方的硬超时——如果全量套件可能超过 Agent shell 工具的默认超时（例如 120 秒），请在调用时显式调大 timeout，或在迭代阶段使用定向 target / `fast_command`。
+
+### 可选：长套件分片续跑与软超时
+
+在 `.dfs.toml` 的 `[tests]` 设置 `resume = true` 后，裸 `dfs-cli run` 会把 pytest 套件按测试文件（来自 collection 或按 diff 推导的变更测试文件）、Go 套件按实际含测试文件的 package 拆成分片逐个执行。每个分片通过后立即把已完成分片写入 `<git-dir>/dfs-run-progress.json`，进度绑定当前工作树哈希和有效测试命令；被调用方硬超时杀掉后，下一次同 tree、同命令的裸 `dfs-cli run` 会跳过已完成分片继续跑剩余分片，全部通过后才写入 Stop 回执并清除进度。工作树或测试命令一旦变化，旧进度自动失效。`resume` 默认关闭；`fast_command`、带 target 的运行以及 `--acceptance` 不使用分片续跑。
+
+可同时设置 `run_timeout_s`（整次 `run` 的软超时预算，单位秒，包含分片发现/收集；缺省或 `0` 表示关闭）。到点后 `dfs-cli` 会终止当前子进程、保留已完成分片进度，并在 stderr 输出已完成/待跑分片清单和 `[BLOCK]`/`[NEXT]` 两行提示；下一次裸 `dfs-cli run` 继续剩余分片。调用方硬超时仍可能先杀掉进程，此时依赖每个分片完成时已增量落盘的进度续跑，因此软超时应设在调用方硬超时之下。
+
+分片续跑和本地回执一样只绑定工作树与命令，不证明环境未变、测试间没有跨文件状态依赖，也不保证整套测试在同一次进程中通过；单个分片超过超时预算时仍会卡住，需要拆分大测试文件或调大 `run_timeout_s`。CI 仍应独立整跑。
 
 ### 可选：仓库验收回执
 
@@ -115,6 +123,8 @@ dfs-cli check --mode ci
 command = ["pytest", "-q"]
 fast_command = ["pytest", "-q", "-x"]     # 可选：run 无 target 时的快速分层
                                             # 未配置时按 git diff 推导变更的测试文件
+resume = true                               # 可选：裸 run 按 pytest 文件 / Go package 分片续跑（默认 false）
+run_timeout_s = 90                          # 可选：整次 run 的软超时秒数（缺省或 0 关闭）
 
 [gate]
 protected_paths = [".github/workflows/**", ".dfs.toml", ".githooks/**", ".git/hooks/**"]
@@ -162,6 +172,7 @@ dfs-cli check --mode ci --only structure --structure-base "$PR_BASE_SHA"
 ```
 
 - 文件位于 Git 目录内（普通仓库为 `.git/`，worktree 为其专属目录），**不进入工作区、无需 .gitignore**。
+- 开启分片续跑时，已完成分片进度保存在同目录的 `dfs-run-progress.json`，验证通过后自动清除。
 - 每个 `git worktree` 拥有独立回执，并行开发互不覆盖。
 - 工作区相对 `HEAD` 无任何改动（含未跟踪的非忽略文件）时，`stop` 门禁直接放行，纯问答回合不会被误拦。
 

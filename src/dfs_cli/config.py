@@ -46,7 +46,13 @@ class ConfigError(Exception):
 
 
 _ALLOWED_SECTION_KEYS: dict[str, frozenset[str]] = {
-    "tests": frozenset({"command", "fast_command", "acceptance_command"}),
+    "tests": frozenset({
+        "command",
+        "fast_command",
+        "acceptance_command",
+        "resume",
+        "run_timeout_s",
+    }),
     "gate": frozenset({
         "protected_paths",
         "skip_markers",
@@ -99,6 +105,8 @@ class Config:
     source: str = "defaults"
     acceptance_command: tuple[str, ...] | None = None
     test_command_explicit: bool = False
+    resume: bool = False
+    run_timeout_s: int = 0
 
     @property
     def engine(self) -> str:
@@ -163,23 +171,35 @@ def _as_int(value: object, key: str, minimum: int) -> int | None:
     return value
 
 
+def _as_bool(value: object, key: str) -> bool | None:
+    if value is None:
+        return None
+    if not isinstance(value, bool):
+        raise ConfigError(f"{key} must be a boolean")
+    return value
+
+
+def _default_config(root: pathlib.Path, detected: tuple[str, ...]) -> Config:
+    return Config(
+        root=root,
+        test_command=detected,
+        fast_command=None,
+        protected_paths=DEFAULT_PROTECTED_PATHS,
+        skip_markers=DEFAULT_SKIP_MARKERS,
+        max_files=DEFAULT_MAX_FILES,
+        max_changed_lines=DEFAULT_MAX_CHANGED_LINES,
+        max_stop_failures=DEFAULT_MAX_STOP_FAILURES,
+        map_max_stale_commits=DEFAULT_MAP_MAX_STALE_COMMITS,
+        source="defaults",
+    )
+
+
 def load_config(root: pathlib.Path) -> Config:
     """Load `.dfs.toml` from `root`; a malformed file raises ConfigError (fail closed)."""
     path = root / CONFIG_REL
     detected = _detect_test_command(root)
     if not path.is_file():
-        return Config(
-            root=root,
-            test_command=detected,
-            fast_command=None,
-            protected_paths=DEFAULT_PROTECTED_PATHS,
-            skip_markers=DEFAULT_SKIP_MARKERS,
-            max_files=DEFAULT_MAX_FILES,
-            max_changed_lines=DEFAULT_MAX_CHANGED_LINES,
-            max_stop_failures=DEFAULT_MAX_STOP_FAILURES,
-            map_max_stale_commits=DEFAULT_MAP_MAX_STALE_COMMITS,
-            source="defaults",
-        )
+        return _default_config(root, detected)
 
     try:
         raw = tomllib.loads(path.read_text(encoding="utf-8", errors="replace"))
@@ -199,6 +219,8 @@ def load_config(root: pathlib.Path) -> Config:
     acceptance = _as_str_list(tests.get("acceptance_command"), "tests.acceptance_command")
     if acceptance is not None and (not acceptance or not acceptance[0].strip()):
         raise ConfigError("tests.acceptance_command must contain an executable")
+    resume = _as_bool(tests.get("resume"), "tests.resume")
+    run_timeout = _as_int(tests.get("run_timeout_s"), "tests.run_timeout_s", 0)
 
     protected = _as_str_list(gate.get("protected_paths"), "gate.protected_paths")
     markers = _as_str_list(gate.get("skip_markers"), "gate.skip_markers")
@@ -222,6 +244,8 @@ def load_config(root: pathlib.Path) -> Config:
         leak_extra_patterns=tuple(extra) if extra else (),
         source=CONFIG_REL.as_posix(),
         acceptance_command=acceptance,
+        resume=bool(resume),
+        run_timeout_s=run_timeout if run_timeout is not None else 0,
     )
 
 
