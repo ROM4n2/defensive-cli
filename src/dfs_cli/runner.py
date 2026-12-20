@@ -9,20 +9,29 @@ Two hard rules keep this honest:
 """
 from __future__ import annotations
 
+import codecs
 import datetime
-from dataclasses import replace
+from dataclasses import dataclass, replace
 import os
 import pathlib
 import re
 import subprocess
 import sys
+import threading
+import time
+from typing import IO
 
 from .common import gitops
 from .config import Config, ConfigError, engine_for, load_config
+from .run_progress import clear_progress, load_progress, save_progress
 from .state import acceptance_key, record_pass
 from .subprojects import eligible, has_root_marker
 
 TAIL_LINES = 40
+PROGRESS_INTERVAL_S = 10.0
+_PROGRESS_LABEL_MAX = 80
+_PROGRESS_EXCERPT_MAX = 80
+_PIPE_CHUNK_BYTES = 4096
 _FORBIDDEN_TARGET_CHARS = frozenset(";|&$><`\n\r\t")
 _GO_MODULE_IGNORE_DIRS = frozenset({
     ".git", ".venv", "venv", "node_modules", "vendor", "testdata", "__pycache__", ".pytest_cache",
@@ -36,6 +45,32 @@ class RunError(Exception):
         super().__init__(message)
         self.message = message
         self.hint = hint
+
+
+class _SoftTimeout(Exception):
+    """The configured soft timeout budget expired; carries the killed child's partial output."""
+
+    def __init__(self, proc: subprocess.CompletedProcess[str]) -> None:
+        super().__init__("soft timeout")
+        self.proc = proc
+
+
+class _DiscoveryFailed(Exception):
+    """Shard discovery (pytest collection / go list) exited non-zero."""
+
+    def __init__(self, proc: subprocess.CompletedProcess[str], argv: list[str]) -> None:
+        super().__init__("test discovery failed")
+        self.proc = proc
+        self.argv = argv
+
+
+@dataclass(frozen=True)
+class _Shard:
+    """One resumable unit of work: a pytest test file or a Go package."""
+
+    shard_id: str
+    argv: list[str]
+    header: str
 
 
 def _now() -> str:
@@ -271,18 +306,150 @@ def _spawn_env(argv: list[str], root: pathlib.Path) -> dict[str, str] | None:
     return env
 
 
-def _spawn(argv: list[str], root: pathlib.Path) -> subprocess.CompletedProcess[str]:
+def _progress_label(argv: list[str]) -> str:
+    """Collapse an argv into one bounded line suitable for a periodic heartbeat."""
+    text = " ".join(" ".join(argv).split())
+    if len(text) > _PROGRESS_LABEL_MAX:
+        text = text[: _PROGRESS_LABEL_MAX - 3].rstrip() + "..."
+    return text
+
+
+def _progress_excerpt(text: str) -> str:
+    """Collapse recent engine output into a bounded single-line heartbeat excerpt."""
+    collapsed = " ".join(text.split())
+    if len(collapsed) > _PROGRESS_EXCERPT_MAX:
+        collapsed = collapsed[: _PROGRESS_EXCERPT_MAX - 3].rstrip() + "..."
+    return collapsed
+
+
+class _OutputTracker:
+    """Thread-safe last-output snapshot so a stalled engine stays diagnosable."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._last_line = ""
+        self._partial = ""
+        self._last_at: float | None = None
+
+    def record(self, text: str) -> None:
+        with self._lock:
+            self._last_at = time.monotonic()
+            self._partial += text
+            lines = self._partial.splitlines(keepends=True)
+            if lines and not lines[-1].endswith(("\n", "\r")):
+                self._partial = lines.pop()
+            else:
+                self._partial = ""
+            for line in reversed(lines):
+                collapsed = " ".join(line.split())
+                if collapsed:
+                    self._last_line = collapsed
+                    break
+
+    def snapshot(self) -> tuple[str, float | None]:
+        with self._lock:
+            current = " ".join(self._partial.split()) or self._last_line
+            return current, self._last_at
+
+
+def _emit_progress(
+    argv: list[str],
+    elapsed_s: float,
+    *,
+    last_output: str = "",
+    idle_s: float | None = None,
+) -> None:
+    """Announce progress with recent engine output so a stalled run is diagnosable."""
+    details = f"elapsed {elapsed_s:.1f}s"
+    excerpt = _progress_excerpt(last_output)
+    if excerpt:
+        idle = idle_s if idle_s is not None else 0.0
+        details += f', last output {idle:.1f}s ago: "{excerpt}"'
+    else:
+        details += ", no output yet"
+    print(
+        f"[RUN] {_progress_label(argv)} still running ({details})",
+        file=sys.stderr,
+        flush=True,
+    )
+
+
+def _emit_tick(argv: list[str], elapsed: float, tracker: _OutputTracker) -> None:
+    last_output, last_at = tracker.snapshot()
+    idle_s = time.monotonic() - last_at if last_at is not None else None
+    _emit_progress(argv, elapsed, last_output=last_output, idle_s=idle_s)
+
+
+def _pump_stream(stream: IO[bytes], sink: list[str], tracker: _OutputTracker) -> None:
+    """Drain a child pipe in chunks so partial output is visible without blocking the engine."""
+    decoder = codecs.getincrementaldecoder("utf-8")("replace")
     try:
-        return subprocess.run(
+        while True:
+            chunk = stream.read1(_PIPE_CHUNK_BYTES)
+            if not chunk:
+                break
+            text = decoder.decode(chunk)
+            if text:
+                sink.append(text)
+                tracker.record(text)
+        tail = decoder.decode(b"", final=True)
+        if tail:
+            sink.append(tail)
+            tracker.record(tail)
+    finally:
+        stream.close()
+
+
+def _spawn_argv(argv: list[str], root: pathlib.Path, deadline: float | None) -> subprocess.CompletedProcess[str]:
+    return _spawn(argv, root, deadline=deadline) if deadline is not None else _spawn(argv, root)
+
+
+def _wait_with_progress(
+    proc: subprocess.Popen[bytes],
+    argv: list[str],
+    tracker: _OutputTracker,
+    deadline: float | None = None,
+) -> bool:
+    started = time.monotonic()
+    next_tick_at = started + PROGRESS_INTERVAL_S
+    try:
+        while True:
+            now = time.monotonic()
+            wake_at = next_tick_at
+            if deadline is not None and deadline < wake_at:
+                wake_at = deadline
+            remaining = wake_at - now
+            if remaining > 0:
+                try:
+                    proc.wait(timeout=remaining)
+                    return False
+                except subprocess.TimeoutExpired:
+                    continue
+            if proc.poll() is not None:
+                return False
+            if deadline is not None and time.monotonic() >= deadline:
+                proc.kill()
+                proc.wait()
+                return True
+            _emit_tick(argv, now - started, tracker)
+            next_tick_at = now + PROGRESS_INTERVAL_S
+    except BaseException:
+        proc.kill()
+        proc.wait()
+        raise
+
+
+def _spawn(
+    argv: list[str], root: pathlib.Path, *, deadline: float | None = None
+) -> subprocess.CompletedProcess[str]:
+    try:
+        proc = subprocess.Popen(
             argv,
             cwd=str(root),
             env=_spawn_env(argv, root),
             stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            check=False,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
         )
     except FileNotFoundError as exc:
         raise RunError(
@@ -295,16 +462,46 @@ def _spawn(argv: list[str], root: pathlib.Path) -> subprocess.CompletedProcess[s
             "[NEXT] fix the configured command in .dfs.toml and re-run.",
         ) from exc
 
+    stdout_parts: list[str] = []
+    stderr_parts: list[str] = []
+    tracker = _OutputTracker()
+    assert proc.stdout is not None and proc.stderr is not None
+    readers = (
+        threading.Thread(
+            target=_pump_stream, args=(proc.stdout, stdout_parts, tracker), daemon=True
+        ),
+        threading.Thread(
+            target=_pump_stream, args=(proc.stderr, stderr_parts, tracker), daemon=True
+        ),
+    )
+    for reader in readers:
+        reader.start()
+    timed_out = False
+    try:
+        timed_out = _wait_with_progress(proc, argv, tracker, deadline)
+    finally:
+        for reader in readers:
+            reader.join()
+    completed = subprocess.CompletedProcess(
+        argv, proc.returncode, "".join(stdout_parts), "".join(stderr_parts)
+    )
+    if timed_out:
+        raise _SoftTimeout(completed)
+    return completed
+
 
 def _spawn_all(
-    invocations: list[tuple[list[str], str]], root: pathlib.Path
+    invocations: list[tuple[list[str], str]],
+    root: pathlib.Path,
+    *,
+    deadline: float | None = None,
 ) -> tuple[subprocess.CompletedProcess[str], list[str]]:
     """Run every planned invocation in order and aggregate outputs for verification."""
     if len(invocations) == 1:
         argv, _label = invocations[0]
-        return _spawn(argv, root), []
+        return _spawn_argv(argv, root, deadline), []
     results: list[tuple[str, subprocess.CompletedProcess[str]]] = [
-        (label, _spawn(argv, root)) for argv, label in invocations
+        (label, _spawn_argv(argv, root, deadline)) for argv, label in invocations
     ]
     failed = [label or "." for label, proc in results if proc.returncode != 0]
     # Passing modules first, failing modules last: the printed tail always surfaces the failure.
@@ -323,6 +520,254 @@ def _spawn_all(
         list(invocations[0][0]), code, "".join(stdout_parts), "".join(stderr_parts)
     )
     return combined, failed
+
+
+_GO_TEST_LIST_TEMPLATE = "{{if or .TestGoFiles .XTestGoFiles}}{{.ImportPath}}{{end}}"
+
+
+def _shard_summary(items: list[str]) -> str:
+    return ", ".join(items) if items else "none"
+
+
+def _pytest_derived_shards(
+    root: pathlib.Path, cfg: Config, argv: list[str], label: str
+) -> list[_Shard] | None:
+    """Shard the changed-test-file plan without running pytest collection again."""
+    derived = _changed_test_targets(root, cfg)
+    if not derived or argv != [*cfg.test_command, *derived] or label != " ".join(derived):
+        return None
+    base = list(cfg.test_command)
+    return [_Shard(file, [*base, file], f"pytest shard {file}") for file in derived]
+
+
+def _parse_pytest_nodeids(output: str, root: pathlib.Path) -> list[str]:
+    shards: list[str] = []
+    for line in output.splitlines():
+        clean = re.sub(r"\x1b\[[0-9;]*m", "", line).strip()
+        if "::" not in clean:
+            continue
+        raw_path = clean.split("::", 1)[0].strip()
+        try:
+            rel = validate_target(root, raw_path)
+        except RunError as exc:
+            raise RunError(
+                f"cannot map collected pytest item {raw_path!r} to a repository path: {exc.message}",
+                "[NEXT] keep pytest targets inside the repository or set `[tests].resume = false`.",
+            ) from exc
+        if rel not in shards:
+            shards.append(rel)
+    return shards
+
+
+def _pytest_collect_argv(argv: list[str]) -> list[str]:
+    """Collect nodeids with one quiet flag, regardless of the template's verbosity flags."""
+    cleaned = [
+        token for token in argv
+        if not (
+            token in ("--quiet", "--verbose")
+            or (len(token) > 1 and set(token[1:]) <= {"q"})
+            or (len(token) > 1 and set(token[1:]) <= {"v"})
+        )
+    ]
+    return [*cleaned, "--collect-only", "-q"]
+
+
+def _pytest_collect_shards(
+    root: pathlib.Path, argv: list[str], deadline: float | None
+) -> list[_Shard]:
+    collect_argv = _pytest_collect_argv(argv)
+    proc = _spawn_argv(collect_argv, root, deadline)
+    if proc.returncode != 0:
+        raise _DiscoveryFailed(proc, collect_argv)
+    files = _parse_pytest_nodeids((proc.stdout or "") + (proc.stderr or ""), root)
+    return [_Shard(file, [*argv, file], f"pytest shard {file}") for file in files]
+
+
+def _go_package_shards(
+    root: pathlib.Path, cfg: Config, deadline: float | None
+) -> list[_Shard]:
+    go_bin = cfg.test_command[0]
+    shards: list[_Shard] = []
+    seen: set[str] = set()
+    for module in _go_module_dirs(root):
+        list_argv = _with_go_dir(
+            [go_bin, "list", "-f", _GO_TEST_LIST_TEMPLATE, "./..."], module, root
+        )
+        proc = _spawn_argv(list_argv, root, deadline)
+        if proc.returncode != 0:
+            raise _DiscoveryFailed(proc, list_argv)
+        for line in (proc.stdout or "").splitlines():
+            pkg = line.strip()
+            if not pkg or pkg in seen:
+                continue
+            seen.add(pkg)
+            test_argv = _with_go_dir(_go_test_argv(cfg.test_command, pkg), module, root)
+            shards.append(_Shard(pkg, test_argv, f"go package {pkg}"))
+    return shards
+
+
+def _build_shards(
+    root: pathlib.Path, cfg: Config, argv: list[str], label: str, deadline: float | None
+) -> list[_Shard]:
+    if cfg.engine == "go":
+        return _go_package_shards(root, cfg, deadline)
+    derived = _pytest_derived_shards(root, cfg, argv, label)
+    if derived is not None:
+        return derived
+    return _pytest_collect_shards(root, argv, deadline)
+
+
+def _combine_shard_results(
+    results: list[tuple[_Shard, subprocess.CompletedProcess[str]]]
+) -> subprocess.CompletedProcess[str]:
+    ordered = [item for item in results if item[1].returncode == 0] + [
+        item for item in results if item[1].returncode != 0
+    ]
+    stdout_parts: list[str] = []
+    stderr_parts: list[str] = []
+    for shard, proc in ordered:
+        header = f"== {shard.header} =="
+        stdout_parts.append(f"{header}\n{proc.stdout or ''}")
+        if proc.stderr:
+            stderr_parts.append(f"{header}\n{proc.stderr}")
+    code = next((proc.returncode for _shard, proc in results if proc.returncode != 0), 0)
+    return subprocess.CompletedProcess([], code, "".join(stdout_parts), "".join(stderr_parts))
+
+
+def _run_pending_shards(
+    root: pathlib.Path,
+    pending: list[_Shard],
+    tree_hash: str,
+    command: list[str],
+    completed: list[str],
+    total: int,
+    deadline: float | None,
+) -> tuple[list[tuple[_Shard, subprocess.CompletedProcess[str]]], bool]:
+    results: list[tuple[_Shard, subprocess.CompletedProcess[str]]] = []
+    timed_out = False
+    for shard in pending:
+        if deadline is not None and time.monotonic() >= deadline:
+            timed_out = True
+            break
+        try:
+            proc = _spawn_argv(shard.argv, root, deadline)
+        except _SoftTimeout as exc:
+            results.append((shard, exc.proc))
+            timed_out = True
+            break
+        results.append((shard, proc))
+        if proc.returncode == 0:
+            completed.append(shard.shard_id)
+            save_progress(root, tree_hash, command, completed)
+            print(
+                f"[RUN] shard passed: {shard.shard_id} ({len(completed)}/{total})",
+                file=sys.stderr,
+                flush=True,
+            )
+    return results, timed_out
+
+
+def _report_shard_timeout(
+    cfg: Config,
+    results: list[tuple[_Shard, subprocess.CompletedProcess[str]]],
+    shards: list[_Shard],
+    completed: list[str],
+) -> int:
+    if results:
+        combined = _combine_shard_results(results)
+        _print_tail((combined.stdout or "") + (combined.stderr or ""))
+    completed_set = set(completed)
+    pending = [shard.shard_id for shard in shards if shard.shard_id not in completed_set]
+    print(
+        f"[RUN] completed shards ({len(completed)}/{len(shards)}): {_shard_summary(completed)}",
+        file=sys.stderr,
+    )
+    print(f"[RUN] pending shards ({len(pending)}): {_shard_summary(pending)}", file=sys.stderr)
+    print(
+        f"[BLOCK] run: soft timeout after {cfg.run_timeout_s}s — "
+        f"{len(completed)}/{len(shards)} shard(s) completed.",
+        file=sys.stderr,
+    )
+    print(
+        f"[NEXT] re-run `dfs-cli run` to resume the {len(pending)} remaining shard(s); "
+        "raise `[tests].run_timeout_s` or split large shards.",
+        file=sys.stderr,
+    )
+    return 1
+
+
+def _report_soft_timeout(cfg: Config, exc: _SoftTimeout) -> int:
+    _print_tail((exc.proc.stdout or "") + (exc.proc.stderr or ""))
+    print(f"[BLOCK] run: soft timeout after {cfg.run_timeout_s}s.", file=sys.stderr)
+    print(
+        "[NEXT] raise `[tests].run_timeout_s`, use a narrower target or `fast_command`, "
+        "then re-run `dfs-cli run`.",
+        file=sys.stderr,
+    )
+    return 1
+
+
+def _report_discovery_failed(exc: _DiscoveryFailed) -> int:
+    _print_tail((exc.proc.stdout or "") + (exc.proc.stderr or ""))
+    cause = f"`{' '.join(exc.argv)}` exited {exc.proc.returncode} during test discovery."
+    print(f"[BLOCK] run: {cause}", file=sys.stderr)
+    print("[NEXT] fix the discovery error above, then re-run `dfs-cli run`.", file=sys.stderr)
+    return 1
+
+
+def _resume_applicable(cfg: Config, target: str | None, acceptance: bool, label: str) -> bool:
+    if not cfg.resume or acceptance or target is not None:
+        return False
+    if cfg.engine not in ("pytest", "go"):
+        return False
+    return not (cfg.fast_command and label == "fast")
+
+
+def _run_resumable(
+    root: pathlib.Path,
+    cfg: Config,
+    argv: list[str],
+    label: str,
+    record_receipt: bool,
+    initial_tree: str,
+    deadline: float | None,
+) -> int:
+    engine = cfg.engine
+    try:
+        shards = _build_shards(root, cfg, argv, label, deadline)
+    except _DiscoveryFailed as exc:
+        return _report_discovery_failed(exc)
+    if not shards:
+        reason = "pytest collected nothing" if engine == "pytest" else "go test found no test files"
+        return _emit_empty_run_block(reason, acceptance=False)
+    previous = set(load_progress(root, initial_tree, argv))
+    completed = [shard.shard_id for shard in shards if shard.shard_id in previous]
+    pending = [shard for shard in shards if shard.shard_id not in previous]
+    if completed:
+        print(
+            f"[RUN] resume: skipping {len(completed)}/{len(shards)} completed shard(s): "
+            f"{_shard_summary(completed)}",
+            file=sys.stderr,
+            flush=True,
+        )
+    results, timed_out = _run_pending_shards(
+        root, pending, initial_tree, argv, completed, len(shards), deadline
+    )
+    if timed_out:
+        return _report_shard_timeout(cfg, results, shards, completed)
+    failed_shards = [shard.shard_id for shard, proc in results if proc.returncode != 0]
+    if results:
+        combined = _combine_shard_results(results)
+    else:
+        combined = subprocess.CompletedProcess(list(argv), 0, "", "")
+    rc = _verify_and_record(
+        root, combined, argv, label, initial_tree,
+        acceptance=False, engine=engine, record_receipt=record_receipt,
+        failed_shards=failed_shards or None,
+    )
+    if rc == 0:
+        clear_progress(root)
+    return rc
 
 
 def _empty_run_reason(engine: str, output: str) -> str | None:
@@ -367,10 +812,18 @@ def _print_tail(text: str) -> None:
         print(line)
 
 
+def _emit_empty_run_block(reason: str, *, acceptance: bool) -> int:
+    print(f"[BLOCK] run: zero test cases executed — {reason}.", file=sys.stderr)
+    hint = "configure a command that runs real checks" if acceptance else "point the target at real tests"
+    print(f"[NEXT] {hint}; an empty run is not a pass.", file=sys.stderr)
+    return 1
+
+
 def _verify_and_record(root: pathlib.Path, proc: subprocess.CompletedProcess[str],
                        argv: list[str], label: str, initial_tree: str,
                        *, acceptance: bool, engine: str, record_receipt: bool = True,
-                       failed_modules: list[str] | None = None) -> int:
+                       failed_modules: list[str] | None = None,
+                       failed_shards: list[str] | None = None) -> int:
     """Turn the engine result into a receipt or a two-line block."""
     invocation = "dfs-cli run" + ("" if label == "all" else f" {label}")
     combined = (proc.stdout or "") + (proc.stderr or "")
@@ -380,13 +833,12 @@ def _verify_and_record(root: pathlib.Path, proc: subprocess.CompletedProcess[str
     # and pytest/unittest report it with a non-zero code that would otherwise mask the real cause.
     reason = _empty_run_reason(engine, combined)
     if reason:
-        print(f"[BLOCK] run: zero test cases executed — {reason}.", file=sys.stderr)
-        hint = "configure a command that runs real checks" if acceptance else "point the target at real tests"
-        print(f"[NEXT] {hint}; an empty run is not a pass.", file=sys.stderr)
-        return 1
+        return _emit_empty_run_block(reason, acceptance=acceptance)
 
     if proc.returncode != 0:
-        if failed_modules:
+        if failed_shards:
+            cause = f"test shard(s) failed: {', '.join(failed_shards)} (exit {proc.returncode})."
+        elif failed_modules:
             cause = f"go test failed in module(s): {', '.join(failed_modules)} (exit {proc.returncode})."
         else:
             cause = f"`{' '.join(argv)}` exited {proc.returncode}."
@@ -448,21 +900,27 @@ def run(
         return 1
 
     try:
+        deadline = time.monotonic() + cfg.run_timeout_s if cfg.run_timeout_s > 0 else None
         if acceptance:
             argv, label, record_receipt = _plan_acceptance(cfg, target)
-            invocations = [(argv, "")]
         else:
             cfg = _rootless_go(cfg, root, target, base)
             argv, label, record_receipt = _plan(cfg, root, target, base=base)
-            invocations = _go_suite_invocations(cfg, root, argv, target)
         initial_tree = _snapshot(root)
-        proc, failed_modules = _spawn_all(invocations, root)
+        if _resume_applicable(cfg, target, acceptance, label):
+            return _run_resumable(
+                root, cfg, argv, label, record_receipt, initial_tree, deadline
+            )
+        invocations = [(argv, "")] if acceptance else _go_suite_invocations(cfg, root, argv, target)
+        proc, failed_modules = _spawn_all(invocations, root, deadline=deadline)
         engine = engine_for(argv) if acceptance else cfg.engine
         return _verify_and_record(
             root, proc, argv, label, initial_tree,
             acceptance=acceptance, engine=engine, record_receipt=record_receipt,
             failed_modules=failed_modules,
         )
+    except _SoftTimeout as exc:
+        return _report_soft_timeout(cfg, exc)
     except RunError as exc:
         print(f"[BLOCK] run: {exc.message}", file=sys.stderr)
         print(exc.hint, file=sys.stderr)

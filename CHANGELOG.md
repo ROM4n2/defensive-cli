@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Live progress heartbeat: `dfs-cli run` drains child stdout/stderr concurrently in chunks (including partial lines without a trailing newline) and prints a `[RUN] <command> still running (elapsed Ns, last output Ms ago: "<latest output>")` line to stderr every 10 seconds, or `no output yet` before any output, so long suites are no longer silent and a stalled or hanging engine shows its latest output and how long it has been quiet. Short runs keep their existing output; exit codes, tail printing, empty-run detection, receipts, and the `[BLOCK]`/`[NEXT]` contract are unchanged.
+
+- Opt-in shard resume: with `[tests] resume = true`, bare `dfs-cli run` shards pytest suites by test file and Go suites by packages with tests. Passing shards are checkpointed in `<git-dir>/dfs-run-progress.json` keyed by tree hash and effective command; after a timeout the next run skips completed shards and continues, writes the Stop receipt only once every shard is covered, and clears progress. Tree or command changes invalidate progress.
+
+- Soft timeout: `[tests] run_timeout_s` bounds the whole `run` (including shard discovery). On expiry the current child is terminated, completed shard progress is preserved, and stderr reports completed/pending shard lists plus the `[BLOCK]`/`[NEXT]` lines for the next resume run.
+
+### Documentation
+
+- Document that the progress heartbeat does not prevent hard caller timeouts and that agents should raise the shell tool timeout for full suites that may exceed the default.
+
 ## v4.3.4 (2026-12-20)
 
 ### Fixed

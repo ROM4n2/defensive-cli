@@ -93,6 +93,16 @@ This migrates the old command in project settings without changing other hooks o
 
 `dfs-cli run` and `dfs-cli run --acceptance` are non-interactive: child commands see EOF on stdin and do not receive piped input from the caller. Pass test or acceptance data through files or arguments, and make acceptance commands exit nonzero when required input is missing rather than passing without checks.
 
+During long runs, `dfs-cli run` emits a heartbeat line to stderr every 10 seconds with the latest engine output and its silence duration (`[RUN] <command> still running (elapsed Ns, last output Ms ago: "<latest output>")`, or `no output yet`); partial output without a trailing newline is tracked as well, so a stalled suite shows where it stopped and how long it has been quiet. Runs shorter than that keep their existing output. The heartbeat provides progress and surviving progress if the caller kills the process, but it does not extend a hard caller timeout: if the full suite can exceed an agent shell tool's default timeout (for example 120 seconds), pass a larger timeout explicitly or use a scoped target / `fast_command` during iteration.
+
+### Optional shard resume and soft timeout for long suites
+
+With `[tests] resume = true` in `.dfs.toml`, bare `dfs-cli run` splits a pytest suite by test file (from collection or the diff-derived changed test files) and a Go suite by packages that actually contain test files. Each passing shard is checkpointed immediately to `<git-dir>/dfs-run-progress.json`, bound to the current worktree tree hash and effective test command. After a caller hard timeout kills the process, the next bare `dfs-cli run` on the same tree and command skips completed shards and runs only the rest; a Stop receipt is written only after every shard is covered, and the progress file is cleared. Any tree or test-command change invalidates old progress. `resume` is disabled by default and does not apply to `fast_command`, targeted runs, or `--acceptance`.
+
+`run_timeout_s` sets a soft wall-clock budget for the whole `run` (in seconds, including discovery/collection; unset or `0` disables it). When it expires, `dfs-cli` terminates the current child, keeps the progress of completed shards, and prints completed/pending shard lists plus the `[BLOCK]`/`[NEXT]` lines to stderr; the next bare `dfs-cli run` resumes the remaining shards. A caller hard timeout can still kill the process first, in which case resume relies on the progress written incrementally as each shard completes; keep `run_timeout_s` below the caller timeout.
+
+Like the local receipt, resume binds only the worktree and command: it does not prove the environment is unchanged, that tests have no cross-file state dependencies, or that the whole suite passed in one process. A single shard that exceeds the budget still cannot finish, so split large test files or raise `run_timeout_s`. CI should still run the full suite independently.
+
 ### Optional repository acceptance receipt
 
 Add `acceptance_command = ["python", "scripts/run_acceptance.py"]` under `[tests]` in `.dfs.toml`,
@@ -117,6 +127,8 @@ Without the file, detected defaults apply.
 command = ["pytest", "-q"]
 fast_command = ["pytest", "-q", "-x"]       # optional fast layer for `run` with no target;
                                              # otherwise changed test files are derived from the diff
+resume = true                               # optional: shard bare runs by pytest file / Go package (default false)
+run_timeout_s = 90                          # optional: soft budget in seconds for the whole run (0/unset disables)
 
 [gate]
 protected_paths = [".github/workflows/**", ".dfs.toml", ".githooks/**", ".git/hooks/**"]
@@ -168,6 +180,8 @@ the directory and tracks no entries there. Other ignored paths are not newly exc
 
 - It lives inside the Git directory (`.git/` for a normal checkout, the per-worktree dir otherwise):
   nothing to ignore, nothing to clean.
+- When shard resume is enabled, completed shard progress lives beside it in `dfs-run-progress.json`
+  and is cleared after a verified run.
 - Each `git worktree` gets its own receipt, so parallel checkouts never overwrite each other.
 - When the worktree has no changes vs `HEAD` (untracked, non-ignored files included), `stop` passes
   silently — a read-only or Q&A turn is never blocked.
