@@ -10,6 +10,7 @@ Two hard rules keep this honest:
 from __future__ import annotations
 
 import datetime
+from dataclasses import replace
 import os
 import pathlib
 import re
@@ -19,6 +20,7 @@ import sys
 from .common import gitops
 from .config import Config, ConfigError, engine_for, load_config
 from .state import acceptance_key, record_pass
+from .subprojects import eligible, has_root_marker
 
 TAIL_LINES = 40
 _FORBIDDEN_TARGET_CHARS = frozenset(";|&$><`\n\r\t")
@@ -226,6 +228,28 @@ def _go_suite_invocations(
     return invocations
 
 
+def _rootless_go(
+    cfg: Config, root: pathlib.Path, target: str | None, base: pathlib.Path | None,
+) -> Config:
+    """Keep ordinary runs off the discovery path; a scoped Go target needs only its ancestors."""
+    if cfg.test_command_explicit or cfg.fast_command or has_root_marker(root):
+        return cfg
+    if target is None:
+        raise RunError(
+            "no root test manifest or configured test command.",
+            "[NEXT] run `dfs-cli run --discover` to inspect subprojects, then set [tests].command in .dfs.toml.",
+        )
+    try:
+        label, _, module = _go_plan_target(root, target, base)
+    except RunError:
+        return cfg  # The original target validator reports the error.
+    if module == root.resolve() or not eligible(module.relative_to(root.resolve()).parts):
+        return cfg
+    if (module / "go.mod").is_symlink() or not (root / label.removesuffix("/...")).is_dir():
+        return cfg
+    return replace(cfg, test_command=("go", "test", "./..."))
+
+
 def _spawn_env(argv: list[str], root: pathlib.Path) -> dict[str, str] | None:
     """Include `src/` on PYTHONPATH for pytest runs in src-layout repositories."""
     if engine_for(argv) != "pytest":
@@ -428,6 +452,7 @@ def run(
             argv, label, record_receipt = _plan_acceptance(cfg, target)
             invocations = [(argv, "")]
         else:
+            cfg = _rootless_go(cfg, root, target, base)
             argv, label, record_receipt = _plan(cfg, root, target, base=base)
             invocations = _go_suite_invocations(cfg, root, argv, target)
         initial_tree = _snapshot(root)

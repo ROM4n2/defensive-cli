@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Without a root test manifest or an explicit test command, bare `dfs-cli run` now asks you to configure `[tests].command` immediately. Use `dfs-cli run --discover` for a read-only, bounded manifest scan; scoped Go paths resolve their nearest module without a full-suite receipt.
+
 ## v4.3.3 (2026-12-20)
 
 ### Fixed

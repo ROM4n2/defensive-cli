@@ -14,6 +14,7 @@ from .common.report import configure_stdio
 from .config import ConfigError
 from .handoff.commands import cmd_handoff_rotate, cmd_handoff_verify
 from .install import InstallError
+from .subprojects import DiscoveryError, discover
 
 
 class UsageError(Exception):
@@ -38,6 +39,7 @@ def _add_run_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) ->
     p = sub.add_parser("run", help="Run the locked test engine and issue a tree-hash receipt")
     p.add_argument("target", nargs="?", help="Test file, directory, or package path (optional)")
     p.add_argument("--acceptance", action="store_true", help="Run the configured repository acceptance command")
+    p.add_argument("--discover", action="store_true", help="List nested test manifests without executing tests or writing receipts")
     p.set_defaults(func=_cmd_run)
 
 
@@ -111,8 +113,29 @@ def _cmd_run(args: argparse.Namespace) -> int:
     # `run`'s positional argument is a test path, so the root comes from -C / the Git toplevel;
     # an explicit -C subdirectory still anchors relative target paths.
     root = check.resolve_root(args.global_cwd)
+    if args.discover:
+        if target is not None or args.acceptance:
+            raise UsageError("--discover cannot be combined with a target or --acceptance")
+        return _cmd_discover(root)
     base = check.resolve_target_base(args.global_cwd, root)
     return runner.run(root, target or None, acceptance=args.acceptance, base=base)
+
+
+def _cmd_discover(root: pathlib.Path) -> int:
+    try:
+        candidates = discover(root)
+    except DiscoveryError as exc:
+        print(f"[BLOCK] discover: {exc}", file=sys.stderr)
+        print("[NEXT] set [tests].command in .dfs.toml for the intended suite(s).", file=sys.stderr)
+        return 1
+    if candidates:
+        print("Nested test project candidates (no tests executed):")
+        for path, engine in candidates:
+            print(f"  {path.relative_to(root.resolve()).as_posix()} ({engine})")
+    else:
+        print("No eligible nested test manifests found (no tests executed).")
+    print("[NEXT] set [tests].command in .dfs.toml for the intended suite(s).")
+    return 0
 
 
 def _cmd_check(args: argparse.Namespace) -> int:

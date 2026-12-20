@@ -98,6 +98,7 @@ class Config:
     leak_extra_patterns: tuple[str, ...] = field(default=())
     source: str = "defaults"
     acceptance_command: tuple[str, ...] | None = None
+    test_command_explicit: bool = False
 
     @property
     def engine(self) -> str:
@@ -190,7 +191,8 @@ def load_config(root: pathlib.Path) -> Config:
     gate = raw.get("gate") or {}
     leak = raw.get("leak") or {}
 
-    command = _as_str_list(tests.get("command"), "tests.command") or detected
+    explicit_command = _as_str_list(tests.get("command"), "tests.command")
+    command = explicit_command or detected
     if not command:
         raise ConfigError("tests.command must contain at least one element")
     fast = _as_str_list(tests.get("fast_command"), "tests.fast_command")
@@ -205,6 +207,7 @@ def load_config(root: pathlib.Path) -> Config:
     return Config(
         root=root,
         test_command=tuple(command),
+        test_command_explicit=bool(explicit_command),
         fast_command=tuple(fast) if fast else None,
         protected_paths=tuple(protected) if protected is not None else DEFAULT_PROTECTED_PATHS,
         skip_markers=tuple(markers) if markers is not None else DEFAULT_SKIP_MARKERS,
