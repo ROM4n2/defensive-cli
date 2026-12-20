@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v4.4.0 (2026-12-21)
 
 ### Added
 
