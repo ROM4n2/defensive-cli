@@ -89,6 +89,8 @@ dfs-cli check --mode ci
 
 `dfs-cli run` 和 `dfs-cli run --acceptance` 都是非交互命令：子进程从标准输入立即读到 EOF，不会收到调用方的管道输入。测试或验收需要数据时，请通过文件或参数传入；验收缺少必需输入时，入口脚本应返回非零，而不是把空跑当作通过。
 
+长耗时运行期间，`dfs-cli run` 每 10 秒向 stderr 输出一行心跳（`[RUN] <command> still running (elapsed Ns)`）；短于 10 秒的运行输出不变。心跳只能提供进度并被调用方杀掉前的现场，不能延长调用方的硬超时——如果全量套件可能超过 Agent shell 工具的默认超时（例如 120 秒），请在调用时显式调大 timeout，或在迭代阶段使用定向 target / `fast_command`。
+
 ### 可选：仓库验收回执
 
 在 `.dfs.toml` 的 `[tests]` 添加 `acceptance_command = ["python", "scripts/run_acceptance.py"]`，

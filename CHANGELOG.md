@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Live progress heartbeat: `dfs-cli run` streams child stdout/stderr while the test engine runs and prints a `[RUN] <command> still running (elapsed Ns)` line to stderr every 10 seconds, so long suites are no longer silent and partial progress survives a caller timeout. Short runs keep their existing output; exit codes, tail printing, empty-run detection, receipts, and the `[BLOCK]`/`[NEXT]` contract are unchanged.
+
+### Documentation
+
+- Document that the progress heartbeat does not prevent hard caller timeouts and that agents should raise the shell tool timeout for full suites that may exceed the default.
+
 ## v4.3.4 (2026-12-20)
 
 ### Fixed

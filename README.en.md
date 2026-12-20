@@ -93,6 +93,8 @@ This migrates the old command in project settings without changing other hooks o
 
 `dfs-cli run` and `dfs-cli run --acceptance` are non-interactive: child commands see EOF on stdin and do not receive piped input from the caller. Pass test or acceptance data through files or arguments, and make acceptance commands exit nonzero when required input is missing rather than passing without checks.
 
+During long runs, `dfs-cli run` emits a heartbeat line to stderr every 10 seconds (`[RUN] <command> still running (elapsed Ns)`); runs shorter than that keep their existing output. The heartbeat provides progress and surviving progress if the caller kills the process, but it does not extend a hard caller timeout: if the full suite can exceed an agent shell tool's default timeout (for example 120 seconds), pass a larger timeout explicitly or use a scoped target / `fast_command` during iteration.
+
 ### Optional repository acceptance receipt
 
 Add `acceptance_command = ["python", "scripts/run_acceptance.py"]` under `[tests]` in `.dfs.toml`,

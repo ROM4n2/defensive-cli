@@ -16,6 +16,9 @@ import pathlib
 import re
 import subprocess
 import sys
+import threading
+import time
+from typing import IO
 
 from .common import gitops
 from .config import Config, ConfigError, engine_for, load_config
@@ -23,6 +26,8 @@ from .state import acceptance_key, record_pass
 from .subprojects import eligible, has_root_marker
 
 TAIL_LINES = 40
+PROGRESS_INTERVAL_S = 10.0
+_PROGRESS_LABEL_MAX = 80
 _FORBIDDEN_TARGET_CHARS = frozenset(";|&$><`\n\r\t")
 _GO_MODULE_IGNORE_DIRS = frozenset({
     ".git", ".venv", "venv", "node_modules", "vendor", "testdata", "__pycache__", ".pytest_cache",
@@ -271,18 +276,44 @@ def _spawn_env(argv: list[str], root: pathlib.Path) -> dict[str, str] | None:
     return env
 
 
+def _progress_label(argv: list[str]) -> str:
+    """Collapse an argv into one bounded line suitable for a periodic heartbeat."""
+    text = " ".join(" ".join(argv).split())
+    if len(text) > _PROGRESS_LABEL_MAX:
+        text = text[: _PROGRESS_LABEL_MAX - 3].rstrip() + "..."
+    return text
+
+
+def _emit_progress(argv: list[str], elapsed_s: float) -> None:
+    """Announce that a long-running engine is still alive, without touching stdout."""
+    print(
+        f"[RUN] {_progress_label(argv)} still running (elapsed {elapsed_s:.1f}s)",
+        file=sys.stderr,
+        flush=True,
+    )
+
+
+def _pump_stream(stream: IO[str], sink: list[str]) -> None:
+    """Drain a child pipe concurrently so neither stream can fill up and block the engine."""
+    try:
+        for chunk in iter(stream.readline, ""):
+            sink.append(chunk)
+    finally:
+        stream.close()
+
+
 def _spawn(argv: list[str], root: pathlib.Path) -> subprocess.CompletedProcess[str]:
     try:
-        return subprocess.run(
+        proc = subprocess.Popen(
             argv,
             cwd=str(root),
             env=_spawn_env(argv, root),
             stdin=subprocess.DEVNULL,
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
             encoding="utf-8",
             errors="replace",
-            check=False,
         )
     except FileNotFoundError as exc:
         raise RunError(
@@ -294,6 +325,43 @@ def _spawn(argv: list[str], root: pathlib.Path) -> subprocess.CompletedProcess[s
             f"could not start the test engine — {exc}",
             "[NEXT] fix the configured command in .dfs.toml and re-run.",
         ) from exc
+
+    stdout_parts: list[str] = []
+    stderr_parts: list[str] = []
+    assert proc.stdout is not None and proc.stderr is not None
+    readers = (
+        threading.Thread(target=_pump_stream, args=(proc.stdout, stdout_parts), daemon=True),
+        threading.Thread(target=_pump_stream, args=(proc.stderr, stderr_parts), daemon=True),
+    )
+    for reader in readers:
+        reader.start()
+
+    started = time.monotonic()
+    next_tick = PROGRESS_INTERVAL_S
+    try:
+        while True:
+            elapsed = time.monotonic() - started
+            remaining = next_tick - elapsed
+            if remaining > 0:
+                try:
+                    proc.wait(timeout=remaining)
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+            if proc.poll() is not None:
+                break
+            _emit_progress(argv, elapsed)
+            next_tick = elapsed + PROGRESS_INTERVAL_S
+    except BaseException:
+        proc.kill()
+        proc.wait()
+        raise
+    finally:
+        for reader in readers:
+            reader.join()
+    return subprocess.CompletedProcess(
+        argv, proc.returncode, "".join(stdout_parts), "".join(stderr_parts)
+    )
 
 
 def _spawn_all(
