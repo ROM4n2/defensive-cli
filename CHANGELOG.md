@@ -1,12 +1,16 @@
 # Changelog
 
-## Unreleased
+## v4.3.4 (2026-12-20)
 
 ### Fixed
 
 - Full Python structure audits no longer read the root `.dfs/` directory if it is Git-ignored and has no tracked entries. Commit-to-commit audits are unchanged.
 
 - Without a root test manifest or an explicit test command, bare `dfs-cli run` now asks you to configure `[tests].command` immediately. Use `dfs-cli run --discover` for a read-only, bounded manifest scan; scoped Go paths resolve their nearest module without a full-suite receipt.
+
+### Documentation
+
+- Clarify that the Pi adapter's three extra continuations per run are separate from the repository Stop-failure limit; add a native Pi regression for both limits.
 
 ## v4.3.3 (2026-12-20)
 
