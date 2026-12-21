@@ -23,8 +23,10 @@ from typing import IO
 
 from .common import gitops
 from .config import Config, ConfigError, engine_for, load_config
+from .go_reuse import fresh_go_invocations, full_go_command
+from .run_reuse import LastPass, runner_inputs
 from .run_progress import clear_progress, load_progress, save_progress
-from .state import acceptance_key, record_pass
+from .state import acceptance_key, invalidate_pass, load_state, record_pass
 from .subprojects import has_root_marker
 from .test_entry import flat_pytest_command, flat_pytest_entry, is_scoped_go_entry
 
@@ -886,9 +888,47 @@ def _plan_acceptance(cfg: Config, target: str | None) -> tuple[list[str], str, b
     return list(cfg.acceptance_command), "--acceptance", True
 
 
+def _try_reuse(root: pathlib.Path, cached: LastPass, fresh: bool) -> int | None:
+    timestamp = None if fresh else cached.timestamp()
+    if timestamp is not None and _snapshot(root) == cached.tree:
+        record_pass(root, cached.tree, "all", timestamp)
+        print(f"reused: all @ tree {cached.tree[:10]} (not rerun)")
+        return 0
+    return None
+
+
+def _run_with_local_reuse(
+    root: pathlib.Path, cfg: Config, argv: list[str], tree: str, deadline: float | None, *, fresh: bool,
+) -> int | None:
+    if not cfg.reuse_full or cfg.resume or cfg.engine != "go" or not full_go_command(argv):
+        return None
+    if not (root / "go.mod").is_file():
+        return None
+    invocations = fresh_go_invocations(_go_suite_invocations(cfg, root, argv, None))
+    fingerprint = runner_inputs(root, invocations, deadline)
+    if fingerprint is None:
+        return None
+    cached = LastPass.resolve(root, tree, fingerprint)
+    if cached is not None:
+        reused = _try_reuse(root, cached, fresh)
+        if reused is not None:
+            return reused
+        if not cached.discard():
+            cached = None
+    invalidate_pass(root, tree)
+    proc, failed_modules = _spawn_all(invocations, root, deadline=deadline)
+    rc = _verify_and_record(
+        root, proc, invocations[0][0], "all", tree,
+        acceptance=False, engine="go", record_receipt=True, failed_modules=failed_modules,
+    )
+    if rc == 0 and cached and runner_inputs(root, invocations, deadline) == fingerprint:
+        cached.record(load_state(root).verified_at, (proc.stdout or "") + (proc.stderr or ""))
+    return rc
+
+
 def run(
     root: pathlib.Path, target: str | None = None, *, acceptance: bool = False,
-    base: pathlib.Path | None = None,
+    base: pathlib.Path | None = None, fresh: bool = False,
 ) -> int:
     """Execute the locked test template and issue a tree-hash receipt on success."""
     try:
@@ -906,6 +946,10 @@ def run(
             cfg, full = _resolve_entry(cfg, root, target, base)
             argv, label, record_receipt = _plan(cfg, root, target, base=base, full=full)
         initial_tree = _snapshot(root)
+        if target is None and not acceptance and label == "all":
+            result = _run_with_local_reuse(root, cfg, argv, initial_tree, deadline, fresh=fresh)
+            if result is not None:
+                return result
         if _resume_applicable(cfg, target, acceptance, label):
             return _run_resumable(
                 root, cfg, argv, label, record_receipt, initial_tree, deadline

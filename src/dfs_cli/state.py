@@ -91,6 +91,13 @@ def record_pass(
     return state
 
 
+def invalidate_pass(root: pathlib.Path, tree_hash: str) -> None:
+    """Discard an ordinary proof being actively rerun, without touching acceptance."""
+    current = load_state(root)
+    if current.tree_hash == tree_hash:
+        save_state(root, replace(current, tree_hash="", target="", verified_at=""))
+
+
 def record_failure(root: pathlib.Path) -> State:
     """Increment the consecutive-block counter, preserving the last receipt."""
     current = load_state(root)

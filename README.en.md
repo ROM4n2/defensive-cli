@@ -103,6 +103,13 @@ With `[tests] resume = true` in `.dfs.toml`, bare `dfs-cli run` splits a pytest 
 
 Like the local receipt, resume binds only the worktree and command: it does not prove the environment is unchanged, that tests have no cross-file state dependencies, or that the whole suite passed in one process. A single shard that exceeds the budget still cannot finish, so split large test files or raise `run_timeout_s`. CI should still run the full suite independently.
 
+### Reuse the last local full pass (Go only, off by default)
+
+Set `reuse_full = true` under `[tests]` in `.dfs.toml` for a Go suite the repository owner can treat as repeatable. This supports bare runs of `go test ./...` or `go test -count=1 ./...`. A hit prints `reused … (not rerun)` and preserves the original verification time. `dfs-cli run --fresh` bypasses the cache; on a miss the eligible suite runs with Go's own test-result cache disabled.
+
+Only the latest verified full success is stored in each worktree's `<git-dir>/dfs-run-last-pass.json`. Worktree, effective command, Go toolchain or process-environment changes invalidate it. Targets, fast commands, shard resume, acceptance and common CI environments do not reuse it. Uncertain inputs, such as a Go workspace, nonempty GOFLAGS or an external local module replacement, use the normal path. Do not enable reuse for suites that depend on time, external services, ignored files, mutable external inputs or a locally modified Go module cache. Keep independent CI.
+
+
 ### Optional repository acceptance receipt
 
 Add `acceptance_command = ["python", "scripts/run_acceptance.py"]` under `[tests]` in `.dfs.toml`,
