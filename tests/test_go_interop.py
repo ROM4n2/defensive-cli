@@ -871,57 +871,30 @@ def test_claude_hook_json_protocol(cli: str, call, tmp_path: pathlib.Path) -> No
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    "case,needle",
-    [
-        ("dfs_toml", ".dfs.toml"),
-        ("go_mod", "go.mod"),
-        ("package_json", "package.json"),
-        ("flat_pytest", "flat pytest"),
-        ("nested_pyproject", "sub/pyproject.toml"),
-        ("nested_go_mod", "sub/go.mod"),
-    ],
-)
-def test_unsupported_configs_block_with_coverage_gaps(
-    case: str, needle: str, call, tmp_path: pathlib.Path
+@pytest.mark.parametrize("feature", ["resume", "reuse_full"])
+def test_unsupported_config_features_block_run_with_coverage_gaps(
+    feature: str, call, tmp_path: pathlib.Path
 ) -> None:
-    if case == "flat_pytest":
-        repo = init_git_repo(tmp_path / "flat")
-        _write(repo / "test_flat.py", "def test_ok():\n    assert True\n")
-        git(repo, "add", "-A")
-        assert git(repo, "commit", "-m", "chore: flat").returncode == 0
-    else:
-        repo = make_project(tmp_path / case)
-        extra = {
-            "dfs_toml": {".dfs.toml": '[tests]\ncommand = ["pytest", "-q"]\n'},
-            "go_mod": {"go.mod": "module example.com/demo\n\ngo 1.26.0\n"},
-            "package_json": {"package.json": '{"name": "demo"}\n'},
-            "nested_pyproject": {"sub/pyproject.toml": "[tool.pytest.ini_options]\n"},
-            "nested_go_mod": {"sub/go.mod": "module example.com/sub\n\ngo 1.26.0\n"},
-        }[case]
-        for rel, text in extra.items():
-            _write(repo / rel, text)
-        git(repo, "add", "-A")
-        assert git(repo, "commit", "-m", "chore: unsupported config").returncode == 0
-    for args in (["run"], ["check", "--mode", "stop"]):
-        rc, out, err = call("go", ["-C", str(repo), *args])
-        lines = assert_two_line_block(rc, out, err)
-        joined = "\n".join(lines)
-        assert "coverage gap" in joined and needle in joined, joined
-        assert "unsupported" in lines[0]
-        assert not state_file(repo).exists()
+    repo = make_project(tmp_path / feature)
+    _write(
+        repo / ".dfs.toml",
+        f'[tests]\ncommand = ["pytest", "-q"]\n{feature} = true\n',
+    )
+    rc, out, err = call("go", ["-C", str(repo), "run"])
+    lines = assert_two_line_block(rc, out, err)
+    joined = "\n".join(lines)
+    assert "coverage gap" in joined and feature in joined, joined
+    assert "unsupported" in lines[0]
+    assert not state_file(repo).exists()
 
 
 @pytest.mark.parametrize(
     "args,needle",
     [
-        (["run", "--acceptance"], "acceptance"),
-        (["run", "--discover"], "discover"),
         (["run", "--fresh"], "fresh"),
         (["check", "--mode", "pre-commit"], "pre-commit"),
         (["check", "--mode", "ci"], "ci"),
         (["check", "--mode", "pre-push"], "pre-push"),
-        (["check", "--require-acceptance"], "require-acceptance"),
         (["check", "--emit-baseline"], "emit-baseline"),
         (["check", "--mode", "stop", "--only", "leak"], "--only"),
         (["check", "--mode", "stop", "--ratchet-guard"], "ratchet-guard"),
@@ -942,16 +915,16 @@ def test_unsupported_commands_block_with_coverage_gaps(
     assert not state_file(repo).exists()
 
 
-def test_go_hook_unsupported_config_returns_non_retry_json(call, tmp_path: pathlib.Path) -> None:
+def test_go_hook_invalid_config_returns_non_retry_json(call, tmp_path: pathlib.Path) -> None:
     repo = make_project(tmp_path / "repo")
-    _write(repo / "go.mod", "module example.com/demo\n\ngo 1.26.0\n")
+    _write(repo / ".dfs.toml", "[tests\ncommand = 1\n")
     rc, out, err = call(
         "go", ["-C", str(repo), "check", "--mode", "stop", "--claude-hook"]
     )
     assert rc == 0 and err == ""
     reply = json.loads(out)
     assert reply["continue"] is False
-    assert "coverage gap" in reply["stopReason"]
+    assert "not valid TOML" in reply["stopReason"]
     assert "[BLOCK] " in reply["stopReason"] and "\n[NEXT] " in reply["stopReason"]
     assert not state_file(repo).exists()
 

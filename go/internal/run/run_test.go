@@ -2,13 +2,20 @@ package run
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/ROM4n2/defensive-cli/go/internal/git"
+	"github.com/ROM4n2/defensive-cli/go/internal/receipt"
+	"github.com/ROM4n2/defensive-cli/go/internal/storage"
 )
 
 func moduleRoot(t *testing.T) string {
@@ -41,7 +48,7 @@ func buildEngineStub(t *testing.T) string {
 	return exe
 }
 
-func prepareEngineRepo(t *testing.T, stub string) string {
+func initTestRepo(t *testing.T) string {
 	t.Helper()
 	repo := t.TempDir()
 	gitConfig := filepath.Join(t.TempDir(), "gitconfig")
@@ -53,6 +60,12 @@ func prepareEngineRepo(t *testing.T, stub string) string {
 	if combined, err := initCmd.CombinedOutput(); err != nil {
 		t.Fatalf("git init: %v\n%s", err, combined)
 	}
+	return repo
+}
+
+func prepareEngineRepo(t *testing.T, stub string) string {
+	t.Helper()
+	repo := initTestRepo(t)
 	if err := os.WriteFile(filepath.Join(repo, "pytest.ini"), []byte("[pytest]\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -71,6 +84,36 @@ func prepareEngineRepo(t *testing.T, stub string) string {
 		t.Fatal(err)
 	}
 	return repo
+}
+
+func prepareConfigRepo(t *testing.T, tomlBody string) string {
+	t.Helper()
+	repo := initTestRepo(t)
+	if err := os.WriteFile(filepath.Join(repo, ".dfs.toml"), []byte(tomlBody), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return repo
+}
+
+func tomlArray(items ...string) string {
+	encoded, err := json.Marshal(items)
+	if err != nil {
+		panic(err)
+	}
+	return string(encoded)
+}
+
+func readStubArgv(t *testing.T, path string) []string {
+	t.Helper()
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read stub argv: %v", err)
+	}
+	var argv []string
+	if err := json.Unmarshal(body, &argv); err != nil {
+		t.Fatalf("parse stub argv %q: %v", body, err)
+	}
+	return argv
 }
 
 func assertNoReceipt(t *testing.T, repo string) {
@@ -160,4 +203,179 @@ func TestRunTimeoutAndCancelBlockWithoutIssuingReceipt(t *testing.T) {
 		assertNoReceipt(t, repo)
 		assertRunsOnce(t, counter)
 	})
+}
+
+func TestRunFastCommandPreemptsNormalAndRecordsFastReceipt(t *testing.T) {
+	stub := buildEngineStub(t)
+	argvFile := filepath.Join(t.TempDir(), "argv.json")
+	t.Setenv("DFS_ENGINE_STUB_ARGV", argvFile)
+
+	repo := prepareConfigRepo(t, fmt.Sprintf(
+		"[tests]\ncommand = %s\nfast_command = %s\n",
+		tomlArray(stub, "--normal"), tomlArray(stub, "--fast"),
+	))
+	result := Run(Options{ExplicitCwd: repo})
+	if result.Kind != KindVerified || result.ExitCode != 0 || result.Scope != "fast" {
+		t.Fatalf("fast run = %+v, want verified/fast", result)
+	}
+	if got := readStubArgv(t, argvFile); !reflect.DeepEqual(got, []string{"--fast"}) {
+		t.Fatalf("fast argv = %v", got)
+	}
+	gitDir, ok := git.Dir(repo)
+	if !ok {
+		t.Fatal("cannot resolve git dir")
+	}
+	state := storage.Load(filepath.Join(gitDir, storage.StateFileName))
+	if state.Target != "fast" || state.TreeHash == "" {
+		t.Fatalf("fast receipt = %+v", state)
+	}
+
+	normal := prepareConfigRepo(t, fmt.Sprintf("[tests]\ncommand = %s\n", tomlArray(stub, "--normal")))
+	result = Run(Options{ExplicitCwd: normal})
+	if result.Kind != KindVerified || result.Scope != "all" {
+		t.Fatalf("explicit command run = %+v", result)
+	}
+	if got := readStubArgv(t, argvFile); !reflect.DeepEqual(got, []string{"--normal"}) {
+		t.Fatalf("explicit argv = %v", got)
+	}
+	gitDir, _ = git.Dir(normal)
+	if state := storage.Load(filepath.Join(gitDir, storage.StateFileName)); state.Target != "all" {
+		t.Fatalf("explicit receipt = %+v", state)
+	}
+}
+
+func TestRunAcceptanceBindingAndReceiptCases(t *testing.T) {
+	stub := buildEngineStub(t)
+	argvFile := filepath.Join(t.TempDir(), "argv.json")
+	t.Setenv("DFS_ENGINE_STUB_ARGV", argvFile)
+	repo := prepareConfigRepo(t, fmt.Sprintf(
+		"[tests]\ncommand = %s\nacceptance_command = %s\n",
+		tomlArray(stub, "--quick"), tomlArray(stub, "--acceptance"),
+	))
+	result := Run(Options{ExplicitCwd: repo})
+	if result.Kind != KindVerified || result.Scope != "all" {
+		t.Fatalf("quick run = %+v", result)
+	}
+	result = Run(Options{ExplicitCwd: repo, Acceptance: true})
+	if result.Kind != KindVerifiedRepository || result.ExitCode != 0 || result.Scope != "acceptance" {
+		t.Fatalf("acceptance run = %+v", result)
+	}
+	if got := readStubArgv(t, argvFile); !reflect.DeepEqual(got, []string{"--acceptance"}) {
+		t.Fatalf("acceptance argv = %v", got)
+	}
+	gitDir, _ := git.Dir(repo)
+	statePath := filepath.Join(gitDir, storage.StateFileName)
+	state := storage.Load(statePath)
+	tree, ok := git.WorktreeTreeHash(repo)
+	if !ok {
+		t.Fatal("cannot compute tree hash")
+	}
+	expected := receipt.AcceptanceKey(tree, []string{stub, "--acceptance"})
+	if state.Target != "acceptance" || state.AcceptanceKey != expected || state.TreeHash != tree {
+		t.Fatalf("acceptance receipt = %+v, expected key %s", state, expected)
+	}
+	result = Run(Options{ExplicitCwd: repo})
+	if result.Kind != KindVerified || result.Scope != "all" {
+		t.Fatalf("post-acceptance quick run = %+v", result)
+	}
+	if state = storage.Load(statePath); state.AcceptanceKey != expected || state.Target != "all" {
+		t.Fatalf("ordinary run must preserve acceptance key: %+v", state)
+	}
+
+	target := "acceptance"
+	result = Run(Options{ExplicitCwd: repo, Acceptance: true, Target: &target})
+	if result.Kind != KindBlocked || !strings.Contains(result.Reason, "--acceptance cannot be combined with a target") {
+		t.Fatalf("acceptance+target = %+v", result)
+	}
+
+	noAcceptance := prepareConfigRepo(t, fmt.Sprintf("[tests]\ncommand = %s\n", tomlArray(stub)))
+	result = Run(Options{ExplicitCwd: noAcceptance, Acceptance: true})
+	if result.Kind != KindBlocked || result.Reason != "run: no repository acceptance command is configured." ||
+		!strings.Contains(result.Action, "[tests] acceptance_command") {
+		t.Fatalf("missing acceptance command = %+v", result)
+	}
+}
+
+func TestRunAcceptanceZeroCasesDoesNotIssueReceipt(t *testing.T) {
+	stub := buildEngineStub(t)
+	t.Setenv("DFS_ENGINE_STUB_OUTPUT", "no tests ran in 0.01s\n")
+	repo := prepareConfigRepo(t, fmt.Sprintf(
+		"[tests]\ncommand = %s\nacceptance_command = %s\n",
+		tomlArray(stub, "--quick"), tomlArray(stub, "--acceptance"),
+	))
+	result := Run(Options{ExplicitCwd: repo, Acceptance: true})
+	if result.Kind != KindBlocked || !strings.Contains(result.Reason, "zero test cases executed") {
+		t.Fatalf("empty acceptance = %+v", result)
+	}
+	if !strings.Contains(result.Action, "configure a command that runs real checks") {
+		t.Fatalf("empty acceptance action = %q", result.Action)
+	}
+	assertNoReceipt(t, repo)
+}
+
+func TestRunConfigTimeoutWiresSoftTimeout(t *testing.T) {
+	stub := buildEngineStub(t)
+	t.Setenv("DFS_ENGINE_STUB_SLEEP", "30s")
+	repo := prepareConfigRepo(t, fmt.Sprintf(
+		"[tests]\ncommand = %s\nrun_timeout_s = 1\n", tomlArray(stub),
+	))
+	result := Run(Options{ExplicitCwd: repo})
+	if result.Kind != KindBlocked || !strings.Contains(result.Reason, "soft timeout after 1s") {
+		t.Fatalf("config timeout = %+v", result)
+	}
+	if !strings.Contains(result.Action, "[tests].run_timeout_s") {
+		t.Fatalf("config timeout action = %q", result.Action)
+	}
+	assertNoReceipt(t, repo)
+}
+
+func TestRunConfigErrorsAndUnsupportedResume(t *testing.T) {
+	stub := buildEngineStub(t)
+	cases := []struct {
+		name     string
+		tomlBody string
+		reason   string
+		action   string
+	}{
+		{
+			name: "invalid-toml", tomlBody: "[tests\ncommand = 1\n",
+			reason: "not valid TOML", action: "fix .dfs.toml so it parses, then re-run `dfs-cli run`.",
+		},
+		{
+			name: "unknown-section", tomlBody: "[run]\ncommand = [\"pytest\"]\n",
+			reason: "unknown section [run] in .dfs.toml (did you mean [tests]?)",
+			action: "fix .dfs.toml so it parses, then re-run `dfs-cli run`.",
+		},
+		{
+			name:     "resume-unsupported",
+			tomlBody: fmt.Sprintf("[tests]\ncommand = %s\nresume = true\n", tomlArray(stub)),
+			reason:   "unsupported input .dfs.toml [tests].resume", action: "coverage gap",
+		},
+		{
+			name:     "reuse-unsupported",
+			tomlBody: fmt.Sprintf("[tests]\ncommand = %s\nreuse_full = true\n", tomlArray(stub)),
+			reason:   "unsupported input .dfs.toml [tests].reuse_full", action: "coverage gap",
+		},
+	}
+	for _, item := range cases {
+		t.Run(item.name, func(t *testing.T) {
+			repo := prepareConfigRepo(t, item.tomlBody)
+			counter := filepath.Join(t.TempDir(), "counter.txt")
+			t.Setenv("DFS_ENGINE_STUB_COUNTER", counter)
+			result := Run(Options{ExplicitCwd: repo})
+			if result.Kind != KindBlocked || result.ExitCode != 1 {
+				t.Fatalf("result = %+v, want blocked", result)
+			}
+			if !strings.HasPrefix(result.Reason, "run: ") || !strings.Contains(result.Reason, item.reason) {
+				t.Fatalf("reason = %q, want %q", result.Reason, item.reason)
+			}
+			if !strings.Contains(result.Action, item.action) {
+				t.Fatalf("action = %q, want %q", result.Action, item.action)
+			}
+			if _, err := os.Stat(counter); !os.IsNotExist(err) {
+				t.Fatalf("engine must not run: stat err=%v", err)
+			}
+			assertNoReceipt(t, repo)
+		})
+	}
 }

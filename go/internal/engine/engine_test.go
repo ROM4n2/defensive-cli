@@ -40,6 +40,7 @@ func TestEmptyRunReasonHeuristics(t *testing.T) {
 		{"pytest", "1 xfailed in 0.01s", "every collected test was skipped/deselected"},
 		{"go", "?   pkg [no test files]", "go test found no test files"},
 		{"go", "ok  pkg 0.01s", ""},
+		{"go", "ok  pkg 0.01s\n?   pkg2 [no test files]", ""},
 		{"go", "FAIL\tpkg [build failed]\n?   \tpkg2 [no test files]", ""},
 		{"node", "0 passing (2ms)", "node test runner reported 0 passing"},
 		{"node", "no test specified", "node test runner reported 0 passing"},
