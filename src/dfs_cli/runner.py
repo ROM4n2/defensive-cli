@@ -25,7 +25,8 @@ from .common import gitops
 from .config import Config, ConfigError, engine_for, load_config
 from .run_progress import clear_progress, load_progress, save_progress
 from .state import acceptance_key, record_pass
-from .subprojects import eligible, has_root_marker
+from .subprojects import has_root_marker
+from .test_entry import flat_pytest_command, flat_pytest_entry, is_scoped_go_entry
 
 TAIL_LINES = 40
 PROGRESS_INTERVAL_S = 10.0
@@ -229,7 +230,8 @@ def _changed_test_targets(root: pathlib.Path, cfg: Config) -> list[str]:
 
 
 def _plan(
-    cfg: Config, root: pathlib.Path, target: str | None, *, base: pathlib.Path | None = None
+    cfg: Config, root: pathlib.Path, target: str | None, *, base: pathlib.Path | None = None,
+    full: bool = False,
 ) -> tuple[list[str], str, bool]:
     """Choose the argv template, its human-readable label, and whether it records a full-suite receipt."""
     if target:
@@ -241,7 +243,7 @@ def _plan(
         return [*cfg.test_command, label], label, False
     if cfg.fast_command:
         return list(cfg.fast_command), "fast", True
-    derived = _changed_test_targets(root, cfg)
+    derived = [] if full else _changed_test_targets(root, cfg)
     if derived:
         return [*cfg.test_command, *derived], " ".join(derived), True
     return list(cfg.test_command), "all", True
@@ -263,35 +265,33 @@ def _go_suite_invocations(
     return invocations
 
 
-def _rootless_go(
+def _resolve_entry(
     cfg: Config, root: pathlib.Path, target: str | None, base: pathlib.Path | None,
-) -> Config:
-    """Keep ordinary runs off the discovery path; a scoped Go target needs only its ancestors."""
+) -> tuple[Config, bool]:
     if cfg.test_command_explicit or cfg.fast_command or has_root_marker(root):
-        return cfg
-    if target is None:
-        raise RunError(
-            "no root test manifest or configured test command.",
-            "[NEXT] run `dfs-cli run --discover` to inspect subprojects, then set [tests].command in .dfs.toml.",
-        )
-    try:
-        label, _, module = _go_plan_target(root, target, base)
-    except RunError:
-        return cfg  # The original target validator reports the error.
-    if module == root.resolve() or not eligible(module.relative_to(root.resolve()).parts):
-        return cfg
-    if (module / "go.mod").is_symlink() or not (root / label.removesuffix("/...")).is_dir():
-        return cfg
-    return replace(cfg, test_command=("go", "test", "./..."))
+        return cfg, False
+    if target is not None:
+        try:
+            label, _, module = _go_plan_target(root, target, base)
+        except RunError:
+            return cfg, False  # The original target validator reports the error.
+        if is_scoped_go_entry(root, label, module):
+            return replace(cfg, test_command=("go", "test", "./...")), False
+        return cfg, False  # A target cannot issue the flat pytest full-suite receipt.
+    entry = flat_pytest_entry(root)
+    if not entry.found:
+        raise RunError(entry.reason, "[NEXT] " + entry.next_action)
+    return replace(cfg, test_command=flat_pytest_command(cfg.test_command)), True
 
 
 def _spawn_env(argv: list[str], root: pathlib.Path) -> dict[str, str] | None:
     """Include `src/` on PYTHONPATH for pytest runs in src-layout repositories."""
     if engine_for(argv) != "pytest":
         return None
+    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
     src = root / "src"
     if not src.is_dir():
-        return None
+        return env
     src_dir = os.path.realpath(src)
     src_norm = os.path.normcase(src_dir)
     existing = os.environ.get("PYTHONPATH", "")
@@ -300,8 +300,7 @@ def _spawn_env(argv: list[str], root: pathlib.Path) -> dict[str, str] | None:
             continue
         resolved_entry = os.path.realpath(entry if os.path.isabs(entry) else root / entry)
         if os.path.normcase(resolved_entry) == src_norm:
-            return None
-    env = dict(os.environ)
+            return env
     env["PYTHONPATH"] = f"{existing}{os.pathsep}{src_dir}" if existing else src_dir
     return env
 
@@ -904,8 +903,8 @@ def run(
         if acceptance:
             argv, label, record_receipt = _plan_acceptance(cfg, target)
         else:
-            cfg = _rootless_go(cfg, root, target, base)
-            argv, label, record_receipt = _plan(cfg, root, target, base=base)
+            cfg, full = _resolve_entry(cfg, root, target, base)
+            argv, label, record_receipt = _plan(cfg, root, target, base=base, full=full)
         initial_tree = _snapshot(root)
         if _resume_applicable(cfg, target, acceptance, label):
             return _run_resumable(

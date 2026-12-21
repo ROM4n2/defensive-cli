@@ -541,10 +541,16 @@ def test_spawn_env_respects_existing_pythonpath_and_non_pytest(
     assert env_existing["PYTHONPATH"] == f"/custom/override{os.pathsep}{src_str}"
 
     monkeypatch.setenv("PYTHONPATH", src_str)
-    assert _spawn_env(["pytest", "-q"], repo) is None
+    env_unchanged_path = _spawn_env(["pytest", "-q"], repo)
+    assert env_unchanged_path is not None
+    assert env_unchanged_path["PYTHONPATH"] == src_str
+    assert env_unchanged_path["PYTHONDONTWRITEBYTECODE"] == "1"
 
     monkeypatch.setenv("PYTHONPATH", "src")
-    assert _spawn_env(["pytest", "-q"], repo) is None
+    env_unchanged_path = _spawn_env(["pytest", "-q"], repo)
+    assert env_unchanged_path is not None
+    assert env_unchanged_path["PYTHONPATH"] == "src"
+    assert env_unchanged_path["PYTHONDONTWRITEBYTECODE"] == "1"
 
 
 def test_run_closes_child_stdin_to_prevent_interactive_hang(gate_repo: pathlib.Path) -> None:

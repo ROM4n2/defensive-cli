@@ -115,7 +115,7 @@ using your repository's full acceptance entry point. This option runs the reposi
 Acceptance is tied to the worktree and command, not the execution environment or a merge decision.
 Have CI run the repository's acceptance independently rather than trusting an agent's local receipt.
 
-If neither a root test manifest nor an explicit test command exists, bare `dfs-cli run` asks for configuration immediately without scanning subdirectories. Use `dfs-cli run --discover` to list nested candidates without running tests or writing receipts, then set `[tests].command`. A scoped Go path such as `dfs-cli run server/...` tests that module without issuing a full-suite receipt.
+Without a root manifest or an explicit command, bare `dfs-cli run` can still run an unambiguous flat pytest project, such as a root containing `calc.py` and `test_calc.py`. Inference inspects a bounded number of root entries, without scanning subdirectories. Ignored Python files, unrecognized directories or project files, and nonempty `PYTEST_ADDOPTS` prevent inference. This path runs the entire pytest suite rather than the changed-file shortcut. Set `[tests].command` when the scope is unclear. For nested projects, `dfs-cli run --discover` lists candidates without running tests or writing receipts. A scoped Go path such as `dfs-cli run server/...` does not issue a full-suite receipt.
 
 ## Configuration: optional `.dfs.toml`
 
