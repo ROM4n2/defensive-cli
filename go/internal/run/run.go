@@ -3,6 +3,7 @@
 package run
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -20,8 +21,10 @@ import (
 )
 
 type Options struct {
+	Context     context.Context
 	ExplicitCwd string
 	Target      *string
+	Timeout     time.Duration
 }
 
 type Kind int
@@ -58,6 +61,13 @@ func resolveRoot(explicit string) string {
 
 func nowUTC() string {
 	return time.Now().UTC().Format("2006-01-02T15:04:05+00:00")
+}
+
+func formatTimeout(duration time.Duration) string {
+	if duration > 0 && duration%time.Second == 0 {
+		return fmt.Sprintf("%ds", int(duration/time.Second))
+	}
+	return duration.String()
 }
 
 func Run(options Options) Result {
@@ -116,7 +126,13 @@ func Run(options Options) Result {
 	}
 
 	env := engine.SpawnEnv(root, plan.Argv, os.Environ())
-	proc, startErr := process.Run(plan.Argv, root, env)
+	ctx := options.Context
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	proc, startErr := process.Run(ctx, process.Request{
+		Argv: plan.Argv, Dir: root, Env: env, Timeout: options.Timeout,
+	})
 	if startErr != nil {
 		var typed *process.StartError
 		if errors.As(startErr, &typed) && typed.NotFound {
@@ -132,6 +148,34 @@ func Run(options Options) Result {
 	}
 
 	combined := proc.Stdout + proc.Stderr
+	if proc.Outcome == process.OutcomeTimedOut {
+		reason := "run: soft timeout."
+		if options.Timeout > 0 {
+			reason = fmt.Sprintf("run: soft timeout after %s.", formatTimeout(options.Timeout))
+		}
+		if proc.CleanupError != nil {
+			reason += " Process-tree cleanup incomplete: " + proc.CleanupError.Error() + "."
+		}
+		return blockedWithTail(
+			combined,
+			reason,
+			"raise `[tests].run_timeout_s`, use a narrower target or `fast_command`, then re-run `dfs-cli run`.",
+		)
+	}
+	if proc.Outcome == process.OutcomeCanceled {
+		reason := "run: canceled; no new receipt was issued."
+		if proc.CleanupError != nil {
+			reason += " Process-tree cleanup incomplete: " + proc.CleanupError.Error() + "."
+		}
+		return blockedWithTail(combined, reason, "re-run `dfs-cli run` when ready.")
+	}
+	if proc.CleanupError != nil {
+		return blockedWithTail(
+			combined,
+			"run: process-tree cleanup incomplete — "+proc.CleanupError.Error()+".",
+			"check for leftover test processes, then re-run `dfs-cli run`.",
+		)
+	}
 	emptyReason := engine.EmptyRunReason(engine.For(cfg.TestCommand), combined)
 	invocation := "dfs-cli run"
 	if plan.Label != "all" {

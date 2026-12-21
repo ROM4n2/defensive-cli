@@ -3,9 +3,13 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"io"
+	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 
 	"github.com/ROM4n2/defensive-cli/go/internal/check"
 	"github.com/ROM4n2/defensive-cli/go/internal/config"
@@ -128,7 +132,9 @@ func runCommand(explicitCwd string, args []string, stdout, stderr io.Writer) int
 		value := positional[0]
 		target = &value
 	}
-	result := run.Run(run.Options{ExplicitCwd: explicitCwd, Target: target})
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	result := run.Run(run.Options{Context: ctx, ExplicitCwd: explicitCwd, Target: target})
 	if result.Tail != "" {
 		output.Tail(stdout, result.Tail)
 	}
