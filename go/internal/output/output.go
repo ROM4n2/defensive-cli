@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 	"unicode"
 )
 
@@ -51,6 +52,58 @@ func VerifiedRepository(w io.Writer, scope, treeHash string) {
 func Targeted(w io.Writer, scope, treeHash string) {
 	fmt.Fprintf(w, "targeted pass (no stop-gate receipt): %s @ tree %s\n", scope, ShortHash(treeHash))
 	fmt.Fprintln(w, "[NEXT] run bare `dfs-cli run` (without a target path) before ending the turn to record the stop-gate receipt.")
+}
+
+func Reused(w io.Writer, scope, treeHash string) {
+	fmt.Fprintf(w, "reused: %s @ tree %s (not rerun)\n", scope, ShortHash(treeHash))
+}
+
+func ShardSummary(ids []string) string {
+	if len(ids) == 0 {
+		return "none"
+	}
+	return strings.Join(ids, ", ")
+}
+
+func ProgressResumeSkipped(w io.Writer, completed, total int, ids []string) {
+	fmt.Fprintf(w, "[RUN] resume: skipping %d/%d completed shard(s): %s\n", completed, total, ShardSummary(ids))
+}
+
+func ProgressShardPassed(w io.Writer, id string, completed, total int) {
+	fmt.Fprintf(w, "[RUN] shard passed: %s (%d/%d)\n", id, completed, total)
+}
+
+func ProgressShardsCompleted(w io.Writer, completed, total int, ids []string) {
+	fmt.Fprintf(w, "[RUN] completed shards (%d/%d): %s\n", completed, total, ShardSummary(ids))
+}
+
+func ProgressShardsPending(w io.Writer, ids []string) {
+	fmt.Fprintf(w, "[RUN] pending shards (%d): %s\n", len(ids), ShardSummary(ids))
+}
+
+func collapseProgress(text string, limit int) string {
+	collapsed := strings.Join(strings.Fields(text), " ")
+	runes := []rune(collapsed)
+	if len(runes) > limit {
+		collapsed = strings.TrimRightFunc(string(runes[:limit-3]), unicode.IsSpace) + "..."
+	}
+	return collapsed
+}
+
+func ProgressHeartbeat(w io.Writer, argv []string, elapsed, idle time.Duration, lastOutput string, hasOutput bool) {
+	label := collapseProgress(strings.Join(argv, " "), 80)
+	details := fmt.Sprintf("elapsed %.1fs", elapsed.Seconds())
+	excerpt := collapseProgress(lastOutput, 80)
+	if excerpt != "" {
+		seconds := 0.0
+		if hasOutput {
+			seconds = idle.Seconds()
+		}
+		details += fmt.Sprintf(", last output %.1fs ago: \"%s\"", seconds, excerpt)
+	} else {
+		details += ", no output yet"
+	}
+	fmt.Fprintf(w, "[RUN] %s still running (%s)\n", label, details)
 }
 
 func JSONLine(w io.Writer, payload any) error {

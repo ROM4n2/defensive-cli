@@ -78,8 +78,6 @@ var sectionOrder = []string{"tests", "gate", "leak"}
 
 // CoverageGaps is the single list of migration gaps surfaced by unsupported-input blocks.
 var CoverageGaps = []string{
-	".dfs.toml resume/reuse_full",
-	"run --fresh",
 	"other check modes/flags",
 	"install and handoff",
 }

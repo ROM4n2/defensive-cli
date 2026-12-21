@@ -16,6 +16,7 @@ import (
 	"github.com/ROM4n2/defensive-cli/go/internal/git"
 	"github.com/ROM4n2/defensive-cli/go/internal/process"
 	"github.com/ROM4n2/defensive-cli/go/internal/receipt"
+	"github.com/ROM4n2/defensive-cli/go/internal/reuse"
 	"github.com/ROM4n2/defensive-cli/go/internal/storage"
 	"github.com/ROM4n2/defensive-cli/go/internal/testplan"
 )
@@ -27,6 +28,8 @@ type Options struct {
 	Timeout     time.Duration
 	Acceptance  bool
 	Discover    bool
+	Fresh       bool
+	OnProgress  func(ProgressEvent)
 }
 
 type Kind int
@@ -36,7 +39,32 @@ const (
 	KindTargeted
 	KindBlocked
 	KindVerifiedRepository
+	KindReused
 )
+
+type ProgressKind int
+
+const (
+	ProgressResumeSkipped ProgressKind = iota
+	ProgressShardPassed
+	ProgressShardsCompleted
+	ProgressShardsPending
+	ProgressHeartbeat
+)
+
+// ProgressEvent reports live run progress to the interaction layer.
+type ProgressEvent struct {
+	Kind       ProgressKind
+	ShardID    string
+	ShardIDs   []string
+	Completed  int
+	Total      int
+	Argv       []string
+	Elapsed    time.Duration
+	Idle       time.Duration
+	LastOutput string
+	HasOutput  bool
+}
 
 type Result struct {
 	ExitCode int
@@ -96,13 +124,6 @@ func Run(options Options) Result {
 		}
 		return blocked("run: "+err.Error(), action)
 	}
-	if cfg.Resume || cfg.ReuseFull {
-		field := "[tests].resume"
-		if cfg.ReuseFull {
-			field = "[tests].reuse_full"
-		}
-		return blocked("run: "+(&config.UnsupportedError{Input: ".dfs.toml " + field}).Error(), config.CoverageGapAction)
-	}
 	if options.Acceptance && options.Target != nil {
 		return blocked(
 			"run: --acceptance cannot be combined with a target.",
@@ -116,11 +137,14 @@ func Run(options Options) Result {
 	}
 
 	var (
-		plan        testplan.Plan
-		targeted    bool
-		acceptance  = options.Acceptance
-		engineName  string
-		invocations []invocation
+		plan             testplan.Plan
+		targeted         bool
+		acceptance       = options.Acceptance
+		engineName       string
+		invocations      []invocation
+		flatCommand      []string
+		effectiveCommand []string
+		changes          []testplan.Change
 	)
 	if acceptance {
 		if len(cfg.AcceptanceCommand) == 0 {
@@ -136,7 +160,6 @@ func Run(options Options) Result {
 		}
 		engineName = engine.For(plan.Argv)
 	} else {
-		flatCommand := []string(nil)
 		if options.Target == nil && !cfg.TestCommandExplicit && len(cfg.FastCommand) == 0 && !config.HasRootMarker(root) {
 			entry := testplan.FlatPytestEntry(
 				root, os.Getenv("PYTEST_ADDOPTS"),
@@ -154,11 +177,15 @@ func Run(options Options) Result {
 			}
 		}
 		engineName = engine.For(cfg.TestCommand)
+		effectiveCommand = cfg.TestCommand
+		if flatCommand != nil {
+			effectiveCommand = flatCommand
+		}
 		entries, ok := git.StatusEntries(root)
 		if !ok {
 			entries = nil
 		}
-		changes := make([]testplan.Change, 0, len(entries))
+		changes = make([]testplan.Change, 0, len(entries))
 		for _, entry := range entries {
 			changes = append(changes, testplan.Change{Code: entry.Code, Rel: entry.Rel})
 		}
@@ -230,55 +257,17 @@ func Run(options Options) Result {
 		invocationName += " " + plan.Label
 	}
 
-	results := make([]process.Result, 0, len(invocations))
-	for _, inv := range invocations {
-		requestTimeout := time.Duration(0)
-		if timeout > 0 {
-			remaining := time.Until(deadline)
-			if remaining <= 0 {
-				combined := combineResults(results, invocations)
-				return timeoutBlocked(combined, timeout, nil)
-			}
-			requestTimeout = remaining
+	if !acceptance && options.Target == nil && plan.Label == "all" && engineName == "go" && cfg.ReuseFull {
+		if result, handled := runWithLocalReuse(ctx, root, cfg, plan, initialTree, timeout, deadline, invocations, options); handled {
+			return result
 		}
-		env := engine.SpawnEnv(root, inv.Argv, os.Environ())
-		proc, startErr := process.Run(ctx, process.Request{
-			Argv: inv.Argv, Dir: root, Env: env, Timeout: requestTimeout,
-		})
-		if startErr != nil {
-			var typed *process.StartError
-			if errors.As(startErr, &typed) && typed.NotFound {
-				return blocked(
-					fmt.Sprintf("run: test engine '%s' is not on PATH", typed.Argv0),
-					"install it, or fix the configured command in .dfs.toml.",
-				)
-			}
-			return blocked(
-				"run: could not start the test engine — "+startErr.Error(),
-				"fix the configured command in .dfs.toml and re-run.",
-			)
-		}
-		if proc.Outcome == process.OutcomeTimedOut {
-			combined := combineResults(append(results, proc), invocations)
-			return timeoutBlocked(combined, timeout, proc.CleanupError)
-		}
-		if proc.Outcome == process.OutcomeCanceled {
-			combined := combineResults(append(results, proc), invocations)
-			reason := "run: canceled; no new receipt was issued."
-			if proc.CleanupError != nil {
-				reason += " Process-tree cleanup incomplete: " + proc.CleanupError.Error() + "."
-			}
-			return blockedWithTail(combined, reason, "re-run `dfs-cli run` when ready.")
-		}
-		if proc.CleanupError != nil {
-			combined := combineResults(append(results, proc), invocations)
-			return blockedWithTail(
-				combined,
-				"run: process-tree cleanup incomplete — "+proc.CleanupError.Error()+".",
-				"check for leftover test processes, then re-run `dfs-cli run`.",
-			)
-		}
-		results = append(results, proc)
+	}
+	if reuse.ResumeEligible(cfg.Resume, acceptance, options.Target, engineName, plan.Label, len(cfg.FastCommand) > 0) {
+		return runWithResume(ctx, root, plan, initialTree, timeout, deadline, engineName, effectiveCommand, changes, options)
+	}
+	results, failure := executeInvocations(ctx, root, invocations, timeout, deadline, options)
+	if failure != nil {
+		return *failure
 	}
 
 	combined, exitCode, failedModules := aggregateResults(results, invocations)
@@ -328,31 +317,14 @@ func Run(options Options) Result {
 			ExitCode: 0, Kind: KindTargeted, Tail: combined, Scope: plan.Label, TreeHash: initialTree,
 		}
 	case receipt.VerdictRecordPass:
-		gitDir, ok := git.Dir(root)
-		if !ok {
-			return blockedWithTail(
-				combined, "run: cannot resolve the git directory.", "run this from inside a Git repository.",
-			)
-		}
-		statePath := storage.StatePath(gitDir)
-		previous := storage.Load(statePath)
 		accepted := ""
 		target := plan.Label
 		if acceptance {
 			target = "acceptance"
 			accepted = receipt.AcceptanceKey(initialTree, plan.Argv)
 		}
-		proof := receipt.NewPass(initialTree, target, nowUTC(), accepted, previous.AcceptanceKey)
-		record := storage.Record{
-			TreeHash: proof.TreeHash, Target: proof.Target, VerifiedAt: proof.VerifiedAt,
-			FailCount: proof.FailCount, AcceptanceKey: proof.AcceptanceKey,
-		}
-		if saveErr := storage.Save(statePath, record); saveErr != nil {
-			return blockedWithTail(
-				combined,
-				"run: could not save the receipt — "+saveErr.Error(),
-				"check permissions on the Git directory, then re-run `dfs-cli run`.",
-			)
+		if _, failure := recordPass(root, initialTree, target, accepted, combined, nowUTC()); failure != nil {
+			return *failure
 		}
 		kind := KindVerified
 		scope := plan.Label
@@ -366,6 +338,87 @@ func Run(options Options) Result {
 	default:
 		return blockedWithTail(combined, "run: unexpected receipt verdict.", "re-run `dfs-cli run`.")
 	}
+}
+
+func executeInvocations(ctx context.Context, root string, invocations []invocation, timeout time.Duration, deadline time.Time, options Options) ([]process.Result, *Result) {
+	results := make([]process.Result, 0, len(invocations))
+	for _, inv := range invocations {
+		requestTimeout := time.Duration(0)
+		if timeout > 0 {
+			remaining := time.Until(deadline)
+			if remaining <= 0 {
+				result := timeoutBlocked(combineResults(results, invocations), timeout, nil)
+				return nil, &result
+			}
+			requestTimeout = remaining
+		}
+		env := engine.SpawnEnv(root, inv.Argv, os.Environ())
+		request := withHeartbeat(process.Request{
+			Argv: inv.Argv, Dir: root, Env: env, Timeout: requestTimeout,
+		}, options, inv.Argv)
+		proc, startErr := process.Run(ctx, request)
+		if startErr != nil {
+			var typed *process.StartError
+			if errors.As(startErr, &typed) && typed.NotFound {
+				result := blocked(
+					fmt.Sprintf("run: test engine '%s' is not on PATH", typed.Argv0),
+					"install it, or fix the configured command in .dfs.toml.",
+				)
+				return nil, &result
+			}
+			result := blocked(
+				"run: could not start the test engine — "+startErr.Error(),
+				"fix the configured command in .dfs.toml and re-run.",
+			)
+			return nil, &result
+		}
+		if proc.Outcome == process.OutcomeTimedOut {
+			result := timeoutBlocked(combineResults(append(results, proc), invocations), timeout, proc.CleanupError)
+			return nil, &result
+		}
+		if proc.Outcome == process.OutcomeCanceled {
+			reason := "run: canceled; no new receipt was issued."
+			if proc.CleanupError != nil {
+				reason += " Process-tree cleanup incomplete: " + proc.CleanupError.Error() + "."
+			}
+			result := blockedWithTail(combineResults(append(results, proc), invocations), reason, "re-run `dfs-cli run` when ready.")
+			return nil, &result
+		}
+		if proc.CleanupError != nil {
+			result := blockedWithTail(
+				combineResults(append(results, proc), invocations),
+				"run: process-tree cleanup incomplete — "+proc.CleanupError.Error()+".",
+				"check for leftover test processes, then re-run `dfs-cli run`.",
+			)
+			return nil, &result
+		}
+		results = append(results, proc)
+	}
+	return results, nil
+}
+
+func recordPass(root, tree, target, accepted, tail, verifiedAt string) (storage.Record, *Result) {
+	gitDir, ok := git.Dir(root)
+	if !ok {
+		result := blockedWithTail(tail, "run: cannot resolve the git directory.", "run this from inside a Git repository.")
+		return storage.Record{}, &result
+	}
+	statePath := storage.StatePath(gitDir)
+	previous := storage.Load(statePath)
+	proof := receipt.NewPass(tree, target, verifiedAt, accepted, previous.AcceptanceKey)
+	record := storage.Record{
+		TreeHash: proof.TreeHash, Target: proof.Target, VerifiedAt: proof.VerifiedAt,
+		FailCount: proof.FailCount, AcceptanceKey: proof.AcceptanceKey,
+	}
+	if saveErr := storage.Save(statePath, record); saveErr != nil {
+		result := blockedWithTail(
+			tail,
+			"run: could not save the receipt — "+saveErr.Error(),
+			"check permissions on the Git directory, then re-run `dfs-cli run`.",
+		)
+		return storage.Record{}, &result
+	}
+	return record, nil
 }
 
 func timeoutBlocked(combined string, timeout time.Duration, cleanupErr error) Result {

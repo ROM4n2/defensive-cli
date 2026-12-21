@@ -7,10 +7,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"io"
 	"io/fs"
 	"os"
 	"os/exec"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -40,10 +40,21 @@ func (o Outcome) String() string {
 }
 
 type Request struct {
-	Argv    []string
-	Dir     string
-	Env     []string
-	Timeout time.Duration
+	Argv        []string
+	Dir         string
+	Env         []string
+	Timeout     time.Duration
+	Heartbeat   time.Duration
+	OnHeartbeat func(Heartbeat)
+}
+
+// Heartbeat is a periodic liveness snapshot while a child is still running.
+type Heartbeat struct {
+	Argv       []string
+	Elapsed    time.Duration
+	LastOutput string
+	Idle       time.Duration
+	HasOutput  bool
 }
 
 type Result struct {
@@ -85,6 +96,51 @@ func (b *lockedBuffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.buf.String()
+}
+
+type outputTracker struct {
+	mu       sync.Mutex
+	lastLine string
+	partial  string
+	lastAt   time.Time
+}
+
+func (t *outputTracker) record(text string) {
+	if text == "" {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.lastAt = time.Now()
+	t.partial += text
+	for {
+		index := strings.IndexAny(t.partial, "\r\n")
+		if index < 0 {
+			break
+		}
+		line := t.partial[:index]
+		rest := t.partial[index+1:]
+		if t.partial[index] == '\r' && strings.HasPrefix(rest, "\n") {
+			rest = rest[1:]
+		}
+		t.partial = rest
+		if collapsed := strings.Join(strings.Fields(line), " "); collapsed != "" {
+			t.lastLine = collapsed
+		}
+	}
+}
+
+func (t *outputTracker) snapshot(now time.Time) (string, time.Duration, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	current := strings.Join(strings.Fields(t.partial), " ")
+	if current == "" {
+		current = t.lastLine
+	}
+	if t.lastAt.IsZero() {
+		return current, 0, false
+	}
+	return current, now.Sub(t.lastAt), true
 }
 
 func outcomeForContext(parent, run context.Context) Outcome {
@@ -168,17 +224,31 @@ func Run(ctx context.Context, request Request) (Result, error) {
 
 	stdout := &lockedBuffer{}
 	stderr := &lockedBuffer{}
+	tracker := &outputTracker{}
+	drain := func(reader *os.File, sink *lockedBuffer) {
+		buffer := make([]byte, 32*1024)
+		for {
+			count, readErr := reader.Read(buffer)
+			if count > 0 {
+				_, _ = sink.Write(buffer[:count])
+				tracker.record(string(buffer[:count]))
+			}
+			if readErr != nil {
+				return
+			}
+		}
+	}
 	var readers sync.WaitGroup
 	readers.Add(2)
 	go func() {
 		defer readers.Done()
 		defer stdoutR.Close()
-		_, _ = io.Copy(stdout, stdoutR)
+		drain(stdoutR, stdout)
 	}()
 	go func() {
 		defer readers.Done()
 		defer stderrR.Close()
-		_, _ = io.Copy(stderr, stderrR)
+		drain(stderrR, stderr)
 	}()
 	readersDone := make(chan struct{})
 	go func() {
@@ -190,6 +260,13 @@ func Run(ctx context.Context, request Request) (Result, error) {
 	go func() {
 		mainDone <- cmd.Wait()
 	}()
+	started := time.Now()
+	var ticks <-chan time.Time
+	if request.Heartbeat > 0 && request.OnHeartbeat != nil {
+		ticker := time.NewTicker(request.Heartbeat)
+		defer ticker.Stop()
+		ticks = ticker.C
+	}
 	mainExited := false
 	for mainDone != nil || readersDone != nil {
 		select {
@@ -198,6 +275,12 @@ func Run(ctx context.Context, request Request) (Result, error) {
 			mainExited = true
 		case <-readersDone:
 			readersDone = nil
+		case now := <-ticks:
+			lastOutput, idle, hasOutput := tracker.snapshot(now)
+			request.OnHeartbeat(Heartbeat{
+				Argv: append([]string(nil), argv...), Elapsed: time.Since(started),
+				LastOutput: lastOutput, Idle: idle, HasOutput: hasOutput,
+			})
 		case <-runCtx.Done():
 			return finishInterrupted(
 				runCtx, ctx, tree, cmd, mainDone, mainExited, readersDone,

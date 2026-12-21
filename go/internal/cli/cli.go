@@ -105,7 +105,7 @@ func quote(value string) string {
 
 func printHelp(w io.Writer) {
 	fmt.Fprintln(w, "usage: dfs-cli [-C DIR] <run|check|handoff|install> ...")
-	fmt.Fprintln(w, "  run [TARGET] [--acceptance|--discover]  run tests and issue a tree-hash receipt")
+	fmt.Fprintln(w, "  run [TARGET] [--acceptance|--discover|--fresh]  run tests and issue a tree-hash receipt")
 	fmt.Fprintln(w, "  check --mode stop [--claude-hook|--require-acceptance]  progressive gate (Stop)")
 }
 
@@ -114,6 +114,7 @@ func runCommand(explicitCwd string, args []string, stdout, stderr io.Writer) int
 	positional := []string{}
 	acceptance := false
 	discover := false
+	fresh := false
 	for _, arg := range args {
 		switch arg {
 		case "--acceptance":
@@ -123,7 +124,8 @@ func runCommand(explicitCwd string, args []string, stdout, stderr io.Writer) int
 			discover = true
 			continue
 		case "--fresh":
-			return unsupported(stderr, "run --fresh")
+			fresh = true
+			continue
 		case "-h", "--help":
 			printHelp(stdout)
 			return 0
@@ -139,6 +141,9 @@ func runCommand(explicitCwd string, args []string, stdout, stderr io.Writer) int
 	if len(positional) == 1 && positional[0] != "" {
 		value := positional[0]
 		target = &value
+	}
+	if fresh && (target != nil || acceptance || discover) {
+		return usage(stderr, "--fresh requires a bare run without target, --acceptance or --discover")
 	}
 	if discover {
 		if target != nil || acceptance {
@@ -158,6 +163,20 @@ func runCommand(explicitCwd string, args []string, stdout, stderr io.Writer) int
 	defer stop()
 	result := run.Run(run.Options{
 		Context: ctx, ExplicitCwd: explicitCwd, Target: target, Acceptance: acceptance,
+		Fresh: fresh, OnProgress: func(event run.ProgressEvent) {
+			switch event.Kind {
+			case run.ProgressResumeSkipped:
+				output.ProgressResumeSkipped(stderr, event.Completed, event.Total, event.ShardIDs)
+			case run.ProgressShardPassed:
+				output.ProgressShardPassed(stderr, event.ShardID, event.Completed, event.Total)
+			case run.ProgressShardsCompleted:
+				output.ProgressShardsCompleted(stderr, event.Completed, event.Total, event.ShardIDs)
+			case run.ProgressShardsPending:
+				output.ProgressShardsPending(stderr, event.ShardIDs)
+			case run.ProgressHeartbeat:
+				output.ProgressHeartbeat(stderr, event.Argv, event.Elapsed, event.Idle, event.LastOutput, event.HasOutput)
+			}
+		},
 	})
 	if result.Tail != "" {
 		output.Tail(stdout, result.Tail)
@@ -169,6 +188,8 @@ func runCommand(explicitCwd string, args []string, stdout, stderr io.Writer) int
 		output.VerifiedRepository(stdout, result.Scope, result.TreeHash)
 	case run.KindTargeted:
 		output.Targeted(stdout, result.Scope, result.TreeHash)
+	case run.KindReused:
+		output.Reused(stdout, result.Scope, result.TreeHash)
 	case run.KindBlocked:
 		output.Block(stderr, result.Reason, result.Action)
 	}
