@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Optional local reuse of the last verified full Go suite, stored as one JSON record per worktree and bound to the effective inputs. Hits are labeled and `run --fresh` bypasses reuse.
+
 ## v4.4.1 (2026-12-21)
 
 ### Fixed

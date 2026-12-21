@@ -41,6 +41,7 @@ def _add_run_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) ->
     p.add_argument("target", nargs="?", help="Test file, directory, or package path (optional)")
     p.add_argument("--acceptance", action="store_true", help="Run the configured repository acceptance command")
     p.add_argument("--discover", action="store_true", help="Identify flat pytest and nested test entries without executing tests or writing receipts")
+    p.add_argument("--fresh", action="store_true", help="Do not reuse the last full-suite result")
     p.set_defaults(func=_cmd_run)
 
 
@@ -114,12 +115,14 @@ def _cmd_run(args: argparse.Namespace) -> int:
     # `run`'s positional argument is a test path, so the root comes from -C / the Git toplevel;
     # an explicit -C subdirectory still anchors relative target paths.
     root = check.resolve_root(args.global_cwd)
+    if args.fresh and (target is not None or args.acceptance or args.discover):
+        raise UsageError("--fresh requires a bare run without target, --acceptance or --discover")
     if args.discover:
         if target is not None or args.acceptance:
             raise UsageError("--discover cannot be combined with a target or --acceptance")
         return _cmd_discover(root)
     base = check.resolve_target_base(args.global_cwd, root)
-    return runner.run(root, target or None, acceptance=args.acceptance, base=base)
+    return runner.run(root, target or None, acceptance=args.acceptance, base=base, fresh=args.fresh)
 
 
 def _cmd_discover(root: pathlib.Path) -> int:

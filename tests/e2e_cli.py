@@ -291,3 +291,29 @@ def test_go_targeted_run_normalizes_paths_and_preserves_full_receipt(tmp_path: p
     _dfs(repo, "run", "./...", env=env)
     assert json.loads(receipt.read_bytes())["target"] == "./..."
     _dfs(repo, *stop, env=env)
+
+
+def test_go_full_suite_reuse_with_installed_cli(tmp_path: pathlib.Path) -> None:
+    repo = init_git_repo(tmp_path / "reuse repo")
+    root_test, child_test = _go_fixture(repo)
+    _put_go_test(root_test, "demo")
+    _put_go_test(child_test, "nested")
+    (child_test.parent / "go.mod").write_bytes(b"module example.com/child\ngo 1.22\n")
+    write_dfs_toml(repo, command=["go", "test", "./..."], extra="reuse_full = true\n")
+    _assert_exit(git(repo, "add", "-A"))
+    _assert_exit(git(repo, "commit", "-m", "enable full reuse and seed Go modules"))
+    (repo / "note.txt").write_bytes(b"initial uncommitted input\n")
+    env = dict(os.environ, GOENV="off", GOFLAGS="", GOPROXY="off", GOTOOLCHAIN="local", GOWORK="off")
+    for key in ("CI", "GITHUB_ACTIONS", "TF_BUILD", "BUILD_BUILDID"):
+        env.pop(key, None)
+    first = _dfs(repo, "run", env=env, timeout=180)
+    assert "verified: all" in first.stdout
+    assert "example.com/child" in first.stdout
+    receipt = (repo / ".git" / "dfs-state.json").read_bytes()
+    cached = _dfs(repo, "run", env=env)
+    assert "reused: all" in cached.stdout and "not rerun" in cached.stdout
+    assert (repo / ".git" / "dfs-state.json").read_bytes() == receipt
+    _dfs(repo, "check", "--mode", "stop", env=env)
+    (repo / "note.txt").write_bytes(b"uncommitted input\n")
+    assert "verified: all" in _dfs(repo, "run", env=env, timeout=180).stdout
+    assert "verified: all" in _dfs(repo, "run", "--fresh", env=env, timeout=180).stdout

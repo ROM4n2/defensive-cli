@@ -52,6 +52,7 @@ _ALLOWED_SECTION_KEYS: dict[str, frozenset[str]] = {
         "acceptance_command",
         "resume",
         "run_timeout_s",
+        "reuse_full",
     }),
     "gate": frozenset({
         "protected_paths",
@@ -107,6 +108,7 @@ class Config:
     test_command_explicit: bool = False
     resume: bool = False
     run_timeout_s: int = 0
+    reuse_full: bool = False
 
     @property
     def engine(self) -> str:
@@ -246,6 +248,7 @@ def load_config(root: pathlib.Path) -> Config:
         acceptance_command=acceptance,
         resume=bool(resume),
         run_timeout_s=run_timeout if run_timeout is not None else 0,
+        reuse_full=bool(_as_bool(tests.get("reuse_full"), "tests.reuse_full")),
     )
 
 

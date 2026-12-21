@@ -99,6 +99,13 @@ dfs-cli check --mode ci
 
 分片续跑和本地回执一样只绑定工作树与命令，不证明环境未变、测试间没有跨文件状态依赖，也不保证整套测试在同一次进程中通过；单个分片超过超时预算时仍会卡住，需要拆分大测试文件或调大 `run_timeout_s`。CI 仍应独立整跑。
 
+### 本地复用上次全量通过（仅 Go，默认关闭）
+
+在 `.dfs.toml` 的 `[tests]` 下设置 `reuse_full = true`。它只接入裸跑的 `go test ./...` / `go test -count=1 ./...`，并要求仓库自己确认测试可复用。命中显示 `reused … (not rerun)`，保留原验证时间；用 `dfs-cli run --fresh` 重新验证。未命中时重新执行完整套件，不借 Go 自身的测试结果缓存来填这条记录。
+
+仅保存最近一次真正通过的记录，位置是每个 worktree 的 `<git-dir>/dfs-run-last-pass.json`。工作树内容、实际命令、Go 工具链、进程环境变化或记录损坏时不复用。分片续跑、定向、快测、验收和常见 CI 环境不使用这个缓存。外部 workspace、GOFLAGS 或仓外本地替换等无法确认时退回正常流程。依赖时间、外部服务、忽略文件、仓外可变输入或 Go 模块缓存被就地修改的套件不要开启；CI 应继续独立跑。
+
+
 ### 可选：仓库验收回执
 
 在 `.dfs.toml` 的 `[tests]` 添加 `acceptance_command = ["python", "scripts/run_acceptance.py"]`，
