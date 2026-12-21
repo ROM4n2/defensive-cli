@@ -217,17 +217,17 @@ func LineCount(text string) int {
 	count := 0
 	for index := 0; index < len(runes); {
 		count++
+		for index < len(runes) && !isLineBreak(runes[index]) {
+			index++
+		}
+		if index >= len(runes) {
+			break
+		}
 		if runes[index] == '\r' && index+1 < len(runes) && runes[index+1] == '\n' {
 			index += 2
 			continue
 		}
-		if isLineBreak(runes[index]) {
-			index++
-			continue
-		}
-		for index < len(runes) && !isLineBreak(runes[index]) {
-			index++
-		}
+		index++
 	}
 	return count
 }
