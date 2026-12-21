@@ -511,10 +511,11 @@ def test_fast_command_and_acceptance_are_independent(call, tmp_path: pathlib.Pat
 
 def test_acceptance_rejects_targets_empty_runs_and_tree_changes(call, tmp_path: pathlib.Path) -> None:
     quick = _python_snippet("print('1 passed')")
+    acceptance = _python_snippet("print('1 passed')")
     body = (
         "[tests]\n"
         f"command = {_toml_array(quick)}\n"
-        f"acceptance_command = {_toml_array(_python_snippet('print(\"1 passed\")'))}\n"
+        f"acceptance_command = {_toml_array(acceptance)}\n"
     )
     repo = _seed_repo(tmp_path, "acceptance-errors", {".dfs.toml": body})
     for cli in ("go",):
