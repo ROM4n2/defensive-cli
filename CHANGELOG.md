@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Bare `dfs-cli run` recognizes unambiguous flat pytest repositories with root-level test files and no manifest. It runs the entire pytest suite before signing the receipt. Mixed and unknown layouts still require an explicit command; `--discover` remains read-only.
+
 ## v4.4.0 (2026-12-21)
 
 ### Added

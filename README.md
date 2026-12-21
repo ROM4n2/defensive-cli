@@ -111,7 +111,7 @@ dfs-cli check --mode ci
 验收回执只对应当前工作树和验收命令，不证明环境未变、测试被隔离或待合并提交已通过。
 共享仓库合并前，CI 应独立重跑验收，而不是复用 Agent 的本地回执。
 
-根目录没有测试清单也没有显式配置时，裸 `dfs-cli run` 会立即提示配置，不扫描子目录。先运行 `dfs-cli run --discover` 查看候选子项目（只读，不运行测试、不写回执），再设置 `[tests].command`。或用 `dfs-cli run server/...` 验证 Go 子模块；该定向验证不会生成全仓回执。
+没有根级清单或显式命令时，裸 `dfs-cli run` 也能运行明确的扁平 pytest 项目，例如根目录只有 `calc.py` 和 `test_calc.py`。识别只检查有限数量的根目录条目，不递归扫描；Git 忽略的 Python 文件、未知目录、其他工程文件或非空的 `PYTEST_ADDOPTS` 都不会被自动认作全量入口。此路径运行完整 pytest 套件，不使用变更文件捷径。范围不明确时请设置 `[tests].command`。如有子项目，可用 `dfs-cli run --discover` 查看候选（只读，不跑测试、不写回执）；`dfs-cli run server/...` 只验证指定 Go 子模块，不生成全仓回执。
 
 ## 配置：可选 `.dfs.toml`
 

@@ -120,3 +120,22 @@ def test_pi_project_stop_hook(tmp_path: pathlib.Path, scenario: str) -> None:
         assert "attempt 4/10" in verdicts[0]["reason"]
     if scenario == "no_retry":
         assert "1 consecutive blocks" in verdicts[0]["reason"]
+
+
+def test_pi_accepts_zero_config_flat_pytest_receipt(tmp_path: pathlib.Path) -> None:
+    pi = shutil.which("pi")
+    if pi is None:
+        pytest.skip("Pi is not installed; install Pi 1.10 to run this optional native smoke test")
+    repo = init_git_repo(tmp_path / "flat repo")
+    (repo / "calc.py").write_bytes(b"def square(n): return n*n\n")
+    (repo / "test_calc.py").write_bytes(b"from calc import square\ndef test_negative(): assert square(-3) == 9\n")
+    _dfs(repo, "install", "--agent", "pi")
+    calls: list[str] = []
+    _dfs(repo, "run")
+    with _local_provider(calls.append) as url:
+        result = _pi_run(pi, repo, tmp_path / "pi-profile", url)
+    assert result.returncode == 0, result.stdout + result.stderr
+    lines = [line for line in result.stderr.splitlines() if line.startswith(_STATUS_PREFIX)]
+    assert [json.loads(line[len(_STATUS_PREFIX):])["status"] for line in lines] == ["pass"]
+    assert len(calls) == 1
+    assert not (repo / ".dfs.toml").exists()

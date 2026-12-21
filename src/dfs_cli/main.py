@@ -14,7 +14,8 @@ from .common.report import configure_stdio
 from .config import ConfigError
 from .handoff.commands import cmd_handoff_rotate, cmd_handoff_verify
 from .install import InstallError
-from .subprojects import DiscoveryError, discover
+from .subprojects import DiscoveryError, discover, has_root_marker
+from .test_entry import flat_pytest_entry
 
 
 class UsageError(Exception):
@@ -39,7 +40,7 @@ def _add_run_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) ->
     p = sub.add_parser("run", help="Run the locked test engine and issue a tree-hash receipt")
     p.add_argument("target", nargs="?", help="Test file, directory, or package path (optional)")
     p.add_argument("--acceptance", action="store_true", help="Run the configured repository acceptance command")
-    p.add_argument("--discover", action="store_true", help="List nested test manifests without executing tests or writing receipts")
+    p.add_argument("--discover", action="store_true", help="Identify flat pytest and nested test entries without executing tests or writing receipts")
     p.set_defaults(func=_cmd_run)
 
 
@@ -122,6 +123,11 @@ def _cmd_run(args: argparse.Namespace) -> int:
 
 
 def _cmd_discover(root: pathlib.Path) -> int:
+    entry = None if has_root_marker(root) else flat_pytest_entry(root)
+    if entry and entry.found:
+        print("Root entry: flat pytest suite (no tests executed).")
+        print("[NEXT] " + entry.next_action)
+        return 0
     try:
         candidates = discover(root)
     except DiscoveryError as exc:
@@ -134,6 +140,8 @@ def _cmd_discover(root: pathlib.Path) -> int:
             print(f"  {path.relative_to(root.resolve()).as_posix()} ({engine})")
     else:
         print("No eligible nested test manifests found (no tests executed).")
+        if entry:
+            print(f"Root entry: {entry.reason}")
     print("[NEXT] set [tests].command in .dfs.toml for the intended suite(s).")
     return 0
 
