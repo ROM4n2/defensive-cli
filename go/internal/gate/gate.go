@@ -33,6 +33,7 @@ type Input struct {
 	HasTreeHash     bool
 	TreeHash        string
 	ReceiptTree     string
+	EvidenceMatches bool
 	FailCount       int
 	MaxFiles        int
 	MaxChangedLines int
@@ -100,7 +101,7 @@ func Evaluate(input Input) Verdict {
 			"cannot compute the worktree tree hash",
 			"verify `git add -A` / `git write-tree` work in this repository")
 	}
-	if input.ReceiptTree != input.TreeHash {
+	if !input.EvidenceMatches {
 		verified := shortHash(input.ReceiptTree)
 		if verified == "" {
 			verified = "none"
@@ -197,4 +198,36 @@ func NewSkipHits(lines []Line, markers []string) []string {
 		}
 	}
 	return hits
+}
+
+func isLineBreak(char rune) bool {
+	switch char {
+	case '\n', '\r', '\v', '\f', 0x1c, 0x1d, 0x1e, 0x85, 0x2028, 0x2029:
+		return true
+	}
+	return false
+}
+
+// LineCount mirrors Python str.splitlines() length for untracked budget accounting.
+func LineCount(text string) int {
+	if text == "" {
+		return 0
+	}
+	runes := []rune(text)
+	count := 0
+	for index := 0; index < len(runes); {
+		count++
+		if runes[index] == '\r' && index+1 < len(runes) && runes[index+1] == '\n' {
+			index += 2
+			continue
+		}
+		if isLineBreak(runes[index]) {
+			index++
+			continue
+		}
+		for index < len(runes) && !isLineBreak(runes[index]) {
+			index++
+		}
+	}
+	return count
 }

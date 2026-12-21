@@ -76,6 +76,33 @@ func Toplevel(target string) (string, bool) {
 	return ResolveAbs(value), true
 }
 
+// ResolveRoot mirrors resolve_root: explicit -C (or cwd), then the Git toplevel if any.
+func ResolveRoot(explicit string) string {
+	candidate := explicit
+	if candidate == "" {
+		if wd, err := os.Getwd(); err == nil {
+			candidate = wd
+		}
+	}
+	if candidate == "" {
+		return ""
+	}
+	if candidate == "~" || strings.HasPrefix(candidate, "~/") || strings.HasPrefix(candidate, `~\`) {
+		if home, err := os.UserHomeDir(); err == nil {
+			if candidate == "~" {
+				candidate = home
+			} else {
+				candidate = filepath.Join(home, candidate[2:])
+			}
+		}
+	}
+	resolved := ResolveAbs(candidate)
+	if top, ok := Toplevel(resolved); ok {
+		return top
+	}
+	return resolved
+}
+
 func Dir(target string) (string, bool) {
 	out, _, err := text(target, "rev-parse", "--path-format=absolute", "--git-dir")
 	if err != nil || strings.TrimSpace(out) == "" {

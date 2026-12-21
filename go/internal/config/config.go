@@ -78,8 +78,18 @@ type UnsupportedError struct {
 }
 
 func (e *UnsupportedError) Error() string {
-	return fmt.Sprintf("unsupported input %s (not covered in %s)", e.Input, PR1CoverageGapLabel)
+	return fmt.Sprintf("unsupported input %s (not covered in %s: %s)", e.Input, PR1CoverageGapLabel, GapSummary())
 }
+
+func GapSummary() string {
+	return strings.Join(CoverageGaps, ", ")
+}
+
+func UnsupportedCommand(subject string) string {
+	return fmt.Sprintf("unsupported command %s (not covered in %s: %s)", subject, PR1CoverageGapLabel, GapSummary())
+}
+
+const CoverageGapAction = "use dfs-cli v4.5.0 until the listed coverage gaps are implemented."
 
 // Config is the effective PR1 configuration: defaults only, no .dfs.toml decoding yet.
 type Config struct {
@@ -181,6 +191,9 @@ func findNestedManifest(root string) (string, error) {
 			if strings.Count(rel, "/") >= 6 {
 				return filepath.SkipDir
 			}
+			return nil
+		}
+		if !strings.Contains(rel, "/") {
 			return nil
 		}
 		for _, manifest := range nestedManifests {

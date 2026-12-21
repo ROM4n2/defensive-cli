@@ -60,16 +60,6 @@ func NewPass(treeHash, target, verifiedAt, accepted, previousAcceptance string) 
 	return Proof{TreeHash: treeHash, Target: target, VerifiedAt: verifiedAt, AcceptanceKey: key}
 }
 
-func IncrementFailure(proof Proof) Proof {
-	proof.FailCount++
-	return proof
-}
-
-func ResetFailures(proof Proof) Proof {
-	proof.FailCount = 0
-	return proof
-}
-
 func Matches(proof Proof, treeHash string) bool {
 	return proof.TreeHash == treeHash
 }
