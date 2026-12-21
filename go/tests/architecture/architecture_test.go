@@ -51,6 +51,7 @@ func defaultRules() []classRule {
 		{"internal/engine", layerCapability},
 		{"internal/gate", layerCapability},
 		{"internal/receipt", layerCapability},
+		{"internal/reuse", layerCapability},
 		{"internal/config", layerInfrastructure},
 		{"internal/git", layerInfrastructure},
 		{"internal/process", layerInfrastructure},

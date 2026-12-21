@@ -867,31 +867,13 @@ def test_claude_hook_json_protocol(cli: str, call, tmp_path: pathlib.Path) -> No
 
 
 # ---------------------------------------------------------------------------
-# 7. Unsupported configs and commands block explicitly with coverage gaps
+# 7. Unsupported commands block explicitly with coverage gaps
 # ---------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize("feature", ["resume", "reuse_full"])
-def test_unsupported_config_features_block_run_with_coverage_gaps(
-    feature: str, call, tmp_path: pathlib.Path
-) -> None:
-    repo = make_project(tmp_path / feature)
-    _write(
-        repo / ".dfs.toml",
-        f'[tests]\ncommand = ["pytest", "-q"]\n{feature} = true\n',
-    )
-    rc, out, err = call("go", ["-C", str(repo), "run"])
-    lines = assert_two_line_block(rc, out, err)
-    joined = "\n".join(lines)
-    assert "coverage gap" in joined and feature in joined, joined
-    assert "unsupported" in lines[0]
-    assert not state_file(repo).exists()
 
 
 @pytest.mark.parametrize(
     "args,needle",
     [
-        (["run", "--fresh"], "fresh"),
         (["check", "--mode", "pre-commit"], "pre-commit"),
         (["check", "--mode", "ci"], "ci"),
         (["check", "--mode", "pre-push"], "pre-push"),

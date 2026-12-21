@@ -329,8 +329,7 @@ func TestRunConfigTimeoutWiresSoftTimeout(t *testing.T) {
 	assertNoReceipt(t, repo)
 }
 
-func TestRunConfigErrorsAndUnsupportedResume(t *testing.T) {
-	stub := buildEngineStub(t)
+func TestRunConfigErrorsBlockWithoutEngine(t *testing.T) {
 	cases := []struct {
 		name     string
 		tomlBody string
@@ -345,16 +344,6 @@ func TestRunConfigErrorsAndUnsupportedResume(t *testing.T) {
 			name: "unknown-section", tomlBody: "[run]\ncommand = [\"pytest\"]\n",
 			reason: "unknown section [run] in .dfs.toml (did you mean [tests]?)",
 			action: "fix .dfs.toml so it parses, then re-run `dfs-cli run`.",
-		},
-		{
-			name:     "resume-unsupported",
-			tomlBody: fmt.Sprintf("[tests]\ncommand = %s\nresume = true\n", tomlArray(stub)),
-			reason:   "unsupported input .dfs.toml [tests].resume", action: "coverage gap",
-		},
-		{
-			name:     "reuse-unsupported",
-			tomlBody: fmt.Sprintf("[tests]\ncommand = %s\nreuse_full = true\n", tomlArray(stub)),
-			reason:   "unsupported input .dfs.toml [tests].reuse_full", action: "coverage gap",
 		},
 	}
 	for _, item := range cases {
