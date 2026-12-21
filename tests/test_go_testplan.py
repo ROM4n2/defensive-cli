@@ -437,6 +437,40 @@ def test_config_gate_overrides_drive_stop_like_oracle(call, tmp_path: pathlib.Pa
 # ---------------------------------------------------------------------------
 
 
+def _fast_acceptance_scenario(cli: str, repo: pathlib.Path, call) -> tuple[str, str]:
+    rc, out, err = _run(cli, repo, call)
+    assert rc == 0, (cli, out, err)
+    assert "fast-ran" in out and "verified: fast @ tree" in out
+    tree = _worktree_tree_hash(repo)
+    assert _read_state(repo)["target"] == "fast"
+
+    rc, out, err = _require_acceptance(cli, repo, call)
+    lines = _assert_two_line_block(rc, out, err)
+    assert lines[0] == "[BLOCK] no acceptance receipt matches this worktree."
+    assert lines[1] == "[NEXT] run `dfs-cli run --acceptance` to execute the repository's acceptance command."
+
+    rc, out, err = _run(cli, repo, call, "--acceptance")
+    assert rc == 0, (cli, out, err)
+    assert "acceptance-ran" in out
+    assert "verified (repository): acceptance @ tree" in out
+    state = _normalized_state(repo)
+    assert state["target"] == "acceptance" and state["tree_hash"] == tree
+    assert len(_read_state(repo)["acceptance_key"]) == 64
+    acceptance_key = _read_state(repo)["acceptance_key"]
+    rc, out, err = _require_acceptance(cli, repo, call)
+    assert rc == 0 and err == ""
+    assert out == f"[PASS] acceptance: current worktree {tree[:10]} has a local acceptance receipt.\n"
+
+    if cli == "go":
+        rc, out, err = _run(cli, repo, call)
+        assert rc == 0 and "fast-ran" in out, (cli, out, err)
+        assert _read_state(repo)["acceptance_key"] == acceptance_key
+        _write(repo / "app.py", "VALUE = 2\n")
+        rc, out, err = _require_acceptance(cli, repo, call)
+        _assert_two_line_block(rc, out, err)
+    return tree, acceptance_key
+
+
 def test_fast_command_and_acceptance_are_independent(call, tmp_path: pathlib.Path) -> None:
     quick = _python_snippet("print('quick-ran')\nprint('1 passed')")
     fast = _python_snippet("print('fast-ran')\nprint('1 passed')")
@@ -447,39 +481,10 @@ def test_fast_command_and_acceptance_are_independent(call, tmp_path: pathlib.Pat
         f"fast_command = {_toml_array(fast)}\n"
         f"acceptance_command = {_toml_array(acceptance)}\n"
     )
-    def run_cli(cli: str) -> None:
+
+    def run_cli(cli: str) -> tuple[str, str]:
         repo = _seed_repo(tmp_path / cli, "repo", {".dfs.toml": body, "app.py": "VALUE = 1\n"})
-        rc, out, err = _run(cli, repo, call)
-        assert rc == 0, (cli, out, err)
-        assert "fast-ran" in out and "verified: fast @ tree" in out
-        tree = _worktree_tree_hash(repo)
-        assert _read_state(repo)["target"] == "fast"
-
-        rc, out, err = _require_acceptance(cli, repo, call)
-        lines = _assert_two_line_block(rc, out, err)
-        assert lines[0] == "[BLOCK] no acceptance receipt matches this worktree."
-        assert lines[1] == "[NEXT] run `dfs-cli run --acceptance` to execute the repository's acceptance command."
-
-        rc, out, err = _run(cli, repo, call, "--acceptance")
-        assert rc == 0, (cli, out, err)
-        assert "acceptance-ran" in out
-        assert "verified (repository): acceptance @ tree" in out
-        state = _normalized_state(repo)
-        assert state["target"] == "acceptance" and state["tree_hash"] == tree
-        assert len(_read_state(repo)["acceptance_key"]) == 64
-        acceptance_key = _read_state(repo)["acceptance_key"]
-        rc, out, err = _require_acceptance(cli, repo, call)
-        assert rc == 0 and err == ""
-        assert out == f"[PASS] acceptance: current worktree {tree[:10]} has a local acceptance receipt.\n"
-
-        if cli == "go":
-            rc, out, err = _run(cli, repo, call)
-            assert rc == 0 and "fast-ran" in out, (cli, out, err)
-            assert _read_state(repo)["acceptance_key"] == acceptance_key
-            _write(repo / "app.py", "VALUE = 2\n")
-            rc, out, err = _require_acceptance(cli, repo, call)
-            _assert_two_line_block(rc, out, err)
-        return tree, acceptance_key
+        return _fast_acceptance_scenario(cli, repo, call)
 
     results = _parallel(run_cli, ["py", "go"])
     assert results[0] == results[1], results
