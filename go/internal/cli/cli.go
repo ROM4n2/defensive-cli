@@ -105,17 +105,25 @@ func quote(value string) string {
 
 func printHelp(w io.Writer) {
 	fmt.Fprintln(w, "usage: dfs-cli [-C DIR] <run|check|handoff|install> ...")
-	fmt.Fprintln(w, "  run [TARGET]                 run tests and issue a tree-hash receipt")
-	fmt.Fprintln(w, "  check --mode stop            progressive gate (Stop)")
+	fmt.Fprintln(w, "  run [TARGET] [--acceptance|--discover]  run tests and issue a tree-hash receipt")
+	fmt.Fprintln(w, "  check --mode stop [--claude-hook|--require-acceptance]  progressive gate (Stop)")
 }
 
 func runCommand(explicitCwd string, args []string, stdout, stderr io.Writer) int {
 	var target *string
 	positional := []string{}
+	acceptance := false
+	discover := false
 	for _, arg := range args {
 		switch arg {
-		case "--acceptance", "--discover", "--fresh":
-			return unsupported(stderr, "run "+arg)
+		case "--acceptance":
+			acceptance = true
+			continue
+		case "--discover":
+			discover = true
+			continue
+		case "--fresh":
+			return unsupported(stderr, "run --fresh")
 		case "-h", "--help":
 			printHelp(stdout)
 			return 0
@@ -132,15 +140,33 @@ func runCommand(explicitCwd string, args []string, stdout, stderr io.Writer) int
 		value := positional[0]
 		target = &value
 	}
+	if discover {
+		if target != nil || acceptance {
+			return usage(stderr, "--discover cannot be combined with a target or --acceptance")
+		}
+		result := run.Discover(run.Options{ExplicitCwd: explicitCwd})
+		if result.ExitCode != 0 {
+			output.Block(stderr, result.Reason, result.Action)
+			return 1
+		}
+		for _, line := range result.Lines {
+			fmt.Fprintln(stdout, line)
+		}
+		return 0
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	result := run.Run(run.Options{Context: ctx, ExplicitCwd: explicitCwd, Target: target})
+	result := run.Run(run.Options{
+		Context: ctx, ExplicitCwd: explicitCwd, Target: target, Acceptance: acceptance,
+	})
 	if result.Tail != "" {
 		output.Tail(stdout, result.Tail)
 	}
 	switch result.Kind {
 	case run.KindVerified:
 		output.Verified(stdout, result.Scope, result.TreeHash)
+	case run.KindVerifiedRepository:
+		output.VerifiedRepository(stdout, result.Scope, result.TreeHash)
 	case run.KindTargeted:
 		output.Targeted(stdout, result.Scope, result.TreeHash)
 	case run.KindBlocked:
@@ -152,6 +178,8 @@ func runCommand(explicitCwd string, args []string, stdout, stderr io.Writer) int
 func checkCommand(explicitCwd string, args []string, stdout, stderr io.Writer) int {
 	mode := "stop"
 	hook := false
+	requireAcceptance := false
+	unsupportedSubject := ""
 	for index := 0; index < len(args); index++ {
 		arg := args[index]
 		switch {
@@ -160,6 +188,8 @@ func checkCommand(explicitCwd string, args []string, stdout, stderr io.Writer) i
 			return 0
 		case arg == "--claude-hook":
 			hook = true
+		case arg == "--require-acceptance":
+			requireAcceptance = true
 		case arg == "--mode":
 			if index+1 >= len(args) {
 				return usage(stderr, "argument --mode: expected one argument")
@@ -174,15 +204,34 @@ func checkCommand(explicitCwd string, args []string, stdout, stderr io.Writer) i
 				subject += " " + args[index+1]
 				index++
 			}
-			return unsupported(stderr, subject)
-		case arg == "--emit-baseline" || arg == "--ratchet-guard" || arg == "--require-acceptance":
-			return unsupported(stderr, "check "+arg)
-		default:
-			if strings.HasPrefix(arg, "-") {
-				return usage(stderr, "unrecognized arguments: "+arg)
+			if unsupportedSubject == "" {
+				unsupportedSubject = subject
 			}
+		case arg == "--emit-baseline" || arg == "--ratchet-guard":
+			if unsupportedSubject == "" {
+				unsupportedSubject = "check " + arg
+			}
+		default:
 			return usage(stderr, "unrecognized arguments: "+arg)
 		}
+	}
+	if requireAcceptance {
+		if mode != "stop" || hook || unsupportedSubject != "" {
+			return usage(stderr, "--require-acceptance is a standalone local receipt check")
+		}
+		result := check.RequireAcceptance(check.Options{ExplicitCwd: explicitCwd})
+		if result.ExitCode == 0 {
+			fmt.Fprintln(stdout, result.Pass)
+			return 0
+		}
+		output.Block(stderr, result.Reason, result.Action)
+		return 1
+	}
+	if hook && (mode != "stop" || unsupportedSubject != "") {
+		return usage(stderr, "--claude-hook is only for the Stop hook")
+	}
+	if unsupportedSubject != "" {
+		return unsupported(stderr, unsupportedSubject)
 	}
 	switch mode {
 	case "stop":

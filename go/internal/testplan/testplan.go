@@ -31,49 +31,74 @@ func (e *TargetError) Error() string {
 const targetHint = "pass a path that exists in the repo, e.g. `dfs-cli run tests/test_api.py`."
 
 func ValidateTarget(root, target, base string) (string, error) {
+	if err := validateTargetSyntax(target); err != nil {
+		return "", err
+	}
+	_, rel, err := resolveRepoTarget(root, target, target, base)
+	if err != nil {
+		return "", err
+	}
+	return rel, nil
+}
+
+func validateTargetSyntax(target string) error {
 	if target == "" || strings.HasPrefix(target, "-") {
-		return "", &TargetError{
+		return &TargetError{
 			Message: fmt.Sprintf("invalid target %s: expected a test file, directory, or package path", pyRepr(target)),
 			Hint:    targetHint,
 		}
 	}
 	if strings.ContainsAny(target, forbiddenTargetChars) {
-		return "", &TargetError{
+		return &TargetError{
 			Message: fmt.Sprintf(
 				"refusing target %s: shell metacharacters are not allowed; pass a plain path", pyRepr(target),
 			),
 			Hint: targetHint,
 		}
 	}
+	return nil
+}
+
+func resolveRepoTarget(root, target, fsPart, base string) (string, string, error) {
 	rootResolved := resolve(root)
 	anchor := rootResolved
 	if base != "" {
 		anchor = resolve(base)
 	}
-	candidate := resolve(filepath.Join(anchor, target))
+	if fsPart == "" {
+		fsPart = "."
+	}
+	if filepath.IsAbs(fsPart) || strings.HasPrefix(fsPart, "/") || strings.HasPrefix(fsPart, "\\") {
+		return "", "", &TargetError{
+			Message: fmt.Sprintf("refusing target %s: outside the repository root", pyRepr(target)),
+			Hint:    targetHint,
+		}
+	}
+	candidate := resolve(filepath.Join(anchor, filepath.FromSlash(fsPart)))
 	rel, err := filepath.Rel(rootResolved, candidate)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return "", &TargetError{
+		return "", "", &TargetError{
 			Message: fmt.Sprintf("refusing target %s: outside the repository root", pyRepr(target)),
 			Hint:    targetHint,
 		}
 	}
 	if _, err := os.Stat(candidate); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return "", &TargetError{
+			return "", "", &TargetError{
 				Message: fmt.Sprintf("target %s does not exist relative to %s", pyRepr(target), anchor),
 				Hint:    targetHint,
 			}
 		}
-		return "", &TargetError{
+		return "", "", &TargetError{
 			Message: fmt.Sprintf("target %s is not a valid path relative to %s", pyRepr(target), anchor),
 			Hint:    targetHint,
 		}
 	}
-	if rel == "." {
-		return ".", nil
+	relSlash := filepath.ToSlash(rel)
+	if relSlash == "." {
+		relSlash = "."
 	}
-	return filepath.ToSlash(rel), nil
+	return candidate, relSlash, nil
 }
 
 func resolve(value string) string {

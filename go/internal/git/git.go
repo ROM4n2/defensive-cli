@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -269,6 +270,33 @@ func splitLines(text string) []string {
 		parts = parts[:len(parts)-1]
 	}
 	return parts
+}
+
+// VisibleFiles verifies Git sees exactly the given sorted root files (not ignored).
+func VisibleFiles(target string, files []string) bool {
+	sorted := append([]string(nil), files...)
+	sort.Strings(sorted)
+	args := []string{"--literal-pathspecs", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--"}
+	args = append(args, sorted...)
+	out, _, err := run(target, nil, args...)
+	if err != nil {
+		return false
+	}
+	visible := make(map[string]struct{})
+	for _, token := range strings.Split(string(out), "\x00") {
+		if token != "" {
+			visible[token] = struct{}{}
+		}
+	}
+	if len(visible) != len(sorted) {
+		return false
+	}
+	for _, name := range sorted {
+		if _, ok := visible[name]; !ok {
+			return false
+		}
+	}
+	return true
 }
 
 func WorktreeTreeHash(target string) (string, bool) {

@@ -25,6 +25,8 @@ type Options struct {
 	ExplicitCwd string
 	Target      *string
 	Timeout     time.Duration
+	Acceptance  bool
+	Discover    bool
 }
 
 type Kind int
@@ -33,6 +35,7 @@ const (
 	KindVerified Kind = iota
 	KindTargeted
 	KindBlocked
+	KindVerifiedRepository
 )
 
 type Result struct {
@@ -70,10 +73,22 @@ func formatTimeout(duration time.Duration) string {
 	return duration.String()
 }
 
+type invocation struct {
+	Argv  []string
+	Label string
+}
+
 func Run(options Options) Result {
 	root := resolveRoot(options.ExplicitCwd)
 	cfg, err := config.Load(root)
 	if err != nil {
+		var cfgErr *config.ConfigError
+		if errors.As(err, &cfgErr) {
+			return blocked(
+				"run: cannot load .dfs.toml — "+err.Error(),
+				"fix .dfs.toml so it parses, then re-run `dfs-cli run`.",
+			)
+		}
 		var unsupported *config.UnsupportedError
 		action := "fix .dfs.toml so it parses, then re-run `dfs-cli run`."
 		if errors.As(err, &unsupported) {
@@ -81,26 +96,64 @@ func Run(options Options) Result {
 		}
 		return blocked("run: "+err.Error(), action)
 	}
+	if cfg.Resume || cfg.ReuseFull {
+		field := "[tests].resume"
+		if cfg.ReuseFull {
+			field = "[tests].reuse_full"
+		}
+		return blocked("run: "+(&config.UnsupportedError{Input: ".dfs.toml " + field}).Error(), config.CoverageGapAction)
+	}
+	if options.Acceptance && options.Target != nil {
+		return blocked(
+			"run: --acceptance cannot be combined with a target.",
+			"run `dfs-cli run --acceptance` without a path.",
+		)
+	}
 
 	base := root
 	if options.ExplicitCwd != "" {
 		base = testplan.TargetBase(options.ExplicitCwd, root)
 	}
 
-	var plan testplan.Plan
-	targeted := false
-	if options.Target != nil {
-		label, targetErr := testplan.ValidateTarget(root, *options.Target, base)
-		if targetErr != nil {
-			var typed *testplan.TargetError
-			if errors.As(targetErr, &typed) {
-				return blocked("run: "+typed.Message, typed.Hint)
-			}
-			return blocked("run: "+targetErr.Error(), "pass a path that exists in the repo.")
+	var (
+		plan        testplan.Plan
+		targeted    bool
+		acceptance  = options.Acceptance
+		engineName  string
+		invocations []invocation
+	)
+	if acceptance {
+		if len(cfg.AcceptanceCommand) == 0 {
+			return blocked(
+				"run: no repository acceptance command is configured.",
+				"configure `[tests] acceptance_command` in .dfs.toml.",
+			)
 		}
-		plan = testplan.TargetPlan(cfg.TestCommand, label)
-		targeted = true
+		plan = testplan.Plan{
+			Argv:          append([]string(nil), cfg.AcceptanceCommand...),
+			Label:         "--acceptance",
+			RecordReceipt: true,
+		}
+		engineName = engine.For(plan.Argv)
 	} else {
+		flatCommand := []string(nil)
+		if options.Target == nil && !cfg.TestCommandExplicit && len(cfg.FastCommand) == 0 && !config.HasRootMarker(root) {
+			entry := testplan.FlatPytestEntry(
+				root, os.Getenv("PYTEST_ADDOPTS"),
+				func(files []string) bool { return git.VisibleFiles(root, files) },
+			)
+			if !entry.Found {
+				return blocked("run: "+entry.Reason, entry.NextAction())
+			}
+			flatCommand = testplan.FlatPytestCommand(cfg.TestCommand)
+		}
+		if options.Target != nil && !cfg.TestCommandExplicit && len(cfg.FastCommand) == 0 && !config.HasRootMarker(root) {
+			scoped, scopedErr := testplan.GoPlanTarget(root, *options.Target, base)
+			if scopedErr == nil && testplan.IsScopedGoEntry(root, scoped.Label, scoped.ModuleDir) {
+				cfg.TestCommand = []string{"go", "test", "./..."}
+			}
+		}
+		engineName = engine.For(cfg.TestCommand)
 		entries, ok := git.StatusEntries(root)
 		if !ok {
 			entries = nil
@@ -109,12 +162,47 @@ func Run(options Options) Result {
 		for _, entry := range entries {
 			changes = append(changes, testplan.Change{Code: entry.Code, Rel: entry.Rel})
 		}
-		engineName := engine.For(cfg.TestCommand)
-		derived := testplan.ChangedTests(changes, engineName, func(rel string) bool {
-			info, statErr := os.Stat(filepath.Join(root, filepath.FromSlash(rel)))
-			return statErr == nil && info.Mode().IsRegular()
+		plan, err = testplan.BuildPlan(testplan.BuildRequest{
+			Root:        root,
+			TestCommand: cfg.TestCommand,
+			FastCommand: cfg.FastCommand,
+			EngineName:  engineName,
+			Target:      options.Target,
+			Base:        base,
+			Changed:     changes,
+			FileExists: func(rel string) bool {
+				info, statErr := os.Stat(filepath.Join(root, filepath.FromSlash(rel)))
+				return statErr == nil && info.Mode().IsRegular()
+			},
+			FlatCommand: flatCommand,
 		})
-		plan = testplan.BarePlan(cfg.TestCommand, derived)
+		if err != nil {
+			var typed *testplan.TargetError
+			if errors.As(err, &typed) {
+				return blocked("run: "+typed.Message, typed.Hint)
+			}
+			return blocked("run: "+err.Error(), "pass a path that exists in the repo.")
+		}
+		targeted = !plan.RecordReceipt
+		if options.Target == nil && len(cfg.FastCommand) == 0 && engineName == "go" {
+			modules := testplan.GoModuleDirs(root)
+			if len(modules) > 1 {
+				invocations = make([]invocation, 0, len(modules))
+				for _, module := range modules {
+					label := ""
+					if rel, relErr := filepath.Rel(root, module); relErr == nil && rel != "." {
+						label = filepath.ToSlash(rel)
+					}
+					invocations = append(invocations, invocation{
+						Argv:  testplan.WithGoDir(plan.Argv, module, root),
+						Label: label,
+					})
+				}
+			}
+		}
+	}
+	if len(invocations) == 0 {
+		invocations = []invocation{{Argv: plan.Argv}}
 	}
 
 	initialTree, ok := git.WorktreeTreeHash(root)
@@ -125,75 +213,96 @@ func Run(options Options) Result {
 		)
 	}
 
-	env := engine.SpawnEnv(root, plan.Argv, os.Environ())
+	timeout := options.Timeout
+	if timeout <= 0 && cfg.RunTimeoutS > 0 {
+		timeout = time.Duration(cfg.RunTimeoutS) * time.Second
+	}
+	var deadline time.Time
+	if timeout > 0 {
+		deadline = time.Now().Add(timeout)
+	}
 	ctx := options.Context
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	proc, startErr := process.Run(ctx, process.Request{
-		Argv: plan.Argv, Dir: root, Env: env, Timeout: options.Timeout,
-	})
-	if startErr != nil {
-		var typed *process.StartError
-		if errors.As(startErr, &typed) && typed.NotFound {
-			return blocked(
-				fmt.Sprintf("run: test engine '%s' is not on PATH", typed.Argv0),
-				"install it, or fix the configured command in .dfs.toml.",
-			)
-		}
-		return blocked(
-			"run: could not start the test engine — "+startErr.Error(),
-			"fix the configured command in .dfs.toml and re-run.",
-		)
+	invocationName := "dfs-cli run"
+	if plan.Label != "all" {
+		invocationName += " " + plan.Label
 	}
 
-	combined := proc.Stdout + proc.Stderr
-	if proc.Outcome == process.OutcomeTimedOut {
-		reason := "run: soft timeout."
-		if options.Timeout > 0 {
-			reason = fmt.Sprintf("run: soft timeout after %s.", formatTimeout(options.Timeout))
+	results := make([]process.Result, 0, len(invocations))
+	for _, inv := range invocations {
+		requestTimeout := time.Duration(0)
+		if timeout > 0 {
+			remaining := time.Until(deadline)
+			if remaining <= 0 {
+				combined := combineResults(results, invocations)
+				return timeoutBlocked(combined, timeout, nil)
+			}
+			requestTimeout = remaining
+		}
+		env := engine.SpawnEnv(root, inv.Argv, os.Environ())
+		proc, startErr := process.Run(ctx, process.Request{
+			Argv: inv.Argv, Dir: root, Env: env, Timeout: requestTimeout,
+		})
+		if startErr != nil {
+			var typed *process.StartError
+			if errors.As(startErr, &typed) && typed.NotFound {
+				return blocked(
+					fmt.Sprintf("run: test engine '%s' is not on PATH", typed.Argv0),
+					"install it, or fix the configured command in .dfs.toml.",
+				)
+			}
+			return blocked(
+				"run: could not start the test engine — "+startErr.Error(),
+				"fix the configured command in .dfs.toml and re-run.",
+			)
+		}
+		if proc.Outcome == process.OutcomeTimedOut {
+			combined := combineResults(append(results, proc), invocations)
+			return timeoutBlocked(combined, timeout, proc.CleanupError)
+		}
+		if proc.Outcome == process.OutcomeCanceled {
+			combined := combineResults(append(results, proc), invocations)
+			reason := "run: canceled; no new receipt was issued."
+			if proc.CleanupError != nil {
+				reason += " Process-tree cleanup incomplete: " + proc.CleanupError.Error() + "."
+			}
+			return blockedWithTail(combined, reason, "re-run `dfs-cli run` when ready.")
 		}
 		if proc.CleanupError != nil {
-			reason += " Process-tree cleanup incomplete: " + proc.CleanupError.Error() + "."
+			combined := combineResults(append(results, proc), invocations)
+			return blockedWithTail(
+				combined,
+				"run: process-tree cleanup incomplete — "+proc.CleanupError.Error()+".",
+				"check for leftover test processes, then re-run `dfs-cli run`.",
+			)
+		}
+		results = append(results, proc)
+	}
+
+	combined, exitCode, failedModules := aggregateResults(results, invocations)
+	emptyReason := engine.EmptyRunReason(engineName, combined)
+	if emptyReason != "" {
+		action := "point the target at real tests; an empty run is not a pass."
+		if acceptance {
+			action = "configure a command that runs real checks; an empty run is not a pass."
+		}
+		return blockedWithTail(
+			combined,
+			fmt.Sprintf("run: zero test cases executed — %s.", emptyReason),
+			action,
+		)
+	}
+	if exitCode != 0 {
+		reason := fmt.Sprintf("run: `%s` exited %d.", strings.Join(plan.Argv, " "), exitCode)
+		if len(failedModules) > 0 {
+			reason = fmt.Sprintf("run: go test failed in module(s): %s (exit %d).", strings.Join(failedModules, ", "), exitCode)
 		}
 		return blockedWithTail(
 			combined,
 			reason,
-			"raise `[tests].run_timeout_s`, use a narrower target or `fast_command`, then re-run `dfs-cli run`.",
-		)
-	}
-	if proc.Outcome == process.OutcomeCanceled {
-		reason := "run: canceled; no new receipt was issued."
-		if proc.CleanupError != nil {
-			reason += " Process-tree cleanup incomplete: " + proc.CleanupError.Error() + "."
-		}
-		return blockedWithTail(combined, reason, "re-run `dfs-cli run` when ready.")
-	}
-	if proc.CleanupError != nil {
-		return blockedWithTail(
-			combined,
-			"run: process-tree cleanup incomplete — "+proc.CleanupError.Error()+".",
-			"check for leftover test processes, then re-run `dfs-cli run`.",
-		)
-	}
-	emptyReason := engine.EmptyRunReason(engine.For(cfg.TestCommand), combined)
-	invocation := "dfs-cli run"
-	if plan.Label != "all" {
-		invocation += " " + plan.Label
-	}
-
-	if emptyReason != "" {
-		return blockedWithTail(
-			combined,
-			fmt.Sprintf("run: zero test cases executed — %s.", emptyReason),
-			"point the target at real tests; an empty run is not a pass.",
-		)
-	}
-	if proc.ExitCode != 0 {
-		return blockedWithTail(
-			combined,
-			fmt.Sprintf("run: `%s` exited %d.", strings.Join(plan.Argv, " "), proc.ExitCode),
-			fmt.Sprintf("fix the failure above, then re-run `%s`.", invocation),
+			fmt.Sprintf("fix the failure above, then re-run `%s`.", invocationName),
 		)
 	}
 
@@ -212,7 +321,7 @@ func Run(options Options) Result {
 		return blockedWithTail(
 			combined,
 			"run: worktree changed while tests were running; no new receipt was issued.",
-			fmt.Sprintf("stop concurrent edits or tracked output writes, then re-run `%s`.", invocation),
+			fmt.Sprintf("stop concurrent edits or tracked output writes, then re-run `%s`.", invocationName),
 		)
 	case receipt.VerdictTargetedPass:
 		return Result{
@@ -227,7 +336,13 @@ func Run(options Options) Result {
 		}
 		statePath := storage.StatePath(gitDir)
 		previous := storage.Load(statePath)
-		proof := receipt.NewPass(initialTree, plan.Label, nowUTC(), "", previous.AcceptanceKey)
+		accepted := ""
+		target := plan.Label
+		if acceptance {
+			target = "acceptance"
+			accepted = receipt.AcceptanceKey(initialTree, plan.Argv)
+		}
+		proof := receipt.NewPass(initialTree, target, nowUTC(), accepted, previous.AcceptanceKey)
 		record := storage.Record{
 			TreeHash: proof.TreeHash, Target: proof.Target, VerifiedAt: proof.VerifiedAt,
 			FailCount: proof.FailCount, AcceptanceKey: proof.AcceptanceKey,
@@ -239,10 +354,99 @@ func Run(options Options) Result {
 				"check permissions on the Git directory, then re-run `dfs-cli run`.",
 			)
 		}
+		kind := KindVerified
+		scope := plan.Label
+		if acceptance {
+			kind = KindVerifiedRepository
+			scope = "acceptance"
+		}
 		return Result{
-			ExitCode: 0, Kind: KindVerified, Tail: combined, Scope: plan.Label, TreeHash: initialTree,
+			ExitCode: 0, Kind: kind, Tail: combined, Scope: scope, TreeHash: initialTree,
 		}
 	default:
 		return blockedWithTail(combined, "run: unexpected receipt verdict.", "re-run `dfs-cli run`.")
 	}
+}
+
+func timeoutBlocked(combined string, timeout time.Duration, cleanupErr error) Result {
+	reason := "run: soft timeout."
+	if timeout > 0 {
+		reason = fmt.Sprintf("run: soft timeout after %s.", formatTimeout(timeout))
+	}
+	if cleanupErr != nil {
+		reason += " Process-tree cleanup incomplete: " + cleanupErr.Error() + "."
+	}
+	return blockedWithTail(
+		combined,
+		reason,
+		"raise `[tests].run_timeout_s`, use a narrower target or `fast_command`, then re-run `dfs-cli run`.",
+	)
+}
+
+func combineResults(results []process.Result, invocations []invocation) string {
+	if len(results) == 0 {
+		return ""
+	}
+	if len(invocations) == 1 && len(results) == 1 {
+		return results[0].Stdout + results[0].Stderr
+	}
+	var stdout strings.Builder
+	var stderr strings.Builder
+	for index, proc := range results {
+		label := "."
+		if index < len(invocations) && invocations[index].Label != "" {
+			label = invocations[index].Label
+		}
+		header := fmt.Sprintf("== go module %s ==\n", label)
+		stdout.WriteString(header)
+		stdout.WriteString(proc.Stdout)
+		if proc.Stderr != "" {
+			stderr.WriteString(header)
+			stderr.WriteString(proc.Stderr)
+		}
+	}
+	return stdout.String() + stderr.String()
+}
+
+func aggregateResults(results []process.Result, invocations []invocation) (string, int, []string) {
+	if len(results) == 1 && len(invocations) == 1 {
+		return results[0].Stdout + results[0].Stderr, results[0].ExitCode, nil
+	}
+	passing := make([]int, 0, len(results))
+	failing := make([]int, 0)
+	failedModules := make([]string, 0)
+	exitCode := 0
+	for index, proc := range results {
+		if proc.ExitCode != 0 {
+			failing = append(failing, index)
+			label := "."
+			if index < len(invocations) && invocations[index].Label != "" {
+				label = invocations[index].Label
+			}
+			failedModules = append(failedModules, label)
+			if exitCode == 0 {
+				exitCode = proc.ExitCode
+			}
+		} else {
+			passing = append(passing, index)
+		}
+	}
+	order := append(passing, failing...)
+	var stdout strings.Builder
+	var stderr strings.Builder
+	for _, index := range order {
+		proc := results[index]
+		label := "."
+		if index < len(invocations) && invocations[index].Label != "" {
+			label = invocations[index].Label
+		}
+		header := fmt.Sprintf("== go module %s ==\n", label)
+		stdout.WriteString(header)
+		stdout.WriteString(proc.Stdout)
+		if proc.Stderr != "" {
+			stderr.WriteString(header)
+			stderr.WriteString(proc.Stderr)
+		}
+	}
+	return stdout.String() + stderr.String(), exitCode, failedModules
 }

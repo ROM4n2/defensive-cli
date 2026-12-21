@@ -44,6 +44,10 @@ func Verified(w io.Writer, scope, treeHash string) {
 	fmt.Fprintf(w, "verified: %s @ tree %s\n", scope, ShortHash(treeHash))
 }
 
+func VerifiedRepository(w io.Writer, scope, treeHash string) {
+	fmt.Fprintf(w, "verified (repository): %s @ tree %s\n", scope, ShortHash(treeHash))
+}
+
 func Targeted(w io.Writer, scope, treeHash string) {
 	fmt.Fprintf(w, "targeted pass (no stop-gate receipt): %s @ tree %s\n", scope, ShortHash(treeHash))
 	fmt.Fprintln(w, "[NEXT] run bare `dfs-cli run` (without a target path) before ending the turn to record the stop-gate receipt.")

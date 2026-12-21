@@ -1,9 +1,10 @@
-// Package check orchestrates the check workflow. PR1 supports only the Stop gate;
-// every other mode is rejected by cli with an explicit coverage gap.
+// Package check orchestrates the check workflow. Stop and standalone acceptance
+// verification are supported; other modes are rejected by cli with an explicit coverage gap.
 package check
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -132,4 +133,55 @@ func Stop(options Options) Result {
 		}
 	}
 	return Result{ExitCode: 0, Hook: options.ClaudeHook, Allowed: true}
+}
+
+type AcceptanceResult struct {
+	ExitCode int
+	Pass     string
+	Reason   string
+	Action   string
+}
+
+func acceptanceError(reason, action string) AcceptanceResult {
+	return AcceptanceResult{ExitCode: 1, Reason: reason, Action: action}
+}
+
+// RequireAcceptance verifies the current worktree has a local acceptance receipt bound to it.
+func RequireAcceptance(options Options) AcceptanceResult {
+	root := git.ResolveRoot(options.ExplicitCwd)
+	cfg, err := config.Load(root)
+	if err != nil {
+		action := "fix the input above and re-run `dfs-cli check`."
+		var unsupported *config.UnsupportedError
+		if errors.As(err, &unsupported) {
+			action = config.CoverageGapAction
+		}
+		return acceptanceError(err.Error(), action)
+	}
+	if len(cfg.AcceptanceCommand) == 0 {
+		return acceptanceError(
+			"no repository acceptance command is configured.",
+			"configure `[tests] acceptance_command` in .dfs.toml.",
+		)
+	}
+	treeHash, ok := git.WorktreeTreeHash(root)
+	if !ok {
+		return acceptanceError("cannot compute the worktree tree hash", "fix the input above and re-run `dfs-cli check`.")
+	}
+	statePath := ""
+	if gitDir, hasDir := git.Dir(root); hasDir {
+		statePath = storage.StatePath(gitDir)
+	}
+	previous := storage.Load(statePath)
+	expected := receipt.AcceptanceKey(treeHash, cfg.AcceptanceCommand)
+	if previous.AcceptanceKey != expected {
+		return acceptanceError(
+			"no acceptance receipt matches this worktree.",
+			"run `dfs-cli run --acceptance` to execute the repository's acceptance command.",
+		)
+	}
+	return AcceptanceResult{
+		ExitCode: 0,
+		Pass:     fmt.Sprintf("[PASS] acceptance: current worktree %s has a local acceptance receipt.", treeHash[:10]),
+	}
 }
