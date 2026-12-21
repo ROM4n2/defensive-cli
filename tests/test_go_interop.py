@@ -171,6 +171,10 @@ def clis(oracle_python: pathlib.Path, go_binary: pathlib.Path) -> dict[str, list
 @pytest.fixture
 def call(clis: dict[str, list[str]], tmp_path: pathlib.Path):
     env = _strip_pythonpath(_isolated_git_env())
+    # Pin core.quotePath=false as a user-level Git setting for both CLIs so Unicode
+    # paths exercise product logic rather than ambient global config differences.
+    gitconfig = _write(tmp_path / ".test-gitconfig", "[core]\n\tquotePath = false\n")
+    env["GIT_CONFIG_GLOBAL"] = str(gitconfig)
     env["PATH"] = str(_pytest_bin_dir()) + os.pathsep + env.get("PATH", "")
     env["PYTHONDONTWRITEBYTECODE"] = "1"
 
@@ -434,7 +438,7 @@ def test_new_skip_marker_blocks_and_pragma_exempts(cli: str, call, tmp_path: pat
     rc, out, err = _stop(tracked, cli, call)
     lines = assert_two_line_block(rc, out, err)
     assert lines[0].startswith("[BLOCK] newly added skip marker: tests/test_sample.py:4:")
-    assert "pytest.mark.skipif" in lines[0]
+    assert "'pytest.mark.skip'" in lines[0]
 
 
 @pytest.mark.parametrize("cli", ["py", "go"])
@@ -711,9 +715,45 @@ def test_ignored_and_unicode_paths(cli: str, call, tmp_path: pathlib.Path) -> No
     assert lines[0].startswith("[BLOCK] newly added skip marker: tests/目录/test_skip_uni.py:")
 
 
+def test_go_handles_unicode_paths_with_default_git_quotepath(clis, call, tmp_path: pathlib.Path) -> None:
+    repo = make_project(tmp_path / "repo")
+    env = _strip_pythonpath(_isolated_git_env())
+    env["GIT_CONFIG_GLOBAL"] = os.devnull
+    env["PATH"] = str(_pytest_bin_dir()) + os.pathsep + env.get("PATH", "")
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    _write(repo / "tests" / "目录" / "test_unicode.py", "def test_unicode():\n    assert True\n")
+    proc = subprocess.run(
+        [*clis["go"], "-C", str(repo), "run"],
+        cwd=str(tmp_path),
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    assert proc.returncode == 0, (proc.stdout, proc.stderr)
+    tree = worktree_tree_hash(repo)
+    assert f"verified: tests/目录/test_unicode.py @ tree {tree[:10]}" in proc.stdout
+    _write(repo / "tests" / "目录" / "test_skip_uni.py", "@pytest.mark.skip\ndef test_s():\n    assert True\n")
+    proc = subprocess.run(
+        [*clis["go"], "-C", str(repo), "check", "--mode", "stop"],
+        cwd=str(tmp_path),
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    assert proc.returncode == 1
+    assert "tests/目录/test_skip_uni.py" in proc.stderr
+
+
 @pytest.mark.parametrize("cli", ["py", "go"])
 def test_branch_switch_same_and_different_tree(cli: str, call, tmp_path: pathlib.Path) -> None:
     repo = make_project(tmp_path / "repo")
+    _write(repo / "app.py", "VALUE = 1\n")
     assert _run(repo, cli, call)[0] == 0
     assert git(repo, "checkout", "-b", "feat/same").returncode == 0
     assert _stop(repo, cli, call) == (0, "", "")
