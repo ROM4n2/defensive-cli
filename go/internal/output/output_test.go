@@ -33,3 +33,47 @@ func TestProgressHeartbeatFormattingAndBounds(t *testing.T) {
 		t.Fatalf("excerpt not bounded: %q", got)
 	}
 }
+
+func TestFailureTailKeepsGoTimeoutHeaderWithinBudget(t *testing.T) {
+	header := "panic: test timed out after 100ms\nrunning tests:\n\tTestHang (100ms)\n"
+	text := strings.Repeat("earlier-package\n", 45) + header + strings.Repeat("stack\n", 80) + "FAIL\n"
+	var buffer strings.Builder
+	FailureTail(&buffer, strings.ReplaceAll(text, "\n", "\r\n"))
+	got := buffer.String()
+	for _, want := range []string{"panic: test timed out after 100ms", "running tests:", "TestHang (100ms)", "... (45 earlier line(s) omitted)", "intermediate line(s) omitted", "FAIL\n"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in %q", want, got)
+		}
+	}
+	lines := strings.Split(strings.TrimSuffix(got, "\n"), "\n")
+	contentLines := 0
+	for _, line := range lines {
+		if !strings.HasPrefix(line, "... (") {
+			contentLines++
+		}
+	}
+	if contentLines != TailLines || strings.Count(got, "panic: test timed out") != 1 {
+		t.Fatalf("diagnostic exceeds budget or duplicates panic: %q", got)
+	}
+
+	// The closest possible clipped header still fits without overlap.
+	buffer.Reset()
+	FailureTail(&buffer, header+strings.Repeat("stack\n", 38))
+	if strings.Count(buffer.String(), "panic: test timed out") != 1 || !strings.Contains(buffer.String(), "TestHang") {
+		t.Fatalf("near-boundary header missing or duplicated: %q", buffer.String())
+	}
+}
+
+func TestFailureTailPreservesOrdinaryOutput(t *testing.T) {
+	for _, text := range []string{
+		"", "short error\n", strings.Repeat("noise\n", 100) + "FAIL",
+		strings.Repeat("noise\n", 100) + "panic: test timed out after 100ms\nrunning tests:\n\tTestHang (100ms)\nFAIL",
+	} {
+		var normal, failed strings.Builder
+		Tail(&normal, text)
+		FailureTail(&failed, text)
+		if failed.String() != normal.String() {
+			t.Fatalf("ordinary output changed: got %q want %q", failed.String(), normal.String())
+		}
+	}
+}

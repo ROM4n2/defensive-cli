@@ -188,7 +188,11 @@ func runCommand(explicitCwd string, args []string, stdout, stderr io.Writer) int
 		},
 	})
 	if result.Tail != "" {
-		output.Tail(stdout, result.Tail)
+		if result.Kind == run.KindBlocked {
+			output.FailureTail(stdout, result.Tail)
+		} else {
+			output.Tail(stdout, result.Tail)
+		}
 	}
 	switch result.Kind {
 	case run.KindVerified:
