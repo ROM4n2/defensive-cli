@@ -1,0 +1,334 @@
+// Package git owns read-only Git facts: root/git-dir resolution, change entries,
+// budget counts, added lines and the throwaway-index worktree tree hash.
+package git
+
+import (
+	"bytes"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+)
+
+type Entry struct {
+	Code string
+	Rel  string
+}
+
+type AddedLine struct {
+	Rel  string
+	No   int
+	Text string
+}
+
+type Error struct {
+	Op     string
+	Detail string
+}
+
+func (e *Error) Error() string {
+	if e.Detail == "" {
+		return e.Op
+	}
+	return e.Op + ": " + e.Detail
+}
+
+func run(dir string, env []string, args ...string) ([]byte, []byte, error) {
+	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	if env != nil {
+		cmd.Env = env
+	}
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	return stdout.Bytes(), stderr.Bytes(), err
+}
+
+func text(dir string, args ...string) (string, []byte, error) {
+	out, errOut, err := run(dir, nil, args...)
+	return string(out), errOut, err
+}
+
+func ResolveAbs(path string) string {
+	if path == "" {
+		return ""
+	}
+	if resolved, err := filepath.Abs(path); err == nil {
+		path = resolved
+	}
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		path = resolved
+	}
+	return filepath.Clean(path)
+}
+
+func Toplevel(target string) (string, bool) {
+	out, _, err := text(target, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return "", false
+	}
+	value := strings.TrimSpace(out)
+	if value == "" {
+		return "", false
+	}
+	return ResolveAbs(value), true
+}
+
+// ResolveRoot mirrors resolve_root: explicit -C (or cwd), then the Git toplevel if any.
+func ResolveRoot(explicit string) string {
+	candidate := explicit
+	if candidate == "" {
+		if wd, err := os.Getwd(); err == nil {
+			candidate = wd
+		}
+	}
+	if candidate == "" {
+		return ""
+	}
+	if candidate == "~" || strings.HasPrefix(candidate, "~/") || strings.HasPrefix(candidate, `~\`) {
+		if home, err := os.UserHomeDir(); err == nil {
+			if candidate == "~" {
+				candidate = home
+			} else {
+				candidate = filepath.Join(home, candidate[2:])
+			}
+		}
+	}
+	resolved := ResolveAbs(candidate)
+	if top, ok := Toplevel(resolved); ok {
+		return top
+	}
+	return resolved
+}
+
+func Dir(target string) (string, bool) {
+	out, _, err := text(target, "rev-parse", "--path-format=absolute", "--git-dir")
+	if err != nil || strings.TrimSpace(out) == "" {
+		out, _, err = text(target, "rev-parse", "--absolute-git-dir")
+	}
+	if err != nil {
+		return "", false
+	}
+	value := strings.TrimSpace(out)
+	if value == "" {
+		return "", false
+	}
+	return ResolveAbs(value), true
+}
+
+// StatusEntries returns (code, path) for every change vs HEAD including untracked files.
+// NUL-delimited output keeps Unicode paths intact; the second token of a rename is the
+// old path and is skipped so the reported path matches the old single-line contract.
+func StatusEntries(target string) ([]Entry, bool) {
+	out, _, err := text(target, "-c", "core.quotePath=false", "status", "--porcelain", "-z", "-uall")
+	if err != nil {
+		return nil, false
+	}
+	tokens := strings.Split(out, "\x00")
+	entries := make([]Entry, 0, len(tokens))
+	for index := 0; index < len(tokens); index++ {
+		raw := tokens[index]
+		if len(raw) < 4 {
+			continue
+		}
+		code := strings.TrimSpace(raw[:2])
+		if code == "" {
+			code = raw[:2]
+		}
+		rel := raw[3:]
+		if code[0] == 'R' || code[0] == 'C' {
+			index++
+		}
+		rel = strings.ReplaceAll(rel, "\\", "/")
+		rel = strings.Trim(rel, "\"")
+		rel = strings.TrimSpace(rel)
+		for strings.HasPrefix(rel, "./") {
+			rel = rel[2:]
+		}
+		if rel != "" {
+			entries = append(entries, Entry{Code: code, Rel: rel})
+		}
+	}
+	return entries, true
+}
+
+func DiffNumStat(target, rev string) (int, int, int) {
+	out, _, err := text(target, "diff", "--numstat", rev)
+	if err != nil {
+		out, _, err = text(target, "diff", "--numstat", "--cached")
+	}
+	if err != nil {
+		return 0, 0, 0
+	}
+	files, added, deleted := 0, 0, 0
+	for _, line := range splitLines(out) {
+		parts := strings.Split(line, "\t")
+		if len(parts) < 3 {
+			continue
+		}
+		files++
+		if value, convErr := strconv.Atoi(parts[0]); convErr == nil && value >= 0 && isDigits(parts[0]) {
+			added += value
+		}
+		if value, convErr := strconv.Atoi(parts[1]); convErr == nil && value >= 0 && isDigits(parts[1]) {
+			deleted += value
+		}
+	}
+	return files, added, deleted
+}
+
+func isDigits(value string) bool {
+	if value == "" {
+		return false
+	}
+	for _, char := range value {
+		if char < '0' || char > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+type diffCursor struct {
+	file string
+	line int
+}
+
+func consumeDiffLine(raw string, cursor *diffCursor, out *[]AddedLine) {
+	switch {
+	case strings.HasPrefix(raw, "+++ b/"):
+		cursor.file = raw[6:]
+	case strings.HasPrefix(raw, "+++ "):
+		cursor.file = ""
+	case strings.HasPrefix(raw, "@@"):
+		rest := raw
+		if index := strings.Index(raw, "+"); index >= 0 {
+			rest = raw[index+1:]
+		} else {
+			rest = ""
+		}
+		number := rest
+		if index := strings.IndexAny(number, " ,"); index >= 0 {
+			number = number[:index]
+		}
+		if value, err := strconv.Atoi(number); err == nil && value >= 0 {
+			cursor.line = value
+		} else {
+			cursor.line = 0
+		}
+	case strings.HasPrefix(raw, "+") && cursor.file != "":
+		*out = append(*out, AddedLine{Rel: cursor.file, No: cursor.line, Text: raw[1:]})
+		cursor.line++
+	}
+}
+
+func AddedLines(target, rev string) []AddedLine {
+	out, _, err := text(target, "-c", "core.quotePath=false", "diff", "--no-color", "--unified=0", "--no-renames", rev)
+	tracked := []AddedLine{}
+	if err == nil {
+		cursor := diffCursor{}
+		for _, raw := range splitLines(out) {
+			consumeDiffLine(raw, &cursor, &tracked)
+		}
+	}
+	entries, ok := StatusEntries(target)
+	if !ok {
+		return tracked
+	}
+	for _, entry := range entries {
+		if entry.Code != "??" {
+			continue
+		}
+		path := filepath.Join(target, filepath.FromSlash(entry.Rel))
+		info, statErr := os.Stat(path)
+		if statErr != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		body, readErr := os.ReadFile(path)
+		if readErr != nil {
+			continue
+		}
+		clean := strings.ToValidUTF8(string(body), "\uFFFD")
+		for index, line := range splitLines(clean) {
+			tracked = append(tracked, AddedLine{Rel: entry.Rel, No: index + 1, Text: line})
+		}
+	}
+	return tracked
+}
+
+func splitLines(text string) []string {
+	if text == "" {
+		return nil
+	}
+	normalized := strings.ReplaceAll(text, "\r\n", "\n")
+	normalized = strings.ReplaceAll(normalized, "\r", "\n")
+	parts := strings.Split(normalized, "\n")
+	if len(parts) > 0 && parts[len(parts)-1] == "" {
+		parts = parts[:len(parts)-1]
+	}
+	return parts
+}
+
+// VisibleFiles verifies Git sees exactly the given sorted root files (not ignored).
+func VisibleFiles(target string, files []string) bool {
+	sorted := append([]string(nil), files...)
+	sort.Strings(sorted)
+	args := []string{"--literal-pathspecs", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--"}
+	args = append(args, sorted...)
+	out, _, err := run(target, nil, args...)
+	if err != nil {
+		return false
+	}
+	visible := make(map[string]struct{})
+	for _, token := range strings.Split(string(out), "\x00") {
+		if token != "" {
+			visible[token] = struct{}{}
+		}
+	}
+	if len(visible) != len(sorted) {
+		return false
+	}
+	for _, name := range sorted {
+		if _, ok := visible[name]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func WorktreeTreeHash(target string) (string, bool) {
+	tmp, err := os.MkdirTemp("", "dfs-index-")
+	if err != nil {
+		return "", false
+	}
+	defer os.RemoveAll(tmp)
+	indexPath := filepath.Join(tmp, "index")
+	env := withoutEnv(os.Environ(), "GIT_INDEX_FILE")
+	env = append(env, "GIT_INDEX_FILE="+indexPath)
+	if _, _, err := run(target, env, "add", "-A"); err != nil {
+		return "", false
+	}
+	out, _, err := run(target, env, "write-tree")
+	if err != nil {
+		return "", false
+	}
+	tree := strings.TrimSpace(string(out))
+	if tree == "" {
+		return "", false
+	}
+	return tree, true
+}
+
+func withoutEnv(env []string, key string) []string {
+	prefix := key + "="
+	filtered := make([]string, 0, len(env))
+	for _, item := range env {
+		if !strings.HasPrefix(item, prefix) {
+			filtered = append(filtered, item)
+		}
+	}
+	return filtered
+}

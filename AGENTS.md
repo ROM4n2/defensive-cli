@@ -40,5 +40,6 @@
 - Exit codes are binary: `0` allow, `1` block. Never introduce a third code.
 - Every blocking path prints exactly two agent-facing lines: `[BLOCK]` cause, `[NEXT]` action.
 - Runtime state lives in `<git-dir>/dfs-state.json`; never write receipts into the worktree.
-- No third-party runtime dependencies; stdlib only (config via `tomllib`).
+- No third-party runtime dependencies by default; stdlib only, except the approved Go exception in
+  [ADR-0003](docs/adr/0003-go-dependency-waiver.md) (`go-toml/v2` for `.dfs.toml`). Python config uses `tomllib`.
 - Never vendor gate scripts into a target repository; hooks call `dfs-cli` from `PATH`.

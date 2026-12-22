@@ -28,14 +28,18 @@ jobs:
       - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
         with:
           python-version: ${{ matrix.python-version }}
-      - name: Install the CLI
-        run: python -m pip install ".[dev]"
-      - name: Run existing suite
-        run: python -m pytest -q
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          version: '0.12.20'
+          enable-cache: false
       - uses: actions/setup-go@7a3fe6cf4cb3a834922a1244abfce67bcef6a0c5 # v6.2.0
         with:
           go-version: '1.26.12'
           cache: false
+      - name: Install the CLI
+        run: python -m pip install ".[dev]"
+      - name: Run existing suite
+        run: python -m pytest -q
       - name: Exercise installed CLI and real Git hooks
         run: python -m pytest -q tests/e2e_cli.py
       - name: Audit the checkout with dfs-cli
@@ -46,3 +50,28 @@ jobs:
           STRUCTURE_BASE: ${{ github.event.pull_request.base.sha }}
         shell: bash
         run: dfs-cli check --mode ci --only structure --structure-base "$STRUCTURE_BASE"
+
+  go-native:
+    name: ${{ matrix.os }} / Go native
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@7a3fe6cf4cb3a834922a1244abfce67bcef6a0c5 # v6.2.0
+        with:
+          go-version: '1.26.12'
+          cache: false
+      - name: Vet Go module
+        run: go -C go vet ./...
+      - name: Test Go module
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+        run: go -C go test ./...
