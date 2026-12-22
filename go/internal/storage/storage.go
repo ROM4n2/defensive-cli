@@ -10,7 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"time"
+
+	"github.com/ROM4n2/defensive-cli/go/internal/fsio"
 )
 
 const StateFileName = "dfs-state.json"
@@ -121,41 +122,5 @@ func Save(path string, record Record) error {
 	if err := encoder.Encode(payload); err != nil {
 		return err
 	}
-	return atomicReplace(path, buffer.Bytes())
-}
-
-func atomicReplace(path string, data []byte) error {
-	dir := filepath.Dir(path)
-	base := filepath.Base(path)
-	temp, err := os.CreateTemp(dir, "."+base+".*.tmp")
-	if err != nil {
-		return err
-	}
-	tempPath := temp.Name()
-	cleanup := func() {
-		_ = os.Remove(tempPath)
-	}
-	if _, err := temp.Write(data); err != nil {
-		_ = temp.Close()
-		cleanup()
-		return err
-	}
-	if err := temp.Sync(); err != nil {
-		_ = temp.Close()
-		cleanup()
-		return err
-	}
-	if err := temp.Close(); err != nil {
-		cleanup()
-		return err
-	}
-	var lastErr error
-	for attempt := 0; attempt < 3; attempt++ {
-		if lastErr = os.Rename(tempPath, path); lastErr == nil {
-			return nil
-		}
-		time.Sleep(time.Duration(attempt+1) * 150 * time.Millisecond)
-	}
-	cleanup()
-	return lastErr
+	return fsio.AtomicReplace(path, buffer.Bytes())
 }
