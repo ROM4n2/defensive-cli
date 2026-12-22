@@ -158,12 +158,33 @@ func runLeakTree(root string, allowlist leak.Allowlist, extra []*regexp.Regexp) 
 		return errorEvents("leak(tree): not a git repository: "+root, "run `dfs-cli check --mode ci` inside a Git working tree."), true
 	}
 	contents := make(map[string][]byte, len(paths))
+	unreadable := make([]string, 0)
 	for _, rel := range paths {
-		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
-		if err != nil {
+		diskPath := filepath.Join(root, filepath.FromSlash(rel))
+		info, statErr := os.Lstat(diskPath)
+		if statErr != nil {
+			unreadable = append(unreadable, fmt.Sprintf("%s: %v", rel, statErr))
+			continue
+		}
+		if info.IsDir() {
+			continue
+		}
+		data, readErr := os.ReadFile(diskPath)
+		if readErr != nil {
+			unreadable = append(unreadable, fmt.Sprintf("%s: %v", rel, readErr))
 			continue
 		}
 		contents[rel] = data
+	}
+	if len(unreadable) > 0 {
+		events := []Event{{Kind: EventBlock, Text: fmt.Sprintf(
+			"leak(tree): %d tracked file(s) could not be read; cannot verify:", len(unreadable),
+		)}}
+		for _, item := range unreadable {
+			events = append(events, Event{Kind: EventFinding, Text: item})
+		}
+		events = append(events, Event{Kind: EventNext, Text: "restore read access to the listed files, then re-run `dfs-cli check --mode ci`."})
+		return events, true
 	}
 	findings := leak.CheckTree(leak.TreeInput{
 		Paths: paths, Contents: contents, Allowlist: allowlist, Extra: extra,
