@@ -432,6 +432,37 @@ func TestRenderHookAndFallbackCLIBin(t *testing.T) {
 	}
 }
 
+func TestInstallBlocksWhenHooksPathWriteFails(t *testing.T) {
+	repo := initRepo(t)
+	lock := filepath.Join(repo, ".git", "config.lock")
+	writeFile(t, lock, "")
+
+	locked := Install(repo, Options{Agent: "none"})
+	if locked.ExitCode != 1 {
+		t.Fatalf("locked install = %+v", locked)
+	}
+	if !strings.Contains(locked.Reason, "core.hooksPath") {
+		t.Fatalf("locked reason missing core.hooksPath: %q", locked.Reason)
+	}
+	if strings.Contains(eventTexts(locked), "core.hooksPath:") {
+		t.Fatalf("locked install reported success: %q", eventTexts(locked))
+	}
+	if got := tryGit(t, repo, "config", "--get", "core.hooksPath"); got != "" {
+		t.Fatalf("core.hooksPath changed under lock: %q", got)
+	}
+
+	if err := os.Remove(lock); err != nil {
+		t.Fatal(err)
+	}
+	retry := Install(repo, Options{Agent: "none"})
+	if retry.ExitCode != 0 {
+		t.Fatalf("retry after unlock failed: %+v", retry)
+	}
+	if got := runGit(t, repo, "config", "--get", "core.hooksPath"); got != ".git/dfs-hooks" {
+		t.Fatalf("core.hooksPath after unlock = %q", got)
+	}
+}
+
 func TestInstallSubdirTargetAndPiRootReset(t *testing.T) {
 	repo := initRepo(t)
 	sub := filepath.Join(repo, "sub")
