@@ -1,5 +1,5 @@
-// Package check orchestrates the check workflow. Stop and standalone acceptance
-// verification are supported; other modes are rejected by cli with an explicit coverage gap.
+// Package check orchestrates the check workflow: Stop, standalone acceptance,
+// pre-commit/CI auditing and the parser-free baseline/ratchet flows.
 package check
 
 import (
@@ -17,8 +17,15 @@ import (
 )
 
 type Options struct {
-	ExplicitCwd string
-	ClaudeHook  bool
+	ExplicitCwd   string
+	ClaudeHook    bool
+	Mode          string
+	Only          string
+	EmitBaseline  bool
+	RatchetGuard  bool
+	StructureBase *string
+	BudgetS       int
+	Range         *string
 }
 
 type Result struct {
@@ -28,6 +35,7 @@ type Result struct {
 	Retry    bool
 	Reason   string
 	Action   string
+	Events   []Event
 }
 
 func errorResult(options Options, reason string, action string) Result {

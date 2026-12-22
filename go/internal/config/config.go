@@ -78,7 +78,7 @@ var sectionOrder = []string{"tests", "gate", "leak"}
 
 // CoverageGaps is the single list of migration gaps surfaced by unsupported-input blocks.
 var CoverageGaps = []string{
-	"other check modes/flags",
+	"check --mode pre-push",
 	"install and handoff",
 }
 

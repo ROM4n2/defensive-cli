@@ -1,0 +1,657 @@
+"""PR5 contract tests: Go `check --mode pre-commit|ci` audit surfaces.
+
+Each scenario builds an independent Git repository and runs the frozen v4.5.0 oracle or
+the built Go candidate serially. The oracle is loaded from its isolated environment; the
+checkout `src/` is never imported. Parser-free surfaces are compared line-for-line with
+the oracle; Python syntax/structure paths must block explicitly until a parser dependency
+is admitted.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+import tarfile
+
+import pytest
+
+from conftest import _isolated_git_env, git, init_git_repo
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+GO_DIR = ROOT / "go"
+ORACLE_VERSION = "4.5.0"
+ORACLE_WHEEL_SHA256 = "59200a83df37ce36d2647b41ddeef312118b62e55906e7c8ff265b346f3ec2fc"
+
+SECRET = "sk-" + "A" * 28
+HOST_PATH = "D:/" + "Code/legacy/file.py"
+PKM = "coding-" + "vault-search"
+
+
+# ---------------------------------------------------------------------------
+# Binary / oracle fixtures
+# ---------------------------------------------------------------------------
+
+
+def _write(path: pathlib.Path, text: str) -> pathlib.Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8", newline="\n")
+    return path
+
+
+def _write_bytes(path: pathlib.Path, data: bytes) -> pathlib.Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    return path
+
+
+def _strip_pythonpath(env: dict[str, str]) -> dict[str, str]:
+    env.pop("PYTHONPATH", None)
+    env.pop("PYTEST_ADDOPTS", None)
+    return env
+
+
+def _verify_oracle(py: pathlib.Path) -> pathlib.Path:
+    code = (
+        "import importlib.metadata as m, pathlib, sys, dfs_cli\n"
+        "print(m.version('dfs-cli'))\n"
+        "print(pathlib.Path(dfs_cli.__file__).resolve())\n"
+        "print(pathlib.Path(sys.prefix).resolve())\n"
+    )
+    proc = subprocess.run(
+        [str(py), "-c", code],
+        env=_strip_pythonpath(_isolated_git_env()),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    lines = proc.stdout.splitlines()
+    assert lines[0] == ORACLE_VERSION, f"oracle version is {lines[0]!r}"
+    module = pathlib.Path(lines[1]).resolve()
+    prefix = pathlib.Path(lines[2]).resolve()
+    assert prefix in module.parents and ROOT / "src" not in module.parents, module
+    return py
+
+
+def _build_oracle(tmp_path_factory: pytest.TempPathFactory) -> pathlib.Path:
+    wheel = ROOT / ".dfs" / "oracle" / "wheel" / f"dfs_cli-{ORACLE_VERSION}-py3-none-any.whl"
+    base = tmp_path_factory.mktemp("oracle-check")
+    if not wheel.is_file():
+        archive = base / "v4.5.0.tar"
+        subprocess.run(
+            ["git", "-C", str(ROOT), "archive", "--format=tar", "-o", str(archive), "v4.5.0"],
+            check=True,
+            capture_output=True,
+        )
+        src = base / "src"
+        src.mkdir()
+        with tarfile.open(archive) as handle:
+            handle.extractall(src, filter="data")
+        wheel_dir = base / "wheel"
+        subprocess.run(["uv", "build", "--wheel", "--out-dir", str(wheel_dir), str(src)], check=True)
+        wheel = wheel_dir / f"dfs_cli-{ORACLE_VERSION}-py3-none-any.whl"
+    venv = base / "venv"
+    subprocess.run(["uv", "venv", str(venv)], check=True, capture_output=True, text=True)
+    py = venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    subprocess.run(
+        ["uv", "pip", "install", "--python", str(py), "--no-deps", str(wheel)],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return py
+
+
+@pytest.fixture(scope="session")
+def oracle_python(tmp_path_factory: pytest.TempPathFactory) -> pathlib.Path:
+    wheel = ROOT / ".dfs" / "oracle" / "wheel" / f"dfs_cli-{ORACLE_VERSION}-py3-none-any.whl"
+    if wheel.is_file():
+        assert hashlib.sha256(wheel.read_bytes()).hexdigest() == ORACLE_WHEEL_SHA256
+    explicit = os.environ.get("DFS_ORACLE_PYTHON")
+    candidates = [pathlib.Path(explicit)] if explicit else []
+    candidates.extend(
+        [
+            ROOT / ".dfs" / "oracle" / "venv" / "Scripts" / "python.exe",
+            ROOT / ".dfs" / "oracle" / "venv" / "bin" / "python",
+        ]
+    )
+    for candidate in candidates:
+        if candidate.is_file():
+            return _verify_oracle(candidate)
+    return _verify_oracle(_build_oracle(tmp_path_factory))
+
+
+@pytest.fixture(scope="session")
+def go_binary(tmp_path_factory: pytest.TempPathFactory) -> pathlib.Path:
+    out_dir = tmp_path_factory.mktemp("check-cli")
+    binary = out_dir / ("dfs-cli.exe" if os.name == "nt" else "dfs-cli")
+    env = os.environ.copy()
+    env["CGO_ENABLED"] = "0"
+    env.pop("GOOS", None)
+    env.pop("GOARCH", None)
+    proc = subprocess.run(
+        ["go", "-C", str(GO_DIR), "build", "-o", str(binary), "./cmd/dfs-cli"],
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    assert proc.returncode == 0, f"go build failed:\n{proc.stdout}\n{proc.stderr}"
+    return binary
+
+
+@pytest.fixture(scope="session")
+def clis(oracle_python: pathlib.Path, go_binary: pathlib.Path) -> dict[str, list[str]]:
+    return {"py": [str(oracle_python), "-m", "dfs_cli"], "go": [str(go_binary)]}
+
+
+@pytest.fixture
+def call(clis: dict[str, list[str]], tmp_path: pathlib.Path):
+    base = _strip_pythonpath(_isolated_git_env())
+    base["GIT_CONFIG_GLOBAL"] = os.devnull
+    base["PYTHONDONTWRITEBYTECODE"] = "1"
+
+    def _call(kind: str, args: list[str], *, cwd: pathlib.Path | None = None):
+        proc = subprocess.run(
+            [*clis[kind], *args],
+            cwd=str(cwd or tmp_path),
+            env=base,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+        return proc.returncode, proc.stdout, proc.stderr
+
+    return _call
+
+
+# ---------------------------------------------------------------------------
+# Repository helpers
+# ---------------------------------------------------------------------------
+
+
+def _commit(repo: pathlib.Path, message: str = "chore: fixture") -> None:
+    assert git(repo, "add", "-A").returncode == 0
+    result = git(repo, "commit", "-q", "-m", message)
+    assert result.returncode == 0, result.stderr
+
+
+def _repo(tmp_path: pathlib.Path, name: str, files: dict[str, str] | None = None) -> pathlib.Path:
+    repo = init_git_repo(tmp_path / name)
+    for rel, content in (files or {}).items():
+        _write(repo / rel, content)
+    if files:
+        _commit(repo)
+    return repo
+
+
+def _pair(repo: pathlib.Path, tmp_path: pathlib.Path, name: str) -> tuple[pathlib.Path, pathlib.Path]:
+    left = tmp_path / f"{name}-oracle"
+    right = tmp_path / f"{name}-go"
+    shutil.copytree(repo, left)
+    shutil.copytree(repo, right)
+    return left, right
+
+
+def _same_check(
+    call, tmp_path: pathlib.Path, template: pathlib.Path, args: list[str], name: str
+) -> tuple[int, str, str]:
+    oracle_repo, go_repo = _pair(template, tmp_path, name)
+    left = call("py", ["-C", str(oracle_repo), *args])
+    right = call("go", ["-C", str(go_repo), *args])
+    assert left == right, f"oracle={left!r}\ngo={right!r}"
+    return left
+
+
+# ---------------------------------------------------------------------------
+# pre-commit
+# ---------------------------------------------------------------------------
+
+
+def test_pre_commit_clean_and_staged_vs_worktree_divergence(call, tmp_path: pathlib.Path) -> None:
+    template = _repo(tmp_path, "precommit")
+
+    rc, out, err = _same_check(call, tmp_path, template, ["check", "--mode", "pre-commit"], "clean")
+    assert rc == 0, (out, err)
+    assert err == ""
+    assert out.endswith("[PASS] pre-commit: staged leak + hygiene + .dfs isolation clean.\n")
+
+    _write(template / "notes.md", f"TOKEN = '{SECRET}'\n")
+    assert git(template, "add", "notes.md").returncode == 0
+    _write(template / "notes.md", "TOKEN = None\n")
+
+    rc, out, err = _same_check(call, tmp_path, template, ["check", "--mode", "pre-commit"], "staged-secret")
+    assert rc == 1
+    assert "[LINE] notes.md:1: OpenAI/Anthropic key" in err
+    assert "[BLOCK] pre-commit gate failed (see findings above)" in err
+    assert "[NEXT] fix the findings, `git add` the fix, and commit again." in err
+    assert "unsupported" not in (out + err) and "coverage gap" not in (out + err)
+    assert SECRET not in (out + err)
+
+    _write(template / "notes.md", "TOKEN = None\n")
+    assert git(template, "add", "notes.md").returncode == 0
+    _write(template / "notes.md", f"TOKEN = '{SECRET}'\n")
+
+    rc, out, err = _same_check(call, tmp_path, template, ["check", "--mode", "pre-commit"], "worktree-only")
+    assert rc == 0, (out, err)
+    assert "[LINE]" not in err and "[PASS] pre-commit" in out
+
+
+def test_pre_commit_hygiene_uses_staged_blob(call, tmp_path: pathlib.Path) -> None:
+    template = _repo(tmp_path, "precommit-hygiene")
+    conflict = "<" * 7 + " HEAD\nours\n" + "=" * 7 + "\ntheirs\n" + ">" * 7 + " branch\n"
+    _write(template / "conflict.txt", conflict)
+    assert git(template, "add", "conflict.txt").returncode == 0
+    _write(template / "conflict.txt", "clean\n")
+
+    rc, _, err = _same_check(call, tmp_path, template, ["check", "--mode", "pre-commit"], "staged-conflict")
+    assert rc == 1
+    assert "[CONFLICT] conflict.txt:1: unresolved merge conflict marker" in err
+
+    _write(template / "conflict.txt", "clean\n")
+    assert git(template, "add", "conflict.txt").returncode == 0
+    _write(template / "conflict.txt", f"Legacy path: {HOST_PATH}\n")
+
+    rc, out, err = _same_check(call, tmp_path, template, ["check", "--mode", "pre-commit"], "worktree-only-conflict")
+    assert rc == 0, (out, err)
+    assert "[CONFLICT]" not in err and "[ABS_PATH]" not in err
+
+
+def test_pre_commit_isolation_and_only_compare_with_oracle(call, tmp_path: pathlib.Path) -> None:
+    template = _repo(tmp_path, "precommit-isolation")
+    _write(template / ".dfs" / "handoff.md", "private\n")
+
+    rc, _, err = _same_check(call, tmp_path, template, ["check", "--mode", "pre-commit"], "isolation")
+    assert rc == 1
+    assert "[FAIL] isolation: .dfs/ is not git-ignored (add it to .git/info/exclude)" in err
+
+    _write(template / ".git" / "info" / "exclude", ".dfs/\n")
+    _write(template / "notes.md", "clean\n")
+    assert git(template, "add", "notes.md").returncode == 0
+
+    for step, name in (("leak", "only-leak"), ("hygiene", "only-hygiene")):
+        rc, out, err = _same_check(
+            call, tmp_path, template, ["check", "--mode", "pre-commit", "--only", step], name
+        )
+        assert rc == 0, (out, err)
+        assert "[PASS] pre-commit" in out
+
+
+def test_pre_commit_rejects_ci_only_step_explicitly(call, tmp_path: pathlib.Path) -> None:
+    repo = _repo(tmp_path, "precommit-only-ci")
+    _write(repo / "notes.md", "clean\n")
+    assert git(repo, "add", "notes.md").returncode == 0
+    rc, out, err = call("go", ["-C", str(repo), "check", "--mode", "pre-commit", "--only", "map-status"])
+    assert rc == 1
+    assert out == ""
+    assert "[PASS]" not in out
+    assert "map-status" in err and "--mode pre-commit" in err
+    assert "[BLOCK] " in err and "[NEXT] " in err
+
+
+def test_pre_commit_blocks_explicitly_when_python_syntax_check_is_missing(
+    call, tmp_path: pathlib.Path
+) -> None:
+    template = _repo(tmp_path, "precommit-python")
+    _write(template / "app.py", "VALUE = 1\n")
+    assert git(template, "add", "app.py").returncode == 0
+    oracle_repo, go_repo = _pair(template, tmp_path, "python-staged")
+
+    oracle = call("py", ["-C", str(oracle_repo), "check", "--mode", "pre-commit"])
+    assert oracle[0] == 0, oracle
+    rc, out, err = call("go", ["-C", str(go_repo), "check", "--mode", "pre-commit"])
+    assert rc == 1
+    assert "[SYNTAX_UNAVAILABLE] app.py:" in err
+    assert "parser" in err.lower()
+    assert "[PASS] pre-commit" not in out
+    assert "[BLOCK] pre-commit gate failed (see findings above)" in err
+    assert "[NEXT] fix the findings, `git add` the fix, and commit again." in err
+
+
+# ---------------------------------------------------------------------------
+# CI / hygiene / leak / map-status orchestration
+# ---------------------------------------------------------------------------
+
+
+def test_ci_clean_and_full_audit_compare_with_oracle(call, tmp_path: pathlib.Path) -> None:
+    clean = _repo(tmp_path, "ci-clean")
+    rc, out, err = _same_check(call, tmp_path, clean, ["check", "--mode", "ci"], "ci-clean")
+    assert rc == 0, (out, err)
+    assert "[SKIP] structure: no Python modules found; native project tools must take over." in out
+    assert "[SKIP] step: map-status (no .dfs/repo-map.md in this repository)" in out
+    assert "[PASS] ci: hygiene, structure, map-status, leak clean." in out
+
+    dirty = _repo(
+        tmp_path,
+        "ci-dirty",
+        {
+            "docs/a.md": f"Secret: {SECRET}\nLegacy: {HOST_PATH}\n",
+            "settings.txt": f"KEY = '{SECRET}'\n",
+        },
+    )
+    rc, out, err = _same_check(call, tmp_path, dirty, ["check", "--mode", "ci"], "ci-dirty")
+    assert rc == 1
+    assert "[BLOCK] ci gate failed: hygiene, leak" in err
+    assert "[FAIL] step: hygiene" in err
+    assert "[FAIL] step: leak(tree)" in err
+    assert "[ABS_PATH] docs/a.md:2: hardcoded machine-local absolute path" in err
+    assert "[LINE] settings.txt:1: OpenAI/Anthropic key" in err
+    assert SECRET not in (out + err)
+    assert "[PASS] ci:" not in out
+
+
+def test_ci_python_project_blocks_explicitly_instead_of_passing(call, tmp_path: pathlib.Path) -> None:
+    template = _repo(tmp_path, "ci-python", {"app.py": "def add(a, b):\n    return a + b\n"})
+    oracle_repo, go_repo = _pair(template, tmp_path, "ci-python")
+    oracle = call("py", ["-C", str(oracle_repo), "check", "--mode", "ci"])
+    assert oracle[0] == 0, oracle
+
+    rc, out, err = call("go", ["-C", str(go_repo), "check", "--mode", "ci"])
+    assert rc == 1
+    assert "[PASS] ci:" not in out and "[PASS] hygiene" not in out
+    assert "[SYNTAX_UNAVAILABLE] app.py:" in err
+    assert "parser" in err.lower()
+    assert "[BLOCK] ci gate failed: hygiene, structure" in err
+    assert "[FAIL] step: hygiene" in err and "[FAIL] step: structure" in err
+
+    only = call("go", ["-C", str(go_repo), "check", "--mode", "ci", "--only", "structure"])
+    assert only[0] == 1
+    assert "parser" in only[2].lower()
+    assert "[BLOCK] structure:" in only[2]
+
+
+def test_ci_only_step_selection_compares_with_oracle(call, tmp_path: pathlib.Path) -> None:
+    template = _repo(tmp_path, "ci-only", {"notes.md": "clean\n"})
+    for step in ("hygiene", "structure", "leak", "map-status"):
+        rc, out, err = _same_check(
+            call, tmp_path, template, ["check", "--mode", "ci", "--only", step], f"only-{step}"
+        )
+        assert rc == 0, (step, out, err)
+        assert f"[PASS] ci: {step} clean." in out
+
+
+def test_hygiene_ci_compares_with_oracle_on_parser_free_files(call, tmp_path: pathlib.Path) -> None:
+    big = "x\n" * 1001
+    huge = "a" * (520 * 1024)
+    template = _repo(
+        tmp_path,
+        "hygiene-cases",
+        {
+            "docs/old.md": f"Legacy path: {HOST_PATH}\n",
+            "conflict.txt": "<" * 7 + " HEAD\nours\n" + "=" * 7 + "\ntheirs\n" + ">" * 7 + " branch\n",
+            "AGENTS.md": "line\n" * 81,
+            "huge.txt": huge,
+            "big.go": big,
+            "data/module_budgets.json": json.dumps(
+                {"notes.md": 2, "gone.md": 10, "docs/old.md": 5}, indent=2
+            ),
+            "notes.md": "one\ntwo\nthree\n",
+        },
+    )
+    rc, out, err = _same_check(
+        call, tmp_path, template, ["check", "--mode", "ci", "--only", "hygiene"], "hygiene-cases"
+    )
+    assert rc == 1
+    for tag in ("[ABS_PATH]", "[CONFLICT]", "[BUDGET]", "[LARGE]", "[BLOAT]", "[MODULE_BUDGET]"):
+        assert tag in err, (tag, err)
+    assert "[MODULE_BUDGET] gone.md: declared in data/module_budgets.json but not tracked" in err
+    assert "[MODULE_BUDGET] notes.md: 3 lines exceeds the declared 2-line" in err
+    assert "[PASS] hygiene" not in out
+
+    clean = _repo(tmp_path, "hygiene-clean", {"notes.txt": "clean\n"})
+    rc, out, err = _same_check(
+        call, tmp_path, clean, ["check", "--mode", "ci", "--only", "hygiene"], "hygiene-clean"
+    )
+    assert rc == 0, (out, err)
+    assert "[PASS] hygiene: 2 tracked file(s) (size/lines/paths/conflicts/AST)." in out
+
+
+def test_hygiene_malformed_configs_and_eol_pin(call, tmp_path: pathlib.Path) -> None:
+    bad_json = _repo(tmp_path, "hygiene-bad-json", {"only.txt": "ok\n"})
+    _write(bad_json / "data" / "repo_hygiene.json", "{bad")
+    rc, out, err = call("go", ["-C", str(bad_json), "check", "--mode", "ci", "--only", "hygiene"])
+    assert rc == 1 and "[PASS] hygiene" not in out
+    assert "[BLOCK] data/repo_hygiene.json is not valid JSON:" in err
+    assert "[NEXT] fix the input above and re-run `dfs-cli check`." in err
+
+    bad_budget = _repo(tmp_path, "hygiene-bad-budget", {"only.txt": "ok\n"})
+    _write(bad_budget / "data" / "module_budgets.json", json.dumps({"only.txt": 0}))
+    rc, out, err = call("go", ["-C", str(bad_budget), "check", "--mode", "ci", "--only", "hygiene"])
+    assert rc == 1 and "[PASS] hygiene" not in out
+    assert "only.txt must map to a positive integer" in err
+
+    pinned = _repo(tmp_path, "hygiene-eol", {".githooks/pre-commit": "#!/usr/bin/env sh\nexit 0\n"})
+    rc, _, err = _same_check(
+        call, tmp_path, pinned, ["check", "--mode", "ci", "--only", "hygiene"], "eol-missing"
+    )
+    assert rc == 1
+    assert "[EOL_PIN] no attributes source found: .githooks/** text eol=lf" in err
+
+    _write(pinned / ".gitattributes", ".githooks/** text eol=lf\n")
+    _commit(pinned, "chore: pin eol")
+    rc, out, err = _same_check(
+        call, tmp_path, pinned, ["check", "--mode", "ci", "--only", "hygiene"], "eol-pinned"
+    )
+    assert rc == 0, (out, err)
+    assert "[EOL_PIN]" not in err
+
+
+def test_hygiene_baseline_round_trip_and_ratchet_guard(call, tmp_path: pathlib.Path) -> None:
+    template = _repo(tmp_path, "hygiene-baseline", {"docs/old.md": f"Legacy: {HOST_PATH}\n"})
+    oracle_repo, go_repo = _pair(template, tmp_path, "baseline")
+
+    left = call("py", ["-C", str(oracle_repo), "check", "--emit-baseline"])
+    right = call("go", ["-C", str(go_repo), "check", "--emit-baseline"])
+    assert left == right, (left, right)
+    assert right[0] == 0
+    left_cfg = json.loads((oracle_repo / "data" / "repo_hygiene.json").read_text(encoding="utf-8"))
+    right_cfg = json.loads((go_repo / "data" / "repo_hygiene.json").read_text(encoding="utf-8"))
+    assert left_cfg == right_cfg
+    assert right_cfg["ratchet"] == {"ABS_PATH|docs": 1}
+    assert "Self-measured by --emit-baseline" in right_cfg["_provenance"]["note"]
+
+    left = call("py", ["-C", str(oracle_repo), "check", "--mode", "ci", "--only", "hygiene"])
+    right = call("go", ["-C", str(go_repo), "check", "--mode", "ci", "--only", "hygiene"])
+    assert left == right, (left, right)
+    assert right[0] == 0
+    assert "(baseline tolerated: ABS_PATH|docs 1/1)" in right[1]
+
+    left = call("py", ["-C", str(oracle_repo), "check", "--mode", "ci", "--only", "hygiene", "--ratchet-guard"])
+    right = call("go", ["-C", str(go_repo), "check", "--mode", "ci", "--only", "hygiene", "--ratchet-guard"])
+    assert left == right, (left, right)
+    assert right[0] == 1
+    assert "ratchet-guard: data/repo_hygiene.json not present at HEAD" in right[2]
+
+    for repo in (oracle_repo, go_repo):
+        _commit(repo, "chore: commit hygiene baseline")
+    left = call("py", ["-C", str(oracle_repo), "check", "--mode", "ci", "--only", "hygiene", "--ratchet-guard"])
+    right = call("go", ["-C", str(go_repo), "check", "--mode", "ci", "--only", "hygiene", "--ratchet-guard"])
+    assert left == right, (left, right)
+    assert right[0] == 0
+    assert "[PASS] hygiene ratchet intact (1 buckets, no tolerance increase vs HEAD)" in right[1]
+
+    for repo in (oracle_repo, go_repo):
+        cfg_path = repo / "data" / "repo_hygiene.json"
+        payload = json.loads(cfg_path.read_text(encoding="utf-8"))
+        payload["ratchet"]["ABS_PATH|docs"] = 99
+        _write(cfg_path, json.dumps(payload, indent=2) + "\n")
+    left = call("py", ["-C", str(oracle_repo), "check", "--mode", "ci", "--only", "hygiene", "--ratchet-guard"])
+    right = call("go", ["-C", str(go_repo), "check", "--mode", "ci", "--only", "hygiene", "--ratchet-guard"])
+    assert left == right, (left, right)
+    assert right[0] == 1
+    assert "[BLOCK] hygiene ratchet violated" in right[2]
+    assert "ABS_PATH|docs: 1 -> 99" in right[2]
+
+
+def test_leak_tree_compares_with_oracle_and_redacts_secret(call, tmp_path: pathlib.Path) -> None:
+    template = _repo(
+        tmp_path,
+        "leak-tree",
+        {
+            "settings.txt": f"TOKEN = '{SECRET}'\n",
+            ".env": "FOO=bar\n",
+            "notes.md": f"call {PKM}\npath={HOST_PATH}\n",
+            "tests/fixtures/sample.txt": f"key = {SECRET}\n",
+            "doc.md": f"example = {SECRET}  # dfs-leak-ignore\n",
+        },
+    )
+    _write_bytes(template / "cache.dat", b"\xfe\xed\xfe\xed00000000")
+    _write(template / "custom_allow" / "data.txt", f"k={SECRET}\n")
+    _write(template / "extra.txt", f"x = '{SECRET}'  # ALLOW_TOKEN_LINE\n")
+    _commit(template, "chore: seed leak corpus")
+    _write(template / ".dfs" / "leak-allowlist", "path:custom_allow/*\nALLOW_TOKEN_LINE\n")
+
+    rc, out, err = _same_check(
+        call, tmp_path, template, ["check", "--mode", "ci", "--only", "leak"], "leak-tree"
+    )
+    assert rc == 1
+    assert "[LINE] settings.txt:1: OpenAI/Anthropic key" in err
+    assert "[NAME] .env: sensitive credential or key file" in err
+    assert "[MAGIC] cache.dat: Java KeyStore (magic 0xFEEDFEED)" in err
+    assert f"[PKM] notes.md:1: private vault/tooling reference '{PKM}'" in err
+    assert "[ABS_PATH] notes.md:2: hardcoded machine-local absolute path" in err
+    for exempt in ("sample.txt", "doc.md", "custom_allow/data.txt", "extra.txt"):
+        assert exempt not in err
+    assert ".env:1" not in err
+    assert "[NAME]" in err
+    assert SECRET not in (out + err)
+
+
+def test_leak_private_custom_rules_and_errors(call, tmp_path: pathlib.Path) -> None:
+    template = _repo(
+        tmp_path,
+        "leak-custom",
+        {
+            ".dfs.toml": '[leak]\nextra_patterns = ["INTERNAL-[0-9]{4}"]\n',
+            "notes.md": "id INTERNAL-1234\n",
+        },
+    )
+    _write(template / ".dfs" / "handoff.md", "private\n")
+    assert git(template, "add", "-f", ".dfs/handoff.md").returncode == 0
+    _commit(template, "chore: tracked private file")
+
+    rc, out, err = _same_check(
+        call, tmp_path, template, ["check", "--mode", "ci", "--only", "leak"], "leak-custom"
+    )
+    assert rc == 1
+    assert "[PRIVATE] .dfs/handoff.md: private runtime/vault path must not be tracked" in err
+    assert "[CUSTOM] notes.md:1: repository rule 'INTERNAL-[0-9]{4}' matched 'INTERNAL-1234'" in err
+
+    bad = _repo(
+        tmp_path,
+        "leak-bad-regex",
+        {".dfs.toml": '[leak]\nextra_patterns = ["("]\n', "notes.md": "ok\n"},
+    )
+    rc, out, err = call("go", ["-C", str(bad), "check", "--mode", "ci", "--only", "leak"])
+    assert rc == 1 and "[PASS] ci:" not in out
+    assert "[BLOCK] invalid leak regex '(':" in err
+    assert "[BLOCK] ci gate failed: leak" in err
+
+    bad_allow = _repo(tmp_path, "leak-bad-allow", {"notes.md": "ok\n"})
+    _write(bad_allow / ".dfs" / "leak-allowlist", "(\n")
+    rc, out, err = call("go", ["-C", str(bad_allow), "check", "--mode", "ci", "--only", "leak"])
+    assert rc == 1 and "[PASS] ci:" not in out
+    assert "leak allowlist unreadable: invalid regex in" in err
+    assert "[BLOCK] ci gate failed: leak" in err
+
+
+@pytest.mark.parametrize(
+    "scenario", ["no-map", "fresh", "stale", "no-frontmatter", "unknown-sha"]
+)
+def test_map_status_compares_with_oracle(scenario: str, call, tmp_path: pathlib.Path) -> None:
+    if scenario == "no-map":
+        template = _repo(tmp_path, "map-no")
+    else:
+        template = init_git_repo(tmp_path / "map" / scenario)
+        if scenario == "stale":
+            _write(template / ".dfs.toml", "[gate]\nmap_max_stale_commits = 1\n")
+            _commit(template, "chore: stale config")
+        sha = git(template, "rev-parse", "HEAD").stdout.strip()
+        if scenario == "fresh":
+            body = f"---\ngenerated_at_sha: {sha}\n---\n# Map\n"
+        elif scenario == "stale":
+            body = f"---\ngenerated_at_sha: {sha}\n---\n# Map\n"
+        elif scenario == "no-frontmatter":
+            body = "# Map without frontmatter\n"
+        else:
+            body = "---\ngenerated_at_sha: deadbeefdeadbeefdeadbeefdeadbeefdeadbeef\n---\n# Map\n"
+        _write(template / ".dfs" / "repo-map.md", body)
+        if scenario == "stale":
+            for index in range(3):
+                _write(template / f"f{index}.txt", f"{index}\n")
+                _commit(template, f"feat: step {index}")
+
+    rc, out, err = _same_check(
+        call, tmp_path, template, ["check", "--mode", "ci", "--only", "map-status"], f"map-{scenario}"
+    )
+    if scenario == "no-map":
+        assert rc == 0 and "[SKIP] step: map-status (no .dfs/repo-map.md in this repository)" in out
+    elif scenario == "fresh":
+        assert rc == 0 and "[PASS] map-status: .dfs/repo-map.md is 0 commit(s) behind HEAD" in out
+    elif scenario == "stale":
+        assert rc == 1 and "is 3 commit(s) behind HEAD (limit=1" in err
+        assert "[FAIL] step: map-status" in err
+    elif scenario == "no-frontmatter":
+        assert rc == 1 and "lacks 'generated_at_sha' frontmatter." in err
+    else:
+        assert rc == 1 and "is not a commit in this repository." in err
+
+
+def test_surface_validation_and_baseline_flags_compare_with_oracle(call, tmp_path: pathlib.Path) -> None:
+    template = _repo(tmp_path, "surface", {"notes.md": "clean\n"})
+
+    for extra in ([], ["--mode", "ci", "--only", "leak"], ["--mode", "ci", "--emit-baseline"]):
+        rc, out, err = _same_check(
+            call,
+            tmp_path,
+            template,
+            ["check", *extra, "--structure-base", "HEAD"],
+            f"sb-{'-'.join(extra) or 'none'}",
+        )
+        assert rc == 1 and "bad usage: --structure-base requires --mode ci" in err
+
+    rc, out, err = _same_check(
+        call, tmp_path, template, ["check", "--mode", "stop", "--only", "leak"], "stop-only"
+    )
+    assert rc == 1
+    assert err == (
+        "[BLOCK] --only applies to --mode pre-commit|ci, not stop\n"
+        "[NEXT] fix the input above and re-run `dfs-cli check`.\n"
+    )
+
+    rc, out, err = _same_check(
+        call, tmp_path, template, ["check", "--mode", "stop", "--ratchet-guard"], "stop-ratchet"
+    )
+    assert (rc, out, err) == (0, "", "")
+
+    oracle_repo, go_repo = _pair(template, tmp_path, "structure-baseline")
+    left = call("py", ["-C", str(oracle_repo), "check", "--emit-baseline", "--only", "structure"])
+    right = call("go", ["-C", str(go_repo), "check", "--emit-baseline", "--only", "structure"])
+    assert left == right, (left, right)
+    assert right[0] == 0
+    left_cfg = json.loads((oracle_repo / "data" / "repo_structure.json").read_text(encoding="utf-8"))
+    right_cfg = json.loads((go_repo / "data" / "repo_structure.json").read_text(encoding="utf-8"))
+    assert left_cfg == right_cfg
+
+    for base_args, name in (
+        (["check", "--mode", "ci", "--only", "structure", "--structure-base", "HEAD"], "delta-empty"),
+        (
+            ["check", "--mode", "ci", "--only", "structure", "--structure-base", "history-not-fetched"],
+            "delta-missing",
+        ),
+    ):
+        rc, out, err = _same_check(call, tmp_path, template, base_args, name)
+        if name == "delta-empty":
+            assert rc == 0 and "0 Python module(s), no new findings" in out
+        else:
+            assert rc == 1 and "cannot resolve Git revision 'history-not-fetched'" in err
