@@ -388,12 +388,20 @@ func checkCommand(explicitCwd string, args []string, stdout, stderr io.Writer) i
 			return 0
 		}
 		message := fmt.Sprintf("[BLOCK] %s\n[NEXT] %s", result.Reason, result.Action)
+		var writeErr error
 		if result.Retry {
-			_ = output.JSONLine(stdout, hookRetry{Decision: "block", Reason: message})
+			writeErr = output.JSONLine(stdout, hookRetry{Decision: "block", Reason: message})
 		} else {
-			_ = output.JSONLine(stdout, hookStop{
+			writeErr = output.JSONLine(stdout, hookStop{
 				Continue: false, StopReason: message, SystemMessage: message,
 			})
+		}
+		if writeErr != nil {
+			output.Block(stderr,
+				"failed to write Stop hook JSON: "+writeErr.Error(),
+				"fix the hook output stream, then re-run `dfs-cli check --mode stop` manually.",
+			)
+			return 1
 		}
 		return 0
 	}

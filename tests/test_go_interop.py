@@ -903,6 +903,41 @@ def test_go_hook_invalid_config_returns_non_retry_json(call, tmp_path: pathlib.P
     assert not state_file(repo).exists()
 
 
+def test_go_hook_json_write_failure_blocks(
+    go_binary: pathlib.Path, tmp_path: pathlib.Path
+) -> None:
+    """Intentional difference from v4.5.0 (#47): a lost Stop JSON reply must not return 0.
+
+    Reproducer: run `check --mode stop --claude-hook` with stdout opened read-only so the
+    blocking JSON write fails. The Go candidate previously ignored the write error and
+    returned 0 with empty stdout, which hosts treat as a successful empty pass. The Go
+    candidate must exit 1 with the two-line block on stderr; v4.5.0 exits 120 through an
+    ignored stdout flush error rather than the binary 0/1 contract.
+    """
+    repo = make_project(tmp_path / "repo")
+    _write(repo / "dirty.py", "X = 1\n")
+    sink = tmp_path / "stdout.txt"
+    sink.write_bytes(b"")
+    env = _strip_pythonpath(_isolated_git_env())
+    with open(sink, "rb") as readonly:
+        proc = subprocess.run(
+            [str(go_binary), "-C", str(repo), "check", "--mode", "stop", "--claude-hook"],
+            stdout=readonly,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=env,
+            check=False,
+        )
+    lines = assert_two_line_block(proc.returncode, "", proc.stderr)
+    assert lines[0].startswith("[BLOCK] failed to write Stop hook JSON: ")
+    assert lines[1].startswith("[NEXT] ")
+    assert sink.read_bytes() == b""
+    state = read_state(repo)
+    assert state["tree_hash"] == "" and state["fail_count"] == 1
+
+
 def test_usage_errors_are_two_line_blocks(call, tmp_path: pathlib.Path) -> None:
     repo = make_project(tmp_path / "repo")
     for args in (["check", "--mode", "bogus"], ["frobnicate"]):
