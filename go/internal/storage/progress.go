@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+
+	"github.com/ROM4n2/defensive-cli/go/internal/fsio"
 )
 
 const ProgressFileName = "dfs-run-progress.json"
@@ -69,7 +71,7 @@ func SaveProgress(path string, record ProgressRecord) error {
 	if err := encoder.Encode(payload); err != nil {
 		return err
 	}
-	return atomicReplace(path, buffer.Bytes())
+	return fsio.AtomicReplace(path, buffer.Bytes())
 }
 
 func ClearProgress(path string) error {

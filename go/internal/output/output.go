@@ -37,6 +37,22 @@ func NoticeLine(w io.Writer, text string) {
 	fmt.Fprintf(w, "[NOTICE] %s\n", text)
 }
 
+func NoteLine(w io.Writer, text string) {
+	fmt.Fprintf(w, "[NOTE] %s\n", text)
+}
+
+func OKLine(w io.Writer, text string) {
+	fmt.Fprintf(w, "[OK] %s\n", text)
+}
+
+func DryLine(w io.Writer, text string) {
+	fmt.Fprintf(w, "[DRY] %s\n", text)
+}
+
+func Raw(w io.Writer, text string) {
+	fmt.Fprint(w, text)
+}
+
 func BaselineLine(w io.Writer, text string) {
 	fmt.Fprintf(w, "[BASELINE] %s\n", text)
 }
@@ -145,5 +161,12 @@ func ProgressHeartbeat(w io.Writer, argv []string, elapsed, idle time.Duration, 
 func JSONLine(w io.Writer, payload any) error {
 	encoder := json.NewEncoder(w)
 	encoder.SetEscapeHTML(false)
+	return encoder.Encode(payload)
+}
+
+func JSONPretty(w io.Writer, payload any) error {
+	encoder := json.NewEncoder(w)
+	encoder.SetEscapeHTML(false)
+	encoder.SetIndent("", "  ")
 	return encoder.Encode(payload)
 }
