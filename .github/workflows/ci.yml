@@ -71,4 +71,7 @@ jobs:
       - name: Vet Go module
         run: go -C go vet ./...
       - name: Test Go module
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
         run: go -C go test ./...
