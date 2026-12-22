@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func TestProgressHeartbeatFormattingAndBounds(t *testing.T) {
@@ -35,12 +36,13 @@ func TestProgressHeartbeatFormattingAndBounds(t *testing.T) {
 }
 
 func TestFailureTailKeepsGoTimeoutHeaderWithinBudget(t *testing.T) {
-	header := "panic: test timed out after 100ms\nrunning tests:\n\tTestHang (100ms)\n"
-	text := strings.Repeat("earlier-package\n", 45) + header + strings.Repeat("stack\n", 80) + "FAIL\n"
+	header := "panic: test timed out after 100ms\nrunning tests:\n\tTestHang (100ms)\n\n"
+	stack := "goroutine 21 [select]:\nexample.com/demo.TestHang(0x1)\n\t/workspace/demo/timeout_test.go:7 +0x1\n\n"
+	text := strings.Repeat("earlier-package\n", 45) + header + strings.Repeat("noise\n", 50) + "\n" + stack + strings.Repeat("stack\n", 80) + "FAIL\n"
 	var buffer strings.Builder
 	FailureTail(&buffer, strings.ReplaceAll(text, "\n", "\r\n"))
 	got := buffer.String()
-	for _, want := range []string{"panic: test timed out after 100ms", "running tests:", "TestHang (100ms)", "... (45 earlier line(s) omitted)", "intermediate line(s) omitted", "FAIL\n"} {
+	for _, want := range []string{"panic: test timed out after 100ms", "running tests:", "TestHang (100ms)", "timeout_test.go:7", "... (45 earlier line(s) omitted)", "intermediate line(s) omitted", "FAIL\n"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("missing %q in %q", want, got)
 		}
@@ -52,7 +54,7 @@ func TestFailureTailKeepsGoTimeoutHeaderWithinBudget(t *testing.T) {
 			contentLines++
 		}
 	}
-	if contentLines != TailLines || strings.Count(got, "panic: test timed out") != 1 {
+	if contentLines > timeoutHeaderLines+timeoutStackLines+timeoutSummaryLines || strings.Count(got, "panic: test timed out") != 1 {
 		t.Fatalf("diagnostic exceeds budget or duplicates panic: %q", got)
 	}
 
@@ -67,7 +69,7 @@ func TestFailureTailKeepsGoTimeoutHeaderWithinBudget(t *testing.T) {
 func TestFailureTailPreservesOrdinaryOutput(t *testing.T) {
 	for _, text := range []string{
 		"", "short error\n", strings.Repeat("noise\n", 100) + "FAIL",
-		strings.Repeat("noise\n", 100) + "panic: test timed out after 100ms\nrunning tests:\n\tTestHang (100ms)\nFAIL",
+		"panic: test timed out after 100ms\nrunning tests:\n\tTestHang (100ms)\nFAIL",
 	} {
 		var normal, failed strings.Builder
 		Tail(&normal, text)
@@ -75,5 +77,23 @@ func TestFailureTailPreservesOrdinaryOutput(t *testing.T) {
 		if failed.String() != normal.String() {
 			t.Fatalf("ordinary output changed: got %q want %q", failed.String(), normal.String())
 		}
+	}
+}
+
+func TestTimeoutDiagnosticBoundsLongUTF8Lines(t *testing.T) {
+	var buffer strings.Builder
+	FailureTail(&buffer, "panic: test timed out after 1s\nrunning tests:\n\tTestHang (1s)\n\n"+strings.Repeat(strings.Repeat("长", 500)+"tail\n", 100)+"FAIL\n")
+	got := buffer.String()
+	if len(got) >= 4096 || !utf8.ValidString(got) || !strings.Contains(got, "tail\n") || !strings.Contains(got, "FAIL\n") {
+		t.Fatalf("timeout excerpt is not bounded, UTF-8-safe or useful: %d bytes", len(got))
+	}
+}
+
+func TestTimeoutDiagnosticWithLateHeader(t *testing.T) {
+	var buffer strings.Builder
+	FailureTail(&buffer, strings.Repeat("earlier\n", 100)+"panic: test timed out after 1s\nrunning tests:\n\tTestHang (1s)\nFAIL\n")
+	got := buffer.String()
+	if strings.Count(got, "panic: test timed out") != 1 || !strings.Contains(got, "TestHang") || strings.Contains(got, "\nearlier\n") {
+		t.Fatalf("late header lost or unrelated output retained: %q", got)
 	}
 }

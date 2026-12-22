@@ -32,7 +32,7 @@ func TestRunGoTimeoutRetainsDiagnostic(t *testing.T) {
 		t.Fatalf("exit = %d; stdout=%s stderr=%s", code, &stdout, &stderr)
 	}
 	out := stdout.String()
-	for _, want := range []string{"panic: test timed out", "running tests:", "TestHang", "FAIL", "line(s) omitted)"} {
+	for _, want := range []string{"panic: test timed out", "running tests:", "TestHang", "timeout_test.go:3", "FAIL", "line(s) omitted)"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in diagnostic: %s", want, out)
 		}

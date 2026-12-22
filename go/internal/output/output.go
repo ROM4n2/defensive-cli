@@ -104,32 +104,6 @@ func printTail(w io.Writer, lines []string) {
 	printLines(w, lines)
 }
 
-// FailureTail preserves a clipped Go test timeout header within the existing
-// output budget. Ordinary failures and successful runs keep the usual tail.
-func FailureTail(w io.Writer, text string) {
-	lines := outputLines(text)
-	const headerLines = 10
-	for i := len(lines) - TailLines - 1; i >= 0; i-- {
-		if !strings.HasPrefix(lines[i], "panic: test timed out after ") {
-			continue
-		}
-		// Keep the panic, running-tests list and adjacent context, then the
-		// remaining tail. The two slices never overlap.
-		end := i + headerLines
-		tailStart := len(lines) - (TailLines - headerLines)
-		if i > 0 {
-			fmt.Fprintf(w, "... (%d earlier line(s) omitted)\n", i)
-		}
-		printLines(w, lines[i:end])
-		if tailStart > end {
-			fmt.Fprintf(w, "... (%d intermediate line(s) omitted)\n", tailStart-end)
-		}
-		printLines(w, lines[tailStart:])
-		return
-	}
-	printTail(w, lines)
-}
-
 func Verified(w io.Writer, scope, treeHash string) {
 	fmt.Fprintf(w, "verified: %s @ tree %s\n", scope, ShortHash(treeHash))
 }
