@@ -874,12 +874,7 @@ def test_claude_hook_json_protocol(cli: str, call, tmp_path: pathlib.Path) -> No
 @pytest.mark.parametrize(
     "args,needle",
     [
-        (["check", "--mode", "pre-commit"], "pre-commit"),
-        (["check", "--mode", "ci"], "ci"),
         (["check", "--mode", "pre-push"], "pre-push"),
-        (["check", "--emit-baseline"], "emit-baseline"),
-        (["check", "--mode", "stop", "--only", "leak"], "--only"),
-        (["check", "--mode", "stop", "--ratchet-guard"], "ratchet-guard"),
         (["handoff", "rotate"], "handoff"),
         (["handoff", "verify"], "handoff"),
         (["install"], "install"),

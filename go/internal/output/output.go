@@ -17,6 +17,42 @@ func Block(w io.Writer, reason, action string) {
 	fmt.Fprintf(w, "[BLOCK] %s\n[NEXT] %s\n", reason, action)
 }
 
+func BlockLine(w io.Writer, text string) {
+	fmt.Fprintf(w, "[BLOCK] %s\n", text)
+}
+
+func NextLine(w io.Writer, text string) {
+	fmt.Fprintf(w, "[NEXT] %s\n", text)
+}
+
+func PassLine(w io.Writer, text string) {
+	fmt.Fprintf(w, "[PASS] %s\n", text)
+}
+
+func SkipLine(w io.Writer, text string) {
+	fmt.Fprintf(w, "[SKIP] %s\n", text)
+}
+
+func NoticeLine(w io.Writer, text string) {
+	fmt.Fprintf(w, "[NOTICE] %s\n", text)
+}
+
+func BaselineLine(w io.Writer, text string) {
+	fmt.Fprintf(w, "[BASELINE] %s\n", text)
+}
+
+func Indented(w io.Writer, text string) {
+	fmt.Fprintf(w, "  %s\n", text)
+}
+
+func FindingLine(w io.Writer, text string) {
+	fmt.Fprintf(w, "  - %s\n", text)
+}
+
+func FailLine(w io.Writer, text string) {
+	fmt.Fprintf(w, "[FAIL] %s\n", text)
+}
+
 func ShortHash(value string) string {
 	if len(value) > 10 {
 		return value[:10]

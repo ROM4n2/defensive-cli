@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 
@@ -107,6 +108,7 @@ func printHelp(w io.Writer) {
 	fmt.Fprintln(w, "usage: dfs-cli [-C DIR] <run|check|handoff|install> ...")
 	fmt.Fprintln(w, "  run [TARGET] [--acceptance|--discover|--fresh]  run tests and issue a tree-hash receipt")
 	fmt.Fprintln(w, "  check --mode stop [--claude-hook|--require-acceptance]  progressive gate (Stop)")
+	fmt.Fprintln(w, "  check --mode pre-commit|ci [--only STEP] [--emit-baseline] [--ratchet-guard] [--structure-base REV]  audit gate")
 }
 
 func runCommand(explicitCwd string, args []string, stdout, stderr io.Writer) int {
@@ -196,48 +198,144 @@ func runCommand(explicitCwd string, args []string, stdout, stderr io.Writer) int
 	return result.ExitCode
 }
 
-func checkCommand(explicitCwd string, args []string, stdout, stderr io.Writer) int {
-	mode := "stop"
-	hook := false
-	requireAcceptance := false
-	unsupportedSubject := ""
+type checkArgs struct {
+	mode              string
+	only              string
+	emitBaseline      bool
+	ratchetGuard      bool
+	structureBase     *string
+	budgetS           int
+	rangeSpec         *string
+	claudeHook        bool
+	requireAcceptance bool
+}
+
+func parseCheckArgs(args []string, stdout, stderr io.Writer) (checkArgs, int, bool) {
+	parsed := checkArgs{mode: "stop", budgetS: 180}
 	for index := 0; index < len(args); index++ {
 		arg := args[index]
 		switch {
 		case arg == "-h" || arg == "--help":
 			printHelp(stdout)
-			return 0
+			return parsed, 0, false
 		case arg == "--claude-hook":
-			hook = true
+			parsed.claudeHook = true
 		case arg == "--require-acceptance":
-			requireAcceptance = true
-		case arg == "--mode":
-			if index+1 >= len(args) {
-				return usage(stderr, "argument --mode: expected one argument")
+			parsed.requireAcceptance = true
+		case arg == "--emit-baseline":
+			parsed.emitBaseline = true
+		case arg == "--ratchet-guard":
+			parsed.ratchetGuard = true
+		case arg == "--mode" || strings.HasPrefix(arg, "--mode="):
+			value, ok := splitFlagValue(arg, "--mode", args, &index)
+			if !ok {
+				return parsed, usage(stderr, "argument --mode: expected one argument"), false
 			}
-			index++
-			mode = args[index]
-		case strings.HasPrefix(arg, "--mode="):
-			mode = strings.TrimPrefix(arg, "--mode=")
-		case arg == "--only" || arg == "--structure-base" || arg == "--budget-s" || arg == "--range":
-			subject := "check " + arg
-			if index+1 < len(args) {
-				subject += " " + args[index+1]
-				index++
+			parsed.mode = value
+		case arg == "--only" || strings.HasPrefix(arg, "--only="):
+			value, ok := splitFlagValue(arg, "--only", args, &index)
+			if !ok {
+				return parsed, usage(stderr, "argument --only: expected one argument"), false
 			}
-			if unsupportedSubject == "" {
-				unsupportedSubject = subject
+			parsed.only = value
+		case arg == "--structure-base" || strings.HasPrefix(arg, "--structure-base="):
+			value, ok := splitFlagValue(arg, "--structure-base", args, &index)
+			if !ok {
+				return parsed, usage(stderr, "argument --structure-base: expected one argument"), false
 			}
-		case arg == "--emit-baseline" || arg == "--ratchet-guard":
-			if unsupportedSubject == "" {
-				unsupportedSubject = "check " + arg
+			parsed.structureBase = &value
+		case arg == "--budget-s" || strings.HasPrefix(arg, "--budget-s="):
+			value, ok := splitFlagValue(arg, "--budget-s", args, &index)
+			if !ok {
+				return parsed, usage(stderr, "argument --budget-s: expected one argument"), false
 			}
+			number, convErr := strconv.Atoi(value)
+			if convErr != nil {
+				return parsed, usage(stderr, fmt.Sprintf("argument --budget-s: invalid int value: %s", quote(value))), false
+			}
+			parsed.budgetS = number
+		case arg == "--range" || strings.HasPrefix(arg, "--range="):
+			value, ok := splitFlagValue(arg, "--range", args, &index)
+			if !ok {
+				return parsed, usage(stderr, "argument --range: expected one argument"), false
+			}
+			parsed.rangeSpec = &value
 		default:
-			return usage(stderr, "unrecognized arguments: "+arg)
+			return parsed, usage(stderr, "unrecognized arguments: "+arg), false
 		}
 	}
-	if requireAcceptance {
-		if mode != "stop" || hook || unsupportedSubject != "" {
+	switch parsed.mode {
+	case "stop", "pre-commit", "ci", "pre-push":
+	default:
+		return parsed, usage(stderr, fmt.Sprintf(
+			"argument --mode: invalid choice: %s (choose from 'stop', 'pre-commit', 'ci', 'pre-push')",
+			quote(parsed.mode),
+		)), false
+	}
+	switch parsed.only {
+	case "", "hygiene", "structure", "map-status", "leak":
+	default:
+		return parsed, usage(stderr, fmt.Sprintf(
+			"argument --only: invalid choice: %s (choose from 'hygiene', 'structure', 'map-status', 'leak')",
+			quote(parsed.only),
+		)), false
+	}
+	return parsed, 0, true
+}
+
+func splitFlagValue(arg, flag string, args []string, index *int) (string, bool) {
+	if strings.HasPrefix(arg, flag+"=") {
+		return strings.TrimPrefix(arg, flag+"="), true
+	}
+	if *index+1 >= len(args) {
+		return "", false
+	}
+	*index++
+	return args[*index], true
+}
+
+func renderCheckEvents(stdout, stderr io.Writer, result check.Result) int {
+	for _, event := range result.Events {
+		switch event.Kind {
+		case check.EventPass:
+			output.PassLine(stdout, event.Text)
+		case check.EventBlock:
+			output.BlockLine(stderr, event.Text)
+		case check.EventNext:
+			output.NextLine(stderr, event.Text)
+		case check.EventFinding:
+			output.FindingLine(stderr, event.Text)
+		case check.EventDetail:
+			output.Indented(stderr, event.Text)
+		case check.EventFail:
+			output.FailLine(stderr, event.Text)
+		case check.EventSkip:
+			output.SkipLine(stdout, event.Text)
+		case check.EventNotice:
+			output.NoticeLine(stdout, event.Text)
+		case check.EventBaseline:
+			output.BaselineLine(stdout, event.Text)
+		case check.EventIndented:
+			output.Indented(stdout, event.Text)
+		}
+	}
+	return result.ExitCode
+}
+
+func checkCommand(explicitCwd string, args []string, stdout, stderr io.Writer) int {
+	parsed, code, proceed := parseCheckArgs(args, stdout, stderr)
+	if !proceed {
+		return code
+	}
+	if parsed.structureBase != nil {
+		trimmed := strings.TrimSpace(*parsed.structureBase)
+		if trimmed == "" || parsed.mode != "ci" || (parsed.only != "" && parsed.only != "structure") ||
+			parsed.emitBaseline || parsed.requireAcceptance || parsed.claudeHook {
+			return usage(stderr, "--structure-base requires --mode ci with the structure step and no --emit-baseline")
+		}
+	}
+	if parsed.requireAcceptance {
+		if parsed.mode != "stop" || parsed.only != "" || parsed.emitBaseline || parsed.ratchetGuard || parsed.claudeHook {
 			return usage(stderr, "--require-acceptance is a standalone local receipt check")
 		}
 		result := check.RequireAcceptance(check.Options{ExplicitCwd: explicitCwd})
@@ -248,25 +346,37 @@ func checkCommand(explicitCwd string, args []string, stdout, stderr io.Writer) i
 		output.Block(stderr, result.Reason, result.Action)
 		return 1
 	}
-	if hook && (mode != "stop" || unsupportedSubject != "") {
+	if parsed.claudeHook && (parsed.mode != "stop" || parsed.only != "" || parsed.emitBaseline || parsed.ratchetGuard) {
 		return usage(stderr, "--claude-hook is only for the Stop hook")
 	}
-	if unsupportedSubject != "" {
-		return unsupported(stderr, unsupportedSubject)
+	options := check.Options{
+		ExplicitCwd:   explicitCwd,
+		ClaudeHook:    parsed.claudeHook,
+		Mode:          parsed.mode,
+		Only:          parsed.only,
+		EmitBaseline:  parsed.emitBaseline,
+		RatchetGuard:  parsed.ratchetGuard,
+		StructureBase: parsed.structureBase,
+		BudgetS:       parsed.budgetS,
+		Range:         parsed.rangeSpec,
 	}
-	switch mode {
+	if parsed.emitBaseline {
+		return renderCheckEvents(stdout, stderr, check.EmitBaseline(options))
+	}
+	switch parsed.mode {
+	case "pre-commit":
+		return renderCheckEvents(stdout, stderr, check.PreCommit(options))
+	case "ci":
+		return renderCheckEvents(stdout, stderr, check.CI(options))
+	case "pre-push":
+		return unsupported(stderr, "check --mode pre-push")
 	case "stop":
-	case "pre-commit", "ci", "pre-push":
-		return unsupported(stderr, "check --mode "+mode)
-	default:
-		return usage(stderr, fmt.Sprintf(
-			"argument --mode: invalid choice: %s (choose from 'stop', 'pre-commit', 'ci', 'pre-push')",
-			quote(mode),
-		))
+		if parsed.only != "" {
+			return renderCheckEvents(stdout, stderr, check.StopOnly(options))
+		}
 	}
-
-	result := check.Stop(check.Options{ExplicitCwd: explicitCwd, ClaudeHook: hook})
-	if hook {
+	result := check.Stop(check.Options{ExplicitCwd: explicitCwd, ClaudeHook: parsed.claudeHook})
+	if parsed.claudeHook {
 		if result.Allowed {
 			return 0
 		}
