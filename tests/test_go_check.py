@@ -2,9 +2,8 @@
 
 Each scenario builds an independent Git repository and runs the frozen v4.5.0 oracle or
 the built Go candidate serially. The oracle is loaded from its isolated environment; the
-checkout `src/` is never imported. Parser-free surfaces are compared line-for-line with
-the oracle; Python syntax/structure paths must block explicitly until a parser dependency
-is admitted.
+checkout `src/` is never imported. Structure outputs are compared line-for-line with the
+oracle; Python syntax diagnostics are compared by code, location and blocking outcome.
 """
 from __future__ import annotations
 
@@ -299,23 +298,31 @@ def test_pre_commit_rejects_ci_only_step_explicitly(call, tmp_path: pathlib.Path
     assert "[BLOCK] " in err and "[NEXT] " in err
 
 
-def test_pre_commit_blocks_explicitly_when_python_syntax_check_is_missing(
+def test_pre_commit_python_syntax_check_compares_with_oracle(
     call, tmp_path: pathlib.Path
 ) -> None:
     template = _repo(tmp_path, "precommit-python")
     _write(template / "app.py", "VALUE = 1\n")
     assert git(template, "add", "app.py").returncode == 0
-    oracle_repo, go_repo = _pair(template, tmp_path, "python-staged")
+    rc, out, err = _same_check(
+        call, tmp_path, template, ["check", "--mode", "pre-commit"], "python-staged"
+    )
+    assert rc == 0, (out, err)
+    assert "[PASS] pre-commit" in out
 
+    broken = _repo(tmp_path, "precommit-python-broken")
+    _write(broken / "app.py", "def broken(:\n    pass\n")
+    assert git(broken, "add", "app.py").returncode == 0
+    oracle_repo, go_repo = _pair(broken, tmp_path, "python-syntax")
     oracle = call("py", ["-C", str(oracle_repo), "check", "--mode", "pre-commit"])
-    assert oracle[0] == 0, oracle
+    assert oracle[0] == 1
     rc, out, err = call("go", ["-C", str(go_repo), "check", "--mode", "pre-commit"])
     assert rc == 1
-    assert "[SYNTAX_UNAVAILABLE] app.py:" in err
-    assert "parser" in err.lower()
-    assert "[PASS] pre-commit" not in out
+    assert "[SYNTAX] app.py:1:" in oracle[2]
+    assert "[SYNTAX] app.py:1:" in err
     assert "[BLOCK] pre-commit gate failed (see findings above)" in err
     assert "[NEXT] fix the findings, `git add` the fix, and commit again." in err
+    assert "[PASS] pre-commit" not in out
 
 
 # ---------------------------------------------------------------------------
@@ -350,24 +357,156 @@ def test_ci_clean_and_full_audit_compare_with_oracle(call, tmp_path: pathlib.Pat
     assert "[PASS] ci:" not in out
 
 
-def test_ci_python_project_blocks_explicitly_instead_of_passing(call, tmp_path: pathlib.Path) -> None:
+def test_python_syntax_limits_match_oracle(call, tmp_path: pathlib.Path) -> None:
+    files = {
+        "parens.py": "(" * 201 + "1" + ")" * 201 + "\n",
+        "indent.py": "".join(" " * i + "if x:\n" for i in range(100)) + " " * 100 + "pass\n",
+        "decimal.py": "x=" + "7" * 4301 + "\n",
+        "empty.py": "if True:\n # comment only\n",
+    }
+    template = _repo(tmp_path, "syntax-limits", files)
+    oracle_repo, go_repo = _pair(template, tmp_path, "syntax-limits")
+    args = ["check", "--mode", "ci", "--only", "hygiene"]
+    oracle = call("py", ["-C", str(oracle_repo), *args])
+    rc, out, err = call("go", ["-C", str(go_repo), *args])
+    assert oracle[0] == rc == 1
+    for location in ("parens.py:1:", "indent.py:101:", "decimal.py:1:", "empty.py:2:"):
+        assert f"[SYNTAX] {location}" in oracle[2]
+        assert f"[SYNTAX] {location}" in err
+    assert "SYNTAX_UNAVAILABLE" not in (out + err)
+    assert "[FAIL] step: hygiene" in err
+
+
+def test_ci_python_project_audit_compares_with_oracle(call, tmp_path: pathlib.Path) -> None:
     template = _repo(tmp_path, "ci-python", {"app.py": "def add(a, b):\n    return a + b\n"})
-    oracle_repo, go_repo = _pair(template, tmp_path, "ci-python")
-    oracle = call("py", ["-C", str(oracle_repo), "check", "--mode", "ci"])
-    assert oracle[0] == 0, oracle
+    rc, out, err = _same_check(call, tmp_path, template, ["check", "--mode", "ci"], "ci-python")
+    assert rc == 0, (out, err)
+    assert "[PASS] structure: 1 module(s)" in out
+    assert "[PASS] ci: hygiene, structure, map-status, leak clean." in out
 
-    rc, out, err = call("go", ["-C", str(go_repo), "check", "--mode", "ci"])
+    rc, out, err = _same_check(
+        call,
+        tmp_path,
+        template,
+        ["check", "--mode", "ci", "--only", "structure"],
+        "ci-python-structure",
+    )
+    assert rc == 0, (out, err)
+    assert "[PASS] ci: structure clean." in out
+
+
+def test_structure_findings_compare_with_oracle(call, tmp_path: pathlib.Path) -> None:
+    config = json.dumps({
+        "max_fanout": 2, "max_function_lines": 4, "max_nesting": 1, "max_methods": 1,
+        "max_dup_lines": 2, "require_test_for_src": 1, "max_dead_exports": 0,
+    })
+    template = _repo(
+        tmp_path,
+        "structure-findings",
+        {
+            "data/repo_structure.json": config,
+            "src/a.py": (
+                "X = 1\n\n"
+                "def long(a):\n"
+                "    if a:\n"
+                "        for value in a:\n"
+                "            if value:\n"
+                "                pass\n"
+                "    y = 1\n"
+                "    z = 2\n"
+                "    return y + z\n\n"
+                "def stub():\n"
+                "    pass\n\n"
+                "def test_empty():\n"
+                "    '''doc'''\n\n"
+                "class Many:\n"
+                "    def a(self): ...\n"
+                "    def b(self):\n"
+                "        raise NotImplementedError\n\n"
+                "def unique_export():\n"
+                "    return 1\n\n"
+                "def dup_one(a, b):\n"
+                "    x = a + 1\n"
+                "    return x + b\n"
+            ),
+            "src/b.py": (
+                "import src.a\n"
+                + "# " + "TODO later\n"
+                + "# " + "rest of the code is omitted\n\n"
+                "def dup_two(x, y):\n"
+                "    z = x + 1\n"
+                "    return z + y\n\n"
+                "def uses():\n"
+                "    return src.a.unique_export()\n"
+            ),
+            "src/c.py": "from src import a\nfrom src import b\n",
+            "tests/test_a.py": "def test_ok():\n    x = 1\n    assert x\n",
+        },
+    )
+    rc, out, err = _same_check(
+        call, tmp_path, template, ["check", "--mode", "ci", "--only", "structure"], "structure-findings"
+    )
     assert rc == 1
-    assert "[PASS] ci:" not in out and "[PASS] hygiene" not in out
-    assert "[SYNTAX_UNAVAILABLE] app.py:" in err
-    assert "parser" in err.lower()
-    assert "[BLOCK] ci gate failed: hygiene, structure" in err
-    assert "[FAIL] step: hygiene" in err and "[FAIL] step: structure" in err
+    assert "[BLOCK] structure:" in err
+    for tag in ("[FUNC_LEN]", "[NEST]", "[STUB]", "[VACUOUS_TEST]", "[CLASS]", "[DEAD]", "[DUP]", "[TEST_GAP]"):
+        assert tag in err
+    assert "[PASS] ci:" not in out
 
-    only = call("go", ["-C", str(go_repo), "check", "--mode", "ci", "--only", "structure"])
-    assert only[0] == 1
-    assert "parser" in only[2].lower()
-    assert "[BLOCK] structure:" in only[2]
+
+def test_structure_cycles_delta_and_baseline_compare_with_oracle(
+    call, tmp_path: pathlib.Path
+) -> None:
+    template = _repo(
+        tmp_path,
+        "structure-cycles",
+        {
+            "pkg/__init__.py": "",
+            "pkg/a.py": "from . import b\n",
+            "pkg/b.py": "from . import a\n",
+            "pkg/c.py": "import pkg.a\nimport pkg.b\n",
+        },
+    )
+    rc, out, err = _same_check(
+        call, tmp_path, template, ["check", "--mode", "ci", "--only", "structure"], "structure-cycles"
+    )
+    assert rc == 1
+    assert "[CYCLE]" in err
+
+    baseline_repo, go_repo = _pair(template, tmp_path, "structure-baseline-real")
+    left = call("py", ["-C", str(baseline_repo), "check", "--emit-baseline", "--only", "structure"])
+    right = call("go", ["-C", str(go_repo), "check", "--emit-baseline", "--only", "structure"])
+    assert left == right, (left, right)
+    assert right[0] == 0
+    left_cfg = json.loads((baseline_repo / "data" / "repo_structure.json").read_text(encoding="utf-8"))
+    right_cfg = json.loads((go_repo / "data" / "repo_structure.json").read_text(encoding="utf-8"))
+    assert left_cfg == right_cfg
+    assert right_cfg["allowed_cycle"] >= 1
+
+    delta_template = _repo(
+        tmp_path,
+        "structure-delta-real",
+        {
+            "data/repo_structure.json": json.dumps({"max_function_lines": 3, "max_nesting": 1}),
+            "app.py": "def old(a):\n    if a:\n        if a:\n            return 1\n    return 0\n",
+        },
+    )
+    base_sha = git(delta_template, "rev-parse", "HEAD").stdout.strip()
+    _write(
+        delta_template / "app.py",
+        "def old(a):\n    if a:\n        if a:\n            return 1\n    return 0\n\n"
+        "def new_bad(a):\n    if a:\n        if a:\n            return 2\n    return 0\n",
+    )
+    _commit(delta_template, "feat: add structure finding")
+    rc, out, err = _same_check(
+        call,
+        tmp_path,
+        delta_template,
+        ["check", "--mode", "ci", "--only", "structure", "--structure-base", base_sha],
+        "structure-delta-real",
+    )
+    assert rc == 1
+    assert "[FAIL] structure delta (" in err
+    assert "[NEST]" in err and "[FUNC_LEN]" in err
 
 
 def test_ci_only_step_selection_compares_with_oracle(call, tmp_path: pathlib.Path) -> None:

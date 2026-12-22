@@ -1,5 +1,5 @@
 // Package check orchestrates the check workflow: Stop, standalone acceptance,
-// pre-commit/CI auditing and the parser-free baseline/ratchet flows.
+// pre-commit/CI auditing, Python structure analysis and baseline/ratchet flows.
 package check
 
 import (

@@ -1,6 +1,5 @@
-// Package structure owns the Python structure gate's configuration and ratings.
-// The syntax/AST analysis depends on an approved parser dependency; until then the
-// parser-free rules here (config parsing, eligibility, ratchet guard) are active.
+// Package structure owns the Python structure gate's configuration, ratings, and
+// CPython-compatible AST audit backed by the approved Grove parser dependency.
 package structure
 
 import (
@@ -186,20 +185,11 @@ func CompareRatchet(committed map[string]int, current Config) []string {
 	return raised
 }
 
-func UnavailableReason(moduleCount int) (string, string) {
-	return fmt.Sprintf(
-			"structure: Python structure audit is unavailable without an approved parser (%d Python module(s) found); refusing to pass unchecked",
-			moduleCount,
-		),
-		"use dfs-cli v4.5.0 until the Python parser dependency is approved and integrated."
-}
-
-// ZeroBaselinePayload writes a baseline for a tree with zero Python modules, where every
-// default class is deterministically clean without parsing.
-func ZeroBaselinePayload(current Config, commit string) ([]byte, error) {
+// BaselinePayload writes measured allowed_* counts plus the current thresholds.
+func BaselinePayload(current Config, counts map[string]int, commit string) ([]byte, error) {
 	payload := make(map[string]any, len(RatchetKeys)+len(DefaultsOrder)+1)
 	for _, key := range RatchetKeys {
-		payload[key] = 0
+		payload[key] = counts[key]
 	}
 	for _, entry := range DefaultsOrder {
 		if _, exists := payload[entry.Key]; !exists {
@@ -218,4 +208,10 @@ func ZeroBaselinePayload(current Config, commit string) ([]byte, error) {
 		return nil, err
 	}
 	return buffer.Bytes(), nil
+}
+
+// ZeroBaselinePayload writes a baseline for a tree with zero Python modules, where every
+// default class is deterministically clean without parsing.
+func ZeroBaselinePayload(current Config, commit string) ([]byte, error) {
+	return BaselinePayload(current, nil, commit)
 }
