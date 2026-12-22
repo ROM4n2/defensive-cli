@@ -50,3 +50,25 @@ jobs:
           STRUCTURE_BASE: ${{ github.event.pull_request.base.sha }}
         shell: bash
         run: dfs-cli check --mode ci --only structure --structure-base "$STRUCTURE_BASE"
+
+  go-native:
+    name: ${{ matrix.os }} / Go native
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@7a3fe6cf4cb3a834922a1244abfce67bcef6a0c5 # v6.2.0
+        with:
+          go-version: '1.26.12'
+          cache: false
+      - name: Vet Go module
+        run: go -C go vet ./...
+      - name: Test Go module
+        run: go -C go test ./...
