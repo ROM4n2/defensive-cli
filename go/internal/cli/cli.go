@@ -14,6 +14,9 @@ import (
 
 	"github.com/ROM4n2/defensive-cli/go/internal/check"
 	"github.com/ROM4n2/defensive-cli/go/internal/config"
+	"github.com/ROM4n2/defensive-cli/go/internal/git"
+	"github.com/ROM4n2/defensive-cli/go/internal/handoff"
+	"github.com/ROM4n2/defensive-cli/go/internal/install"
 	"github.com/ROM4n2/defensive-cli/go/internal/output"
 	"github.com/ROM4n2/defensive-cli/go/internal/run"
 )
@@ -76,8 +79,10 @@ parsedGlobal:
 		return runCommand(explicitCwd, rest, stdout, stderr)
 	case "check":
 		return checkCommand(explicitCwd, rest, stdout, stderr)
-	case "handoff", "install":
-		return unsupported(stderr, command)
+	case "handoff":
+		return handoffCommand(explicitCwd, rest, stdout, stderr)
+	case "install":
+		return installCommand(explicitCwd, rest, stdout, stderr)
 	default:
 		return usage(stderr, fmt.Sprintf(
 			"argument command: invalid choice: %s (choose from 'run', 'check', 'handoff', 'install')",
@@ -109,6 +114,8 @@ func printHelp(w io.Writer) {
 	fmt.Fprintln(w, "  run [TARGET] [--acceptance|--discover|--fresh]  run tests and issue a tree-hash receipt")
 	fmt.Fprintln(w, "  check --mode stop [--claude-hook|--require-acceptance]  progressive gate (Stop)")
 	fmt.Fprintln(w, "  check --mode pre-commit|ci [--only STEP] [--emit-baseline] [--ratchet-guard] [--structure-base REV]  audit gate")
+	fmt.Fprintln(w, "  handoff rotate|verify [--target DIR] [--json]  session handoff rotation and verification")
+	fmt.Fprintln(w, "  install [--target DIR] [--agent none|claude|pi] [--dry-run] [--print]  mount overlay pre-commit and agent Stop hook")
 }
 
 func runCommand(explicitCwd string, args []string, stdout, stderr io.Writer) int {
@@ -395,4 +402,190 @@ func checkCommand(explicitCwd string, args []string, stdout, stderr io.Writer) i
 		return 1
 	}
 	return 0
+}
+
+func resolveInstallRoot(explicitCwd, target string) string {
+	if target != "." {
+		if target == "" {
+			return git.ResolveAbs(".")
+		}
+		return git.ResolvePath(target)
+	}
+	return git.ResolveRoot(explicitCwd)
+}
+
+func renderInstallResult(stdout, stderr io.Writer, result install.Result) {
+	for _, event := range result.Events {
+		switch event.Kind {
+		case install.EventOK:
+			output.OKLine(stdout, event.Text)
+		case install.EventDry:
+			output.DryLine(stdout, event.Text)
+		case install.EventNote:
+			output.NoteLine(stdout, event.Text)
+		}
+	}
+	if result.ExitCode != 0 {
+		output.Block(stderr, result.Reason, result.Action)
+		return
+	}
+	if result.Raw != "" {
+		output.Raw(stdout, result.Raw)
+	}
+}
+
+func installCommand(explicitCwd string, args []string, stdout, stderr io.Writer) int {
+	options := install.Options{Agent: "none"}
+	target := "."
+	for index := 0; index < len(args); index++ {
+		arg := args[index]
+		switch {
+		case arg == "-h" || arg == "--help":
+			printHelp(stdout)
+			return 0
+		case arg == "--dry-run":
+			options.DryRun = true
+		case arg == "--print":
+			options.PrintOnly = true
+		case arg == "--target" || strings.HasPrefix(arg, "--target="):
+			value, ok := splitFlagValue(arg, "--target", args, &index)
+			if !ok {
+				return usage(stderr, "argument --target: expected one argument")
+			}
+			target = value
+		case arg == "--agent" || strings.HasPrefix(arg, "--agent="):
+			value, ok := splitFlagValue(arg, "--agent", args, &index)
+			if !ok {
+				return usage(stderr, "argument --agent: expected one argument")
+			}
+			switch value {
+			case "none", "claude", "pi":
+				options.Agent = value
+			default:
+				return usage(stderr, fmt.Sprintf(
+					"argument --agent: invalid choice: %s (choose from 'none', 'claude', 'pi')",
+					quote(value),
+				))
+			}
+		default:
+			return usage(stderr, "unrecognized arguments: "+arg)
+		}
+	}
+	root := resolveInstallRoot(explicitCwd, target)
+	result := install.Install(root, options)
+	renderInstallResult(stdout, stderr, result)
+	return result.ExitCode
+}
+
+type handoffRotatePayload struct {
+	HeadSHA     string  `json:"head_sha"`
+	Branch      string  `json:"branch"`
+	Rotated     bool    `json:"rotated"`
+	HandoffPath string  `json:"handoff_path"`
+	PrevPath    *string `json:"prev_path"`
+}
+
+func handoffCommand(explicitCwd string, args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		return usage(stderr, "the following arguments are required: handoff_action")
+	}
+	action := args[0]
+	if action == "-h" || action == "--help" {
+		printHelp(stdout)
+		return 0
+	}
+	rest := args[1:]
+	switch action {
+	case "rotate":
+		target, jsonOutput, code, proceed := parseRotateArgs(rest, stdout, stderr)
+		if !proceed {
+			return code
+		}
+		result := handoff.Rotate(handoff.Options{ExplicitCwd: explicitCwd, Target: target})
+		if result.ExitCode != 0 {
+			output.Block(stderr, result.Reason, result.Action)
+			return 1
+		}
+		if jsonOutput {
+			payload := handoffRotatePayload{
+				HeadSHA:     result.HeadSHA,
+				Branch:      result.Branch,
+				Rotated:     result.Rotated,
+				HandoffPath: handoff.HandoffRel,
+				PrevPath:    result.PrevPath,
+			}
+			_ = output.JSONPretty(stdout, payload)
+			return 0
+		}
+		fmt.Fprintf(stdout, "head_sha: %s\n", result.HeadSHA)
+		fmt.Fprintf(stdout, "branch: %s\n", result.Branch)
+		fmt.Fprintf(stdout, "rotated: %t\n", result.Rotated)
+		return 0
+	case "verify":
+		target, code, proceed := parseVerifyArgs(rest, stdout, stderr)
+		if !proceed {
+			return code
+		}
+		result := handoff.Verify(handoff.Options{ExplicitCwd: explicitCwd, Target: target})
+		if result.ExitCode != 0 {
+			output.BlockLine(stderr, result.Reason)
+			for _, issue := range result.Issues {
+				output.FindingLine(stderr, issue)
+			}
+			output.NextLine(stderr, result.Action)
+			return 1
+		}
+		output.PassLine(stdout, result.Pass)
+		return 0
+	default:
+		return usage(stderr, fmt.Sprintf(
+			"argument handoff_action: invalid choice: %s (choose from 'rotate', 'verify')",
+			quote(action),
+		))
+	}
+}
+
+func parseRotateArgs(args []string, stdout, stderr io.Writer) (string, bool, int, bool) {
+	target := "."
+	jsonOutput := false
+	for index := 0; index < len(args); index++ {
+		arg := args[index]
+		switch {
+		case arg == "-h" || arg == "--help":
+			printHelp(stdout)
+			return target, jsonOutput, 0, false
+		case arg == "--json":
+			jsonOutput = true
+		case arg == "--target" || strings.HasPrefix(arg, "--target="):
+			value, ok := splitFlagValue(arg, "--target", args, &index)
+			if !ok {
+				return target, jsonOutput, usage(stderr, "argument --target: expected one argument"), false
+			}
+			target = value
+		default:
+			return target, jsonOutput, usage(stderr, "unrecognized arguments: "+arg), false
+		}
+	}
+	return target, jsonOutput, 0, true
+}
+
+func parseVerifyArgs(args []string, stdout, stderr io.Writer) (string, int, bool) {
+	target := "."
+	for index := 0; index < len(args); index++ {
+		arg := args[index]
+		switch {
+		case arg == "-h" || arg == "--help":
+			printHelp(stdout)
+			return target, 0, false
+		case arg == "--target" || strings.HasPrefix(arg, "--target="):
+			value, ok := splitFlagValue(arg, "--target", args, &index)
+			if !ok {
+				return target, usage(stderr, "argument --target: expected one argument"), false
+			}
+			target = value
+		default:
+			return target, usage(stderr, "unrecognized arguments: "+arg), false
+		}
+	}
+	return target, 0, true
 }

@@ -77,6 +77,20 @@ func Toplevel(target string) (string, bool) {
 	return ResolveAbs(value), true
 }
 
+// ResolvePath expands a leading ~ and resolves the path to an absolute clean path.
+func ResolvePath(path string) string {
+	if path == "~" || strings.HasPrefix(path, "~/") || strings.HasPrefix(path, `~\`) {
+		if home, err := os.UserHomeDir(); err == nil {
+			if path == "~" {
+				path = home
+			} else {
+				path = filepath.Join(home, path[2:])
+			}
+		}
+	}
+	return ResolveAbs(path)
+}
+
 // ResolveRoot mirrors resolve_root: explicit -C (or cwd), then the Git toplevel if any.
 func ResolveRoot(explicit string) string {
 	candidate := explicit
@@ -88,16 +102,7 @@ func ResolveRoot(explicit string) string {
 	if candidate == "" {
 		return ""
 	}
-	if candidate == "~" || strings.HasPrefix(candidate, "~/") || strings.HasPrefix(candidate, `~\`) {
-		if home, err := os.UserHomeDir(); err == nil {
-			if candidate == "~" {
-				candidate = home
-			} else {
-				candidate = filepath.Join(home, candidate[2:])
-			}
-		}
-	}
-	resolved := ResolveAbs(candidate)
+	resolved := ResolvePath(candidate)
 	if top, ok := Toplevel(resolved); ok {
 		return top
 	}

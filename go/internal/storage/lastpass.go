@@ -6,6 +6,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+
+	"github.com/ROM4n2/defensive-cli/go/internal/fsio"
 )
 
 const LastPassFileName = "dfs-run-last-pass.json"
@@ -58,7 +60,7 @@ func SaveLastPass(path string, record LastPassRecord) error {
 	if err := encoder.Encode(record); err != nil {
 		return err
 	}
-	return atomicReplace(path, buffer.Bytes())
+	return fsio.AtomicReplace(path, buffer.Bytes())
 }
 
 func DiscardLastPass(path string) bool {

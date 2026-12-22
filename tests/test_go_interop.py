@@ -875,9 +875,6 @@ def test_claude_hook_json_protocol(cli: str, call, tmp_path: pathlib.Path) -> No
     "args,needle",
     [
         (["check", "--mode", "pre-push"], "pre-push"),
-        (["handoff", "rotate"], "handoff"),
-        (["handoff", "verify"], "handoff"),
-        (["install"], "install"),
     ],
 )
 def test_unsupported_commands_block_with_coverage_gaps(
