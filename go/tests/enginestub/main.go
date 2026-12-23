@@ -120,7 +120,13 @@ func main() {
 		exitIfMatched(args)
 		return
 	}
-	if output, ok := os.LookupEnv("DFS_ENGINE_STUB_OUTPUT"); ok {
+	output, matched := os.LookupEnv("DFS_ENGINE_STUB_OUTPUT")
+	if match := os.Getenv("DFS_ENGINE_STUB_OUTPUT_MATCH"); match != "" && strings.Contains(args, match) {
+		if matchOutput, ok := os.LookupEnv("DFS_ENGINE_STUB_MATCH_OUTPUT"); ok {
+			output, matched = matchOutput, true
+		}
+	}
+	if matched {
 		fmt.Print(output)
 	} else {
 		fmt.Println("1 passed")
