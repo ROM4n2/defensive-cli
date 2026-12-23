@@ -111,7 +111,7 @@ func readPythonSources(root string) (map[string]string, []string) {
 	for _, rel := range modules {
 		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
 		if err != nil {
-			unreadable = append(unreadable, rel+":0")
+			unreadable = append(unreadable, fmt.Sprintf("%s: %v", rel, err))
 			continue
 		}
 		sources[rel] = decodeUTF8Replace(data)
@@ -125,12 +125,21 @@ func runStructureAudit(root string) ([]Event, bool, error) {
 		return nil, false, err
 	}
 	sources, unreadable := readPythonSources(root)
+	if len(unreadable) > 0 {
+		events := []Event{{Kind: EventBlock, Text: fmt.Sprintf(
+			"structure: %d module(s) could not be read; cannot verify:", len(unreadable),
+		)}}
+		for _, item := range unreadable {
+			events = append(events, Event{Kind: EventFinding, Text: item})
+		}
+		events = append(events, Event{Kind: EventNext, Text: "restore read access to the listed modules, then re-run `dfs-cli check --mode ci`."})
+		return events, true, nil
+	}
 	findings, count, skipped := structure.AnalyzeSources(sources, cfg, false)
 	if count == 0 {
 		return []Event{{Kind: EventSkip, Text: "structure: no Python modules found; native project tools must take over."}}, false, nil
 	}
 	failures, suppressed := structure.ApplyTolerance(structure.FindStrings(findings), cfg)
-	skipped = append(skipped, unreadable...)
 	tail := structure.ToleranceTail(suppressed)
 	if len(failures) > 0 {
 		events := []Event{{Kind: EventBlock, Text: fmt.Sprintf("structure: %d issue(s)%s", len(failures), tail)}}

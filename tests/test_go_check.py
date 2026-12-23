@@ -7,6 +7,8 @@ oracle; Python syntax diagnostics are compared by code, location and blocking ou
 """
 from __future__ import annotations
 
+import contextlib
+import ctypes
 import hashlib
 import json
 import os
@@ -210,6 +212,40 @@ def _same_check(
     right = call("go", ["-C", str(go_repo), *args])
     assert left == right, f"oracle={left!r}\ngo={right!r}"
     return left
+
+
+@contextlib.contextmanager
+def _unreadable(path: pathlib.Path):
+    """Hold an exclusive Windows handle or drop POSIX read permission on a file."""
+    if os.name == "nt":
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateFileW.restype = ctypes.c_void_p
+        kernel32.CreateFileW.argtypes = [
+            ctypes.c_wchar_p,
+            ctypes.c_uint32,
+            ctypes.c_uint32,
+            ctypes.c_void_p,
+            ctypes.c_uint32,
+            ctypes.c_uint32,
+            ctypes.c_void_p,
+        ]
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        handle = kernel32.CreateFileW(str(path), 0x80000000, 0, None, 3, 0x80, None)
+        if handle in (None, ctypes.c_void_p(-1).value):
+            raise OSError(ctypes.get_last_error(), f"cannot lock {path}")
+        try:
+            yield
+        finally:
+            kernel32.CloseHandle(ctypes.c_void_p(handle))
+    else:
+        if hasattr(os, "geteuid") and os.geteuid() == 0:
+            pytest.skip("root bypasses chmod 000")
+        mode = path.stat().st_mode
+        path.chmod(0)
+        try:
+            yield
+        finally:
+            path.chmod(mode)
 
 
 # ---------------------------------------------------------------------------
@@ -664,6 +700,95 @@ def test_leak_tree_compares_with_oracle_and_redacts_secret(call, tmp_path: pathl
     assert ".env:1" not in err
     assert "[NAME]" in err
     assert SECRET not in (out + err)
+
+
+def test_go_check_unreadable_tracked_files_block_leak_and_structure(call, tmp_path: pathlib.Path) -> None:
+    """Intentional difference from v4.5.0 (#57): unreadable files cannot report clean.
+
+    Reproducer: lock the only tracked `app.py` (exclusive handle on Windows, chmod 000 on
+    POSIX) and run `check --mode ci --only leak|structure` or the full CI gate. v4.5.0
+    exits 0 while claiming the file was verified or no Python modules exist. The Go
+    candidate must block with the file named, keep a genuine no-Python repository as
+    skip, and pass again once the file is readable.
+    """
+    no_python = _repo(tmp_path, "unreadable-none", {"notes.txt": "clean\n"})
+    rc, out, err = call("go", ["-C", str(no_python), "check", "--mode", "ci", "--only", "structure"])
+    assert rc == 0, (out, err)
+    assert "[SKIP] structure: no Python modules found; native project tools must take over." in out
+    rc, out, err = call("go", ["-C", str(no_python), "check", "--mode", "ci", "--only", "leak"])
+    assert rc == 0, (out, err)
+    assert "[PASS] leak(tree): verified 2 tracked file(s)." in out
+
+    repo = _repo(tmp_path, "unreadable-all", {"app.py": "value = 1\n"})
+    with _unreadable(repo / "app.py"):
+        rc, out, err = call("go", ["-C", str(repo), "check", "--mode", "ci", "--only", "leak"])
+        assert rc == 1, (out, err)
+        assert "[PASS] leak(tree)" not in out and "[PASS] ci:" not in out
+        assert "app.py" in err and "could not be read" in err
+        assert "[FAIL] step: leak(tree)" in err and "[BLOCK] ci gate failed: leak" in err
+
+        rc, out, err = call("go", ["-C", str(repo), "check", "--mode", "ci", "--only", "structure"])
+        assert rc == 1, (out, err)
+        assert "[SKIP] structure: no Python modules found" not in out
+        assert "[PASS] structure:" not in out and "[PASS] ci:" not in out
+        assert "app.py" in err and "could not be read" in err
+        assert "[FAIL] step: structure" in err and "[BLOCK] ci gate failed: structure" in err
+
+        rc, out, err = call("go", ["-C", str(repo), "check", "--mode", "ci"])
+        assert rc == 1, (out, err)
+        assert "[PASS] ci:" not in out
+        assert "[SKIP] structure: no Python modules found" not in out
+        assert "[BLOCK] ci gate failed:" in err and "structure" in err and "leak" in err
+        assert "app.py" in err and "could not be read" in err
+
+    rc, out, err = call("go", ["-C", str(repo), "check", "--mode", "ci", "--only", "leak"])
+    assert rc == 0 and err == "", (out, err)
+    assert "[PASS] leak(tree): verified 2 tracked file(s)." in out
+    rc, out, err = call("go", ["-C", str(repo), "check", "--mode", "ci", "--only", "structure"])
+    assert rc == 0 and err == "", (out, err)
+    assert "[PASS] structure: 1 module(s)" in out
+    rc, out, err = call("go", ["-C", str(repo), "check", "--mode", "ci"])
+    assert rc == 0 and err == "", (out, err)
+    assert "[PASS] ci: hygiene, structure, map-status, leak clean." in out
+
+
+def test_go_check_partial_unreadable_blocks_until_restored(call, tmp_path: pathlib.Path) -> None:
+    """Intentional difference from v4.5.0 (#57): partial unreadable coverage blocks.
+
+    v4.5.0 reports the readable module count and passes while `extra.py` is unreadable;
+    the Go candidate blocks until every discovered module can be read again.
+    """
+    repo = _repo(
+        tmp_path,
+        "unreadable-partial",
+        {"app.py": "value = 1\n", "extra.py": "value = 2\n", "notes.txt": "clean\n"},
+    )
+    with _unreadable(repo / "extra.py"):
+        rc, out, err = call("go", ["-C", str(repo), "check", "--mode", "ci", "--only", "structure"])
+        assert rc == 1, (out, err)
+        assert "[PASS] structure:" not in out and "[PASS] ci:" not in out
+        assert "extra.py" in err and "could not be read" in err
+        assert "[FAIL] step: structure" in err and "[BLOCK] ci gate failed: structure" in err
+
+        rc, out, err = call("go", ["-C", str(repo), "check", "--mode", "ci", "--only", "leak"])
+        assert rc == 1, (out, err)
+        assert "[PASS] leak(tree)" not in out and "[PASS] ci:" not in out
+        assert "extra.py" in err and "could not be read" in err
+        assert "[FAIL] step: leak(tree)" in err and "[BLOCK] ci gate failed: leak" in err
+
+        rc, out, err = call("go", ["-C", str(repo), "check", "--mode", "ci"])
+        assert rc == 1, (out, err)
+        assert "[PASS] ci:" not in out
+        assert "[PASS] structure:" not in out and "[PASS] leak(tree)" not in out
+        assert "[BLOCK] ci gate failed:" in err and "structure" in err and "leak" in err
+        assert "extra.py" in err
+
+    rc, out, err = call("go", ["-C", str(repo), "check", "--mode", "ci", "--only", "structure"])
+    assert rc == 0 and err == "", (out, err)
+    assert "[PASS] structure: 2 module(s)" in out
+    rc, out, err = call("go", ["-C", str(repo), "check", "--mode", "ci", "--only", "leak"])
+    assert rc == 0 and err == "", (out, err)
+    assert "[PASS] leak(tree): verified 4 tracked file(s)." in out
 
 
 def test_leak_private_custom_rules_and_errors(call, tmp_path: pathlib.Path) -> None:
