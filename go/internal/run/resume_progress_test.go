@@ -584,7 +584,9 @@ func TestRunResumeCancelKeepsSavedProgress(t *testing.T) {
 	go func() {
 		deadline := time.Now().Add(4 * time.Second)
 		for time.Now().Before(deadline) {
-			if body, err := os.ReadFile(counter); err == nil && len(strings.Fields(string(body))) >= 3 {
+			// The stub records the counter before its argv log. Cancel only after
+			// the third complete invocation record, not the earlier start marker.
+			if body, err := os.ReadFile(argvLog); err == nil && strings.Count(string(body), "\n") >= 3 {
 				cancel()
 				return
 			}
