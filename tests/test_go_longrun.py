@@ -823,3 +823,35 @@ def test_fresh_usage_and_soft_timeout_output_contract(call, pytest_stub, tmp_pat
         assert "line-100" in out and "line-001" not in out, (cli, out)
         assert "verified:" not in out, cli
     assert not _state_file(noisy_repo).exists()
+
+
+def test_go_resume_unwritable_progress_reports_degradation(call, pytest_stub, tmp_path: pathlib.Path) -> None:
+    repo = _seed_repo(tmp_path, "go-unwritable-progress", _pytest_resume_files(pytest_stub, "run_timeout_s = 3\n"))
+    progress_dir = _progress_file(repo)
+    progress_dir.mkdir(parents=True)
+    (progress_dir / "keep").write_text("x", encoding="utf-8")
+    slow_env = {"DFS_ENGINE_STUB_COLLECT_OUTPUT": PYTEST_COLLECT, "DFS_ENGINE_STUB_SLEEP": "15s",
+                "DFS_ENGINE_STUB_SLEEP_MATCH": "tests/test_b.py"}
+    rc, out, err = call("go", ["-C", str(repo), "run"], env_extra=slow_env)
+    lines = _assert_two_line_block(rc, out, err)
+    assert lines[0].startswith(
+        "[BLOCK] run: soft timeout after 3s — 1/2 shard(s) completed. Resume progress could not be saved — "
+    ), lines
+    assert "saved progress could not be confirmed" in lines[1] and "recheck" in lines[1], lines
+    assert "resume the 1 remaining" not in lines[1], lines
+    assert "[RUN] shard passed: tests/test_a.py (1/2)" in err, err
+    block_at = err.index("[BLOCK] ")
+    assert err.index("[RUN] resume progress could not be read — ") > block_at, err
+    assert err.index("[RUN] resume progress save failed — ") > block_at, err
+    assert err.index("[RUN] resume: executed 1/2 shard(s): tests/test_a.py") > block_at, err
+    assert "saved progress could not be confirmed" in err, err
+    assert not _state_file(repo).exists()
+    assert progress_dir.is_dir() and (progress_dir / "keep").is_file()
+
+    rc, out, err = call("go", ["-C", str(repo), "run"], env_extra={"DFS_ENGINE_STUB_COLLECT_OUTPUT": PYTEST_COLLECT})
+    assert rc == 0 and "verified: all @ tree " in out, (rc, out, err)
+    assert "[RUN] resume progress save failed — " in err, err
+    assert "[RUN] resume progress cleanup failed — " in err, err
+    state = _read_state(repo)
+    assert state["target"] == "all" and state["tree_hash"] == _worktree_tree_hash(repo)
+    assert progress_dir.is_dir() and (progress_dir / "keep").is_file()

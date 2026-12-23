@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -18,34 +19,58 @@ import (
 	"github.com/ROM4n2/defensive-cli/go/internal/storage"
 )
 
-func moduleRoot(t *testing.T) string {
-	t.Helper()
-	workingDir, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
+var (
+	engineStubOnce     sync.Once
+	engineStubPath     string
+	engineStubBuildErr error
+	engineStubDir      string
+)
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if engineStubDir != "" {
+		_ = os.RemoveAll(engineStubDir)
 	}
-	root := filepath.Clean(filepath.Join(workingDir, "..", ".."))
-	if _, err := os.Stat(filepath.Join(root, "go.mod")); err != nil {
-		t.Fatalf("cannot locate go module root from %s: %v", workingDir, err)
-	}
-	return root
+	os.Exit(code)
 }
 
 func buildEngineStub(t *testing.T) string {
 	t.Helper()
-	root := moduleRoot(t)
-	name := "enginestub"
-	if runtime.GOOS == "windows" {
-		name += ".exe"
+	engineStubOnce.Do(func() {
+		workingDir, err := os.Getwd()
+		if err != nil {
+			engineStubBuildErr = err
+			return
+		}
+		root := filepath.Clean(filepath.Join(workingDir, "..", ".."))
+		if _, err := os.Stat(filepath.Join(root, "go.mod")); err != nil {
+			engineStubBuildErr = fmt.Errorf("cannot locate go module root from %s: %w", workingDir, err)
+			return
+		}
+		dir, err := os.MkdirTemp("", "dfs-run-enginestub-")
+		if err != nil {
+			engineStubBuildErr = err
+			return
+		}
+		engineStubDir = dir
+		name := "enginestub"
+		if runtime.GOOS == "windows" {
+			name += ".exe"
+		}
+		exe := filepath.Join(dir, name)
+		cmd := exec.Command("go", "build", "-o", exe, "./tests/enginestub")
+		cmd.Dir = root
+		combined, err := cmd.CombinedOutput()
+		if err != nil {
+			engineStubBuildErr = fmt.Errorf("build enginestub: %v\n%s", err, combined)
+			return
+		}
+		engineStubPath = exe
+	})
+	if engineStubBuildErr != nil {
+		t.Fatal(engineStubBuildErr)
 	}
-	exe := filepath.Join(t.TempDir(), name)
-	cmd := exec.Command("go", "build", "-o", exe, "./tests/enginestub")
-	cmd.Dir = root
-	combined, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("build enginestub: %v\n%s", err, combined)
-	}
-	return exe
+	return engineStubPath
 }
 
 func initTestRepo(t *testing.T) string {

@@ -30,6 +30,7 @@ type Options struct {
 	Discover    bool
 	Fresh       bool
 	OnProgress  func(ProgressEvent)
+	store       progressStore
 }
 
 type Kind int
@@ -74,6 +75,7 @@ type Result struct {
 	TreeHash string
 	Reason   string
 	Action   string
+	Recovery *Recovery
 }
 
 func blocked(reason, action string) Result {
