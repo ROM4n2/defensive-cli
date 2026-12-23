@@ -14,9 +14,35 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 from conftest import git, init_git_repo, write_dfs_toml
-from e2e_cli import _dfs
 
 _STATUS_PREFIX = "[DFS-PI] "
+
+
+def _dfs(
+    repo: pathlib.Path,
+    *args: str,
+    expected: int = 0,
+    env: dict[str, str] | None = None,
+    timeout: int = 60,
+) -> subprocess.CompletedProcess[str]:
+    entry_point = shutil.which("dfs-cli")
+    assert entry_point is not None, "Install the package and put dfs-cli on PATH before running E2E tests."
+    result = subprocess.run(
+        [entry_point, *args],
+        cwd=repo,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout,
+        check=False,
+    )
+    assert result.returncode == expected, (
+        f"{result.args!r} exited {result.returncode}, expected {expected}\n"
+        f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+    )
+    return result
 
 
 def _completion(content: dict[str, str], finish: str | None = None) -> str:

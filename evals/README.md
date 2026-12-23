@@ -3,12 +3,13 @@
 Zero-dependency (Python 3 stdlib only) evaluation suite for:
 - **L1 (`static_budget`)**: Token budget (`approx_tokens`), 9-skill hygiene/isolation, and `CLI-CONTRACT.md` sync.
 - **L2 (`api_tool_sim` + `routing_grader`)**: Single-hop DFS skill routing via OpenAI-compatible Chat Completions tool calling (`load_skill`).
-- **L3 (`l3/scenarios.py`)**: Offline CLI scenarios in temporary Git repositories. They exercise source via `python -m dfs_cli`, not a real coding agent.
 
-The required installed-CLI regression suite lives in [`tests/e2e_cli.py`](../tests/e2e_cli.py)
-and runs in CI on Linux and Windows. It includes a real failing acceptance test,
-independent checkout, and stale-receipt rejection. Neither suite measures
-agent task delivery; do not treat their pass counts as an agent score.
+CLI end-to-end and former L3 scenarios now run as Go tests against the built `dfs-cli`
+binary in [`go/tests/e2e`](../go/tests/e2e) (`go -C go test ./tests/e2e`), covering real
+Git hooks, independent checkout, stale-receipt rejection, and the five L3 scenarios.
+Python `tests/e2e_cli.py` and `evals/l3/` are retired; L1/L2 remain here and do not
+import L3. None of these suites measure agent task delivery; do not treat their pass
+counts as an agent score.
 
 ## Environment Variables (L2 Live Runs)
 
@@ -24,8 +25,8 @@ agent task delivery; do not treat their pass counts as an agent score.
 # L1 static & token budget gate (offline)
 python evals/run_eval.py --level l1
 
-# L3 offline source CLI scenarios
-python evals/run_eval.py --level l3
+# Go real-binary CLI and L3 contract scenarios (replaces retired Python L3)
+go -C go test ./tests/e2e
 
 # L2 offline dry-run (0 network calls; validates schema & prints sample payloads)
 python evals/run_eval.py --level l2 --dry-run
