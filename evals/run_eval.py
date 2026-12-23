@@ -25,7 +25,6 @@ from evals.graders.static_budget import (  # noqa: E402
     format_l1_markdown,
     run_static_budget,
 )
-from evals.l3 import format_l3_markdown, run_l3_suite  # noqa: E402
 from evals.runners.api_tool_sim import (  # noqa: E402
     load_routing_cases,
     resolve_api_config,
@@ -174,6 +173,8 @@ def main(argv: list[str] | None = None) -> int:
         all_passed = all_passed and l2_ok
 
     if args.level in ("l3", "all"):
+        from evals.l3 import format_l3_markdown, run_l3_suite
+
         l3_res = run_l3_suite()
         l3_md = format_l3_markdown(l3_res)
         print(l3_md)
