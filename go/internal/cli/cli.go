@@ -112,7 +112,7 @@ func quote(value string) string {
 func printHelp(w io.Writer) {
 	fmt.Fprintln(w, "usage: dfs-cli [-C DIR] <run|check|handoff|install> ...")
 	fmt.Fprintln(w, "  run [TARGET] [--acceptance|--discover|--fresh]  run tests and issue a tree-hash receipt")
-	fmt.Fprintln(w, "  check --mode stop [--claude-hook|--require-acceptance]  progressive gate (Stop)")
+	fmt.Fprintln(w, "  check --mode stop [--claude-hook|--pi-hook|--require-acceptance]  progressive gate (Stop)")
 	fmt.Fprintln(w, "  check --mode pre-commit|ci [--only STEP] [--emit-baseline] [--ratchet-guard] [--structure-base REV]  audit gate")
 	fmt.Fprintln(w, "  handoff rotate|verify [--target DIR] [--json]  session handoff rotation and verification")
 	fmt.Fprintln(w, "  install [--target DIR] [--agent none|claude|pi] [--dry-run] [--print]  mount overlay pre-commit and agent Stop hook")
@@ -227,6 +227,7 @@ type checkArgs struct {
 	budgetS           int
 	rangeSpec         *string
 	claudeHook        bool
+	piHook            bool
 	requireAcceptance bool
 }
 
@@ -240,6 +241,8 @@ func parseCheckArgs(args []string, stdout, stderr io.Writer) (checkArgs, int, bo
 			return parsed, 0, false
 		case arg == "--claude-hook":
 			parsed.claudeHook = true
+		case arg == "--pi-hook":
+			parsed.piHook = true
 		case arg == "--require-acceptance":
 			parsed.requireAcceptance = true
 		case arg == "--emit-baseline":
@@ -347,6 +350,10 @@ func checkCommand(explicitCwd string, args []string, stdout, stderr io.Writer) i
 	if !proceed {
 		return code
 	}
+	if parsed.piHook && (parsed.claudeHook || parsed.mode != "stop" || parsed.only != "" ||
+		parsed.emitBaseline || parsed.ratchetGuard || parsed.requireAcceptance || parsed.structureBase != nil) {
+		return usage(stderr, "--pi-hook is only for --mode stop and cannot combine with --claude-hook or audit flags")
+	}
 	if parsed.structureBase != nil {
 		trimmed := strings.TrimSpace(*parsed.structureBase)
 		if trimmed == "" || parsed.mode != "ci" || (parsed.only != "" && parsed.only != "structure") ||
@@ -396,6 +403,9 @@ func checkCommand(explicitCwd string, args []string, stdout, stderr io.Writer) i
 		}
 	}
 	result := check.Stop(check.Options{ExplicitCwd: explicitCwd, ClaudeHook: parsed.claudeHook})
+	if parsed.piHook {
+		return renderPiHook(stdout, stderr, result)
+	}
 	if parsed.claudeHook {
 		if result.Allowed {
 			return 0
