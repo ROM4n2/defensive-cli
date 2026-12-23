@@ -23,7 +23,7 @@
 
 ### Pi 宿主（`bg_run` / `bg_status` / `bg_logs` / `bg_kill`）：真实长任务与取消实测
 
-本会话（`PI_SESSION_ID=01a2a23d-491a-70ed-bd1f-eb55d85cd87a`）在本仓库根目录用 `bg_run` 做了四次有界实测，唯一 run ID 即任务 ID：`b9d8e4e56`（T1 非零终态）、`b1bd34d90`（T3 取消）、`b9cff9e00`（T4 截断）、`be08f4e1a`（裸 `dfs-cli run` 长跑）。模型 sleep 0 次、重复启动 0 次、人工介入 0 次。
+本次 Windows Pi 会话在本仓库根目录用 `bg_run` 做了四次有界实测，唯一 run ID 即任务 ID：`b9d8e4e56`（T1 非零终态）、`b1bd34d90`（T3 取消）、`b9cff9e00`（T4 截断）、`be08f4e1a`（裸 `dfs-cli run` 长跑）。模型 sleep 0 次、重复启动 0 次、人工介入 0 次。
 
 1. **单次启动并取得原句柄（PASS）**：一次 `bg_run` 即返回任务 ID、PID 与输出文件路径；`triggerOnCompletion:false` 时终态通知仍送达，但不触发新回合。
 2. **运行中按原句柄读取（PASS，流式）**：任务运行约 10 秒时 `bg_logs` 取回 `[START] t1-pi-host-h41` 与 `[TICK] t1-1..t1-3` 部分输出，并指向完整输出文件 —— 输出是流式可读的，不是只在终态给出。
@@ -58,7 +58,7 @@
 
 `bg_run` 把每个任务的 `.json`/`.output` 写在仓库内的 `.pi/tasks/<session>/<task-id>/`。该目录**未被忽略**：`git status --short` 显示 `?? .pi/`，`git add -A` 会把 `.pi/tasks/...` 的 6 个条目暂存进树（`git ls-files` 实测）。而 `worktree_tree_hash` 正是 `git add -A` + `git write-tree`（`src/dfs_cli/common/gitops.py:266`），所以：
 
-- 每次宿主任务都会改变 DFS 输入树。实测 tree hash 依次为 `1b6c4221…`（交接时）→ `b8edfbf0…` → `41e7a6c8…` → `b6354a10…` → `d51135e9…`，全部由 `.pi/tasks/` 增量造成。
+- 在本次未隔离且输出持续变化的工作区中，宿主任务改变 DFS 输入树。实测 tree hash 依次为 `1b6c4221…`（交接时）→ `b8edfbf0…` → `41e7a6c8…` → `b6354a10…` → `d51135e9…`，全部由 `.pi/tasks/` 增量造成。
 - `dfs-cli run` 在**启动时**快照 `initial_tree`（`src/dfs_cli/runner.py:975`），并在**运行结束后**重新计算树做比对。实测（任务 `be08f4e1a`，裸 `dfs-cli run`，无 `.dfs.toml` 时按上一条回执的 target 执行）：
 
   ```
@@ -68,10 +68,14 @@
   54 passed in 187.01s (0:03:07)
   ```
 
-  测试全绿（54 passed），但**回执未签发**：唯一的树变更来源就是 `bg_run` 自己在运行期间持续写的 `.output`。也就是说，**从 `bg_run` 内部发起的裸跑永远拿不到回执**，这是一个稳定的自失效循环，不是偶发竞态。
-- 结论：宿主任务产物必须与 DFS 输入树隔离。`.dfs/` 与 `.worktrees/` 已经通过 `.git/info/exclude` 排除（第 9、10 行），`.pi/` 缺失同类条目。本会话已在本地 `.git/info/exclude` 补上 `.pi/`（未跟踪，不进 PR）；补上后 `git status --short` 不再出现 `?? .pi/`，树 hash 从 `a2b04089…` 变为 `d53cdb01…`，且后续 `bg_run` 任务不再改动输入树。上游需在跟踪的 `.gitignore` 或宿主侧产物位置上做同等决策。
+  测试全绿（54 passed），但**回执未签发**：唯一的树变更来源就是 `bg_run` 自己在运行期间持续写的 `.output`。在该未隔离配置下，若后台输出在两次树快照间发生变化，DFS 必须拒绝签发回执；这不是测试失败，也不能外推到所有 Pi 配置。
+- 结论：宿主任务产物必须与 DFS 输入树隔离。`.dfs/` 与 `.worktrees/` 已经通过 `.git/info/exclude` 排除（第 9、10 行），`.pi/` 缺失同类条目。本会话已在本地 `.git/info/exclude` 补上 `.pi/`（未跟踪，不进 PR）；补上后 `git status --short` 不再出现 `?? .pi/`，树 hash 从 `a2b04089…` 变为 `d53cdb01…`，且后续 `bg_run` 任务不再改动输入树。此为临时本地观测，不是通用修复。优先将任务产物放在工作树外；若不可行，才评估精确的任务目录隔离，并验证真实已跟踪输入不会被漏算。单独跟踪 [#68](https://github.com/ROM4n2/defensive-cli/issues/68)。
 
-另记一个环境异常：`git check-ignore`（git 2.56.0.windows.4）对**任何带尾斜杠的路径**都返回 rc=0 并归因到全局忽略文件第 41 行，而该行实际为空、文件中也不存在 `pi` 字样（`grep` 实测）；不带尾斜杠的同一路径返回 rc=1。因此不能用 `check-ignore` 预测树包含，必须用 `git add -A` + `git ls-files` 实测。
+另记一个环境异常：`git check-ignore`（git 2.56.0.windows.4）在本次检查的带尾斜杠路径中均返回 rc=0 并归因到全局忽略文件第 41 行，而该行实际为空、文件中也不存在 `pi` 字样（`grep` 实测）；不带尾斜杠的同一路径返回 rc=1。因此不能用 `check-ignore` 预测树包含，须在隔离临时索引或专用测试仓库内核对实际树与路径，不能改动用户真实索引。
+
+### Go 候选边界（源码核对，未运行回归）
+
+[`WorktreeTreeHash`](../go/internal/git/git.go#L307) 同样在独立临时索引上执行 `git add -A` / `git write-tree`；[`run.go`](../go/internal/run/run.go#L237) 在执行前取树快照，执行后再次取树并由 `receipt.Decide` 拒绝变化的树。因而 Go 存在相同风险，但本文的 54 项实测由 Python 实现执行，**Go 复现与隔离后签发均为 UNVERIFIED**。另外临时索引未先载入已跟踪路径，需在 #68 验证忽略规则不会使真实已跟踪输入漏算；不能预设 `/.pi/tasks/` 安全。
 
 ## DFS 进程回收边界
 
@@ -83,5 +87,5 @@
 - 断线、强杀、句柄过期和进程身份错配必须单独注入；PID、旧回执或单独一个句柄都不足以证明结果适用于当前输入树。
 - 续跑是否可用由独立的有效进度和输入匹配规则决定；本报告不为无效/缺失记录承诺恢复，也不自动重试。
 - Pi 宿主：`bg_wait` 与 `bg_run` 任务 ID 的关系需由宿主侧确认（本报告只记录实测不匹配）；取消路径的 `taskkill` 未带 `/F` 与“已退出竞态”归因需宿主修复后复验。
-- Pi 宿主：`.pi/` 未隔离前，无法在仓库内用 `bg_run` 发起裸 `dfs-cli run` 并得到与运行后工作树一致的回执；需先决定把 `.pi/` 加入 `.git/info/exclude` 或由宿主改写任务产物位置。
+- Pi 宿主：本次 `.pi/tasks/` 持续写入使回执失效；隔离产物、真实 Go 回归及已跟踪路径负例单独由 #68 验收。
 - 跨会话/断线后原进程存活、宿主重启后按原句柄重新接入，仍未验证。
