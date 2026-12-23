@@ -77,19 +77,6 @@ def test_run_eval_l1_and_l2_dry_run_work_without_l3_import(tmp_path, monkeypatch
     assert l2_payload["case_count"] > 0
     assert finder.attempts == []
 
-
-def test_run_eval_lazy_l3_dispatch_still_invokes_suite(tmp_path, monkeypatch, capsys) -> None:
-    summary = {
-        "level": "l3",
-        "passed": True,
-        "total": 1,
-        "passed_count": 1,
-        "scenarios": [{"name": "stub", "passed": True, "duration_ms": 1, "detail": "ok"}],
-    }
-    monkeypatch.setattr("evals.l3.run_l3_suite", lambda base_dir=None: summary)
-    monkeypatch.delitem(sys.modules, "evals.run_eval", raising=False)
-    run_eval = importlib.import_module("evals.run_eval")
-
-    rc = run_eval.main(["--level", "l3", "--dry-run"])
-    assert rc == 0
-    assert "L3 End-to-End Scenarios (PASS: 1/1)" in capsys.readouterr().out
+    with pytest.raises(SystemExit) as rejected:
+        run_eval.build_parser().parse_args(["--level", "l3"])
+    assert rejected.value.code != 0

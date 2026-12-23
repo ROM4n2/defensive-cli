@@ -14,7 +14,7 @@
 
 - [ ] Ran `pytest -q` locally / 本地已运行 `pytest -q`
 - [ ] Ran `dfs-cli check --mode ci` locally / 本地已运行 `dfs-cli check --mode ci`
-- [ ] Ran `pytest -q tests/e2e_cli.py` if Git hooks / `install` / Stop checks are touched / 涉及 Git 钩子、`install` 或 Stop 检查时已运行 `pytest -q tests/e2e_cli.py`
+- [ ] Ran `go -C go test ./tests/e2e` if Git hooks / `install` / Stop checks are touched / 涉及 Git 钩子、`install` 或 Stop 检查时已运行 `go -C go test ./tests/e2e`
 - [ ] Updated `CHANGELOG.md` for behavior changes (if applicable) / 行为变化已同步更新 `CHANGELOG.md`（如适用）
 
 ## Invariants / 不变量核对
