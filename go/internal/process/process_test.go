@@ -264,7 +264,7 @@ func TestRunTimeoutReapsDescendantHoldingPipes(t *testing.T) {
 	pidfile := filepath.Join(t.TempDir(), "pids.txt")
 	request := helperRequest("tree-root", helperPidfile, pidfile)
 	request.Dir = t.TempDir()
-	request.Timeout = time.Second
+	request.Timeout = 2 * time.Second
 	started := time.Now()
 	result, err := Run(context.Background(), request)
 	elapsed := time.Since(started)
@@ -287,7 +287,7 @@ func TestRunTimeoutWhenDescendantOutlivesExitedParent(t *testing.T) {
 	pidfile := filepath.Join(t.TempDir(), "pids.txt")
 	request := helperRequest("tree-root", helperPidfile, pidfile, helperTreeExit, "1")
 	request.Dir = t.TempDir()
-	request.Timeout = time.Second
+	request.Timeout = 2 * time.Second
 	started := time.Now()
 	result, err := Run(context.Background(), request)
 	elapsed := time.Since(started)

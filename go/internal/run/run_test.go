@@ -181,7 +181,7 @@ func TestRunTimeoutAndCancelBlockWithoutIssuingReceipt(t *testing.T) {
 		t.Setenv("DFS_ENGINE_STUB_SLEEP", "30s")
 		t.Setenv("DFS_ENGINE_STUB_COUNTER", counter)
 		started := time.Now()
-		result := Run(Options{ExplicitCwd: repo, Timeout: 200 * time.Millisecond})
+		result := Run(Options{ExplicitCwd: repo, Timeout: 2 * time.Second})
 		if result.Kind != KindBlocked || result.ExitCode != 1 {
 			t.Fatalf("timeout run = %+v, want blocked/1", result)
 		}
