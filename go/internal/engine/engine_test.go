@@ -27,6 +27,33 @@ func TestForEngineLabels(t *testing.T) {
 	}
 }
 
+func TestPositiveCountEvidence(t *testing.T) {
+	cases := []struct {
+		engine string
+		output string
+		want   int
+	}{
+		{"pytest", "1 passed in 0.01s", 1},
+		{"pytest", "3 passed, 1 skipped in 0.02s", 3},
+		{"pytest", "0 passed in 0.01s", 0},
+		{"pytest", "2 skipped in 0.01s", 0},
+		{"pytest", "no tests ran in 0.01s", 0},
+		{"pytest", "", 0},
+		{"go", "ok  pkg 0.01s", 1},
+		{"go", "ok  pkg 0.01s\n?   pkg2 [no test files]", 1},
+		{"go", "ok  pkg 0.01s\nFAIL\tpkg2", 0},
+		{"go", "?   pkg [no test files]", 0},
+		{"go", "FAIL\tpkg [build failed]", 0},
+		{"go", "", 0},
+		{"node", "1 passed", 0},
+	}
+	for _, item := range cases {
+		if got := PositiveCount(item.engine, item.output); got != item.want {
+			t.Errorf("PositiveCount(%q, %q) = %d, want %d", item.engine, item.output, got, item.want)
+		}
+	}
+}
+
 func TestEmptyRunReasonHeuristics(t *testing.T) {
 	cases := []struct {
 		engine string
