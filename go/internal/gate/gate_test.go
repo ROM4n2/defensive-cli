@@ -40,6 +40,26 @@ func TestEvaluateAllowsCleanAndPrivateOnlyTrees(t *testing.T) {
 	}
 }
 
+func TestEvaluateBasisDistinguishesCleanAndReceipt(t *testing.T) {
+	input := baseInput()
+	input.Entries = nil
+	if v := Evaluate(input); !v.Allow || v.Basis != "clean" {
+		t.Fatalf("clean basis = %+v", v)
+	}
+	input.Entries = []Change{{Code: "??", Rel: ".dfs/notes.md"}, {Code: "??", Rel: ".worktrees/w/a.go"}}
+	if v := Evaluate(input); !v.Allow || v.Basis != "clean" {
+		t.Fatalf("private-only basis = %+v", v)
+	}
+	input = baseInput()
+	if v := Evaluate(input); !v.Allow || v.Basis != "receipt" {
+		t.Fatalf("receipt basis = %+v", v)
+	}
+	input.EvidenceMatches = false
+	if v := Evaluate(input); v.Allow || v.Basis != "" {
+		t.Fatalf("blocked basis = %+v", v)
+	}
+}
+
 func TestEvaluateProtectedPathsPrecedeBudgetAndSkip(t *testing.T) {
 	input := baseInput()
 	input.Entries = []Change{

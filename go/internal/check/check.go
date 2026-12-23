@@ -28,11 +28,20 @@ type Options struct {
 	Range         *string
 }
 
+const (
+	StatusPass        = "pass"
+	StatusClean       = "clean"
+	StatusBlocked     = "blocked"
+	StatusUnavailable = "unavailable"
+)
+
 type Result struct {
 	ExitCode int
 	Hook     bool
 	Allowed  bool
 	Retry    bool
+	Status   string
+	TreeHash string
 	Reason   string
 	Action   string
 	Events   []Event
@@ -42,12 +51,15 @@ func errorResult(options Options, reason string, action string) Result {
 	if options.ClaudeHook {
 		action = "fix the gate input before continuing."
 	}
-	return Result{ExitCode: 1, Hook: options.ClaudeHook, Reason: reason, Action: action}
+	return Result{
+		ExitCode: 1, Hook: options.ClaudeHook, Status: StatusUnavailable, Reason: reason, Action: action,
+	}
 }
 
 func blockedResult(options Options, reason, action string, retry bool) Result {
 	return Result{
-		ExitCode: 1, Hook: options.ClaudeHook, Allowed: false, Retry: retry, Reason: reason, Action: action,
+		ExitCode: 1, Hook: options.ClaudeHook, Allowed: false, Retry: retry,
+		Status: StatusBlocked, Reason: reason, Action: action,
 	}
 }
 
@@ -140,7 +152,15 @@ func Stop(options Options) Result {
 			return errorResult(options, saveErr.Error(), "fix the input above and re-run `dfs-cli check`.")
 		}
 	}
-	return Result{ExitCode: 0, Hook: options.ClaudeHook, Allowed: true}
+	status := StatusPass
+	if verdict.Basis == gate.BasisClean {
+		status = StatusClean
+	}
+	result := Result{ExitCode: 0, Hook: options.ClaudeHook, Allowed: true, Status: status}
+	if status == StatusPass {
+		result.TreeHash = treeHash
+	}
+	return result
 }
 
 type AcceptanceResult struct {

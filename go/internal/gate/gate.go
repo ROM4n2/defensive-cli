@@ -40,11 +40,17 @@ type Input struct {
 	MaxStopFailures int
 }
 
+const (
+	BasisClean   = "clean"
+	BasisReceipt = "receipt"
+)
+
 type Verdict struct {
 	Allow         bool
 	SaveState     bool
 	NeedsReset    bool
 	NextFailCount int
+	Basis         string
 	Reason        string
 	Action        string
 	Retry         bool
@@ -71,7 +77,7 @@ func FilterPrivate(entries []Change) []Change {
 func Evaluate(input Input) Verdict {
 	entries := FilterPrivate(input.Entries)
 	if len(entries) == 0 {
-		return Verdict{Allow: true, NeedsReset: input.FailCount != 0}
+		return Verdict{Allow: true, NeedsReset: input.FailCount != 0, Basis: BasisClean}
 	}
 	if hits := ProtectedHits(entries, input.ProtectedPaths); len(hits) > 0 {
 		shown := hits
@@ -111,7 +117,7 @@ func Evaluate(input Input) Verdict {
 				verified, shortHash(input.TreeHash)),
 			"run bare `dfs-cli run` (with no target path) to record a receipt before ending the turn")
 	}
-	return Verdict{Allow: true, NeedsReset: input.FailCount != 0}
+	return Verdict{Allow: true, NeedsReset: input.FailCount != 0, Basis: BasisReceipt}
 }
 
 func block(input Input, reason, action string) Verdict {
