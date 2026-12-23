@@ -867,25 +867,17 @@ def test_claude_hook_json_protocol(cli: str, call, tmp_path: pathlib.Path) -> No
 
 
 # ---------------------------------------------------------------------------
-# 7. Unsupported commands block explicitly with coverage gaps
+# 7. Coverage gaps are closed (pre-push ported to Go)
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    "args,needle",
-    [
-        (["check", "--mode", "pre-push"], "pre-push"),
-    ],
-)
-def test_unsupported_commands_block_with_coverage_gaps(
-    args: list[str], needle: str, call, tmp_path: pathlib.Path
-) -> None:
+def test_pre_push_is_covered_with_empty_coverage_gaps(call, tmp_path: pathlib.Path) -> None:
     repo = make_project(tmp_path / "repo")
-    rc, out, err = call("go", ["-C", str(repo), *args])
-    lines = assert_two_line_block(rc, out, err)
-    joined = "\n".join(lines)
-    assert "coverage gap" in joined and needle in joined, joined
-    assert "unsupported" in lines[0]
+    rc, out, err = call(
+        "go", ["-C", str(repo), "check", "--mode", "pre-push", "--range", "HEAD..HEAD"]
+    )
+    assert (rc, out, err) == (0, "", "[PASS] leak-check (--push): 0 commits to scan.\n")
+    assert "unsupported" not in (out + err) and "coverage gap" not in (out + err)
     assert not state_file(repo).exists()
 
 

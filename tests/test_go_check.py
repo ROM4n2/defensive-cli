@@ -919,3 +919,81 @@ def test_surface_validation_and_baseline_flags_compare_with_oracle(call, tmp_pat
             assert rc == 0 and "0 Python module(s), no new findings" in out
         else:
             assert rc == 1 and "cannot resolve Git revision 'history-not-fetched'" in err
+
+
+# --- pre-push (PR-V0) ---
+
+
+def _push_pair(clis, tmp_path: pathlib.Path, template: pathlib.Path, args: list[str], name: str, stdin_text: str = ""):
+    env = {**_strip_pythonpath(_isolated_git_env()), "GIT_CONFIG_GLOBAL": os.devnull, "PYTHONDONTWRITEBYTECODE": "1"}
+    results = []
+    for kind, repo in zip(("py", "go"), _pair(template, tmp_path, name)):
+        proc = subprocess.run(
+            [*clis[kind], "-C", str(repo), *args], cwd=str(tmp_path), env=env, input=stdin_text,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15, check=False,
+        )
+        results.append((proc.returncode, proc.stdout, proc.stderr))
+    assert results[0] == results[1], f"oracle={results[0]!r}\ngo={results[1]!r}"
+    return results[1]
+
+
+def test_pre_push_range_and_allowlist_compare_with_oracle(clis, tmp_path: pathlib.Path) -> None:
+    tpl = _repo(tmp_path, "pp-range", {"base.txt": "b\n"})
+    _write(tpl / ".dfs" / "leak-allowlist", "path:custom_allow/*\nALLOW_TOKEN_LINE\n")
+    assert git(tpl, "add", "-f", ".dfs/leak-allowlist").returncode == 0
+    _commit(tpl, "chore: allowlist")
+    base = git(tpl, "rev-parse", "HEAD").stdout.strip()
+    files = (("creds.py", f"K='{SECRET}'\n"), (".env", "X=1\n"), (".dfs/p.md", "x\n"),
+             ("custom_allow/a.env", f"K='{SECRET}'\n"), ("note.py", f"K='{SECRET}' # ALLOW_TOKEN_LINE\n"), ("cust.py", "v = RULEN-1234\n"))
+    for rel, body in files:
+        _write(tpl / rel, body)
+    _write(tpl / ".dfs.toml", '[leak]\nextra_patterns = ["RULEN-[0-9]+"]\n')
+    assert git(tpl, "add", "-f", *(rel for rel, _ in files)).returncode == 0
+    _commit(tpl, f"feat: add rules\n\n{PKM}\n{SECRET}")
+    base_args = ["check", "--mode", "pre-push"]
+    rc, out, err = _push_pair(clis, tmp_path, tpl, [*base_args, "--range", f"{base}..HEAD", "--budget-s", "0"], "range-leaks")
+    assert rc == 1 and out == "" and "[leak] scanned 1/1 commit(s)" in err and "custom_allow" not in err and "note.py" not in err
+    assert all(tag in err for tag in ("[LINE]", "[NAME]", "[PRIVATE]", "[PKM] commit:", "[CUSTOM]"))
+    assert err.endswith("[BLOCK] pre-push leak scan failed (see findings above)\n[NEXT] clean the commits before pushing.\n")
+    rc, out, err = _push_pair(clis, tmp_path, tpl, [*base_args, "--range", "bad..HEAD"], "bad-range")
+    want_bad = "[BLOCK] leak(push): invalid revision range: bad..HEAD\n[NEXT] pass a range Git can resolve, e.g. `origin/main..HEAD`.\n"
+    assert (rc, out, err) == (1, "", want_bad + "[BLOCK] pre-push leak scan failed (see findings above)\n[NEXT] clean the commits before pushing.\n")
+
+
+def test_pre_push_move_stdin_and_open_pipe_compare_with_oracle(clis, tmp_path: pathlib.Path) -> None:
+    tpl = _repo(tmp_path, "pp-move", {"s.txt": "s\n"})
+    host = "root = 'D:/" + "Users/alice/project'"
+    _write(tpl / "old.py", host + "\n")
+    _commit(tpl, "feat: add path")
+    sha1 = git(tpl, "rev-parse", "HEAD").stdout.strip()
+    git(tpl, "rm", "-q", "old.py")
+    _write(tpl / "moved.py", host + "\n")
+    _commit(tpl, "refactor: move path")
+    leak_tpl = _repo(tmp_path, "pp-stdin", {"b.txt": "b\n"})
+    base = git(leak_tpl, "rev-parse", "HEAD").stdout.strip()
+    assert git(leak_tpl, "update-ref", "refs/remotes/origin/main", base).returncode == 0
+    _write(leak_tpl / "l.py", f"TOKEN = '{SECRET}'\n")
+    _commit(leak_tpl, "feat: leak")
+    leak_sha = git(leak_tpl, "rev-parse", "HEAD").stdout.strip()
+    zero = "0" * 40
+    cases = [(tpl, ["--range", f"{sha1}~1..{sha1}"], "", 1, "[ABS_PATH]"), (tpl, ["--range", f"{sha1}..HEAD"], "", 0, "[PASS]"),
+             (leak_tpl, [], f"refs/heads/main {leak_sha} refs/heads/main {base}\n", 1, "[LINE]"),
+             (leak_tpl, [], f"refs/heads/main {zero} refs/heads/main {base}\n", 0, "[PASS]"),
+             (leak_tpl, [], f"refs/heads/topic {leak_sha} refs/heads/topic {zero}\n", 1, "[LINE]")]
+    for idx, (target, extra, stdin_text, want_rc, needle) in enumerate(cases):
+        rc, out, err = _push_pair(clis, tmp_path, target, ["check", "--mode", "pre-push", *extra], f"case-{idx}", stdin_text)
+        assert (rc, out) == (want_rc, "") and needle in err, (rc, out, err)
+
+    results = []
+    for kind in ("py", "go"):
+        proc = subprocess.Popen(
+            [*clis[kind], "-C", str(tpl), "check", "--mode", "pre-push"], env=_strip_pythonpath(_isolated_git_env()),
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
+        try:
+            rc = proc.wait(timeout=5)
+            results.append((rc, proc.stdout.read(), proc.stderr.read()))
+        finally:
+            for stream in (proc.stdin, proc.stdout, proc.stderr):
+                if stream:
+                    stream.close()
+    assert results[0] == results[1] == (0, "", "[PASS] leak-check (--push): 0 commits to scan.\n")
