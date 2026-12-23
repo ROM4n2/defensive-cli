@@ -769,6 +769,15 @@ def test_branch_switch_same_and_different_tree(cli: str, call, tmp_path: pathlib
 @pytest.mark.parametrize("cli", ["py", "go"])
 def test_corrupt_and_historical_state(cli: str, call, tmp_path: pathlib.Path) -> None:
     repo = make_project(tmp_path / "corrupt")
+    repo_state_path = git_dir(repo) / STATE_NAME
+    state_paths = {repo: repo_state_path}
+
+    def state_file(repo_path: pathlib.Path) -> pathlib.Path:
+        return state_paths[repo_path]
+
+    def read_state(repo_path: pathlib.Path) -> dict:
+        return json.loads(state_file(repo_path).read_text(encoding="utf-8"))
+
     state_file(repo).write_text("{not json", encoding="utf-8")
     assert _stop(repo, cli, call) == (0, "", "")
     assert state_file(repo).read_text(encoding="utf-8") == "{not json"
@@ -789,6 +798,8 @@ def test_corrupt_and_historical_state(cli: str, call, tmp_path: pathlib.Path) ->
     legacy = make_project(tmp_path / "legacy")
     _write(legacy / "dirty.py", "X = 1\n")
     tree = worktree_tree_hash(legacy)
+    legacy_state_path = git_dir(legacy) / STATE_NAME
+    state_paths[legacy] = legacy_state_path
     state_file(legacy).write_text(
         json.dumps({"tree_hash": tree, "target": "all", "verified_at": "2020-01-01T00:00:00+00:00"}) + "\n",
         encoding="utf-8",
