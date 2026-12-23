@@ -108,6 +108,55 @@ skip_markers = ["NOQA"]
 	}
 }
 
+func TestStopReportsStatusAndDecisionTreeHash(t *testing.T) {
+	repo := initCheckRepo(t, "[tests]\ncommand = [\"pytest\", \"-q\"]\n")
+	if got := Stop(Options{ExplicitCwd: repo}); got.Status != "clean" {
+		t.Fatalf("clean status = %+v", got)
+	}
+	writeRepoFile(t, repo, ".dfs/notes.md", "note\n")
+	if got := Stop(Options{ExplicitCwd: repo}); got.Status != "clean" {
+		t.Fatalf("private-only status = %+v", got)
+	}
+	writeRepoFile(t, repo, "work.txt", "value\n")
+	blocked := Stop(Options{ExplicitCwd: repo})
+	if blocked.Status != "blocked" || !blocked.Retry {
+		t.Fatalf("blocked status = %+v", blocked)
+	}
+	tree, ok := git.WorktreeTreeHash(repo)
+	if !ok {
+		t.Fatal("worktree tree hash failed")
+	}
+	gitDir, ok := git.Dir(repo)
+	if !ok {
+		t.Fatal("git dir failed")
+	}
+	if err := storage.Save(filepath.Join(gitDir, storage.StateFileName),
+		storage.Record{TreeHash: tree, Target: "all"}); err != nil {
+		t.Fatal(err)
+	}
+	if passed := Stop(Options{ExplicitCwd: repo}); passed.Status != "pass" || passed.TreeHash != tree {
+		t.Fatalf("pass status = %+v, want tree %s", passed, tree)
+	}
+
+	invalid := initCheckRepo(t, "[tests\ncommand = 1\n")
+	if got := Stop(Options{ExplicitCwd: invalid}); got.Status != "unavailable" {
+		t.Fatalf("invalid config status = %+v", got)
+	}
+
+	saveFail := initCheckRepo(t, "[tests]\ncommand = [\"pytest\", \"-q\"]\n")
+	writeRepoFile(t, saveFail, "dirty.txt", "x\n")
+	saveGitDir, ok := git.Dir(saveFail)
+	if !ok {
+		t.Fatal("save-fail git dir failed")
+	}
+	if err := os.Mkdir(filepath.Join(saveGitDir, storage.StateFileName), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := Stop(Options{ExplicitCwd: saveFail}); got.Status != "unavailable" || got.ExitCode != 1 {
+		t.Fatalf("state save failure status = %+v", got)
+	}
+}
+
 func TestRequireAcceptanceLifecycle(t *testing.T) {
 	repo := initCheckRepo(t, `[tests]
 acceptance_command = ["python", "-c", "print('1 passed')"]

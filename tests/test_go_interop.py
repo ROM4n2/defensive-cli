@@ -945,3 +945,35 @@ def test_usage_errors_are_two_line_blocks(call, tmp_path: pathlib.Path) -> None:
         lines = assert_two_line_block(rc, out, err)
         assert "bad usage" in lines[0]
         assert "dfs-cli --help" in lines[1]
+
+
+def test_go_pi_hook_four_state_protocol(call, tmp_path: pathlib.Path) -> None:
+    repo = make_project(tmp_path / "repo")
+    hook = ["-C", str(repo), "check", "--mode", "stop", "--pi-hook"]
+    rc, out, err = call("go", hook)
+    assert (rc, err) == (0, "") and json.loads(out) == {"schema": "dfs-stop/1", "status": "clean"}
+    _write(repo / "dirty.py", "X = 1\n")
+    rc, out, err = call("go", hook)
+    blocked = json.loads(out)
+    assert (rc, err) == (0, "") and out.count("\n") == 1 and set(blocked) == {"schema", "status", "reason", "retry"}
+    assert blocked["status"] == "blocked" and blocked["retry"] is True
+    assert blocked["reason"].startswith("[BLOCK] ") and "\n[NEXT] " in blocked["reason"]
+    run_rc, run_out, run_err = call("go", ["-C", str(repo), "run"])
+    assert run_rc == 0, (run_out, run_err)
+    before_state = state_file(repo).read_bytes()
+    rc, out, err = call("go", hook)
+    passed = json.loads(out)
+    assert (rc, err) == (0, "") and out.count("\n") == 1 and set(passed) == {"schema", "status", "basis", "tree_hash"}
+    assert passed["status"] == "pass" and passed["basis"] == "receipt"
+    assert passed["tree_hash"] == read_state(repo)["tree_hash"] == worktree_tree_hash(repo)
+    assert state_file(repo).read_bytes() == before_state
+    assert call("go", ["-C", str(repo), "check", "--mode", "stop", "--claude-hook"]) == (0, "", "")
+    _write(repo / ".dfs.toml", "[tests\ncommand = 1\n")
+    rc, out, err = call("go", hook)
+    unavailable = json.loads(out)
+    assert (rc, err) == (0, "") and set(unavailable) == {"schema", "status", "reason"}
+    assert unavailable["status"] == "unavailable" and unavailable["reason"].strip() and "[BLOCK]" not in unavailable["reason"]
+    for extra in (["--claude-hook"], ["--mode", "ci"], ["--only", "hygiene"], ["--emit-baseline"],
+                  ["--ratchet-guard"], ["--require-acceptance"], ["--structure-base", "HEAD"]):
+        rc, out, err = call("go", ["-C", str(repo), "check", "--pi-hook", *extra])
+        assert out == "" and "bad usage" in assert_two_line_block(rc, out, err)[0]
