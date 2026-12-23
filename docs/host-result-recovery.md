@@ -56,7 +56,7 @@
 
 ## 宿主任务产物与 DFS 输入树（实测边界）
 
-`bg_run` 把每个任务的 `.json`/`.output` 写在仓库内的 `.pi/tasks/<session>/<task-id>/`。该目录**未被忽略**：`git status --short` 显示 `?? .pi/`，`git add -A` 会把 `.pi/tasks/...` 的 6 个条目暂存进树（`git ls-files` 实测）。而 `worktree_tree_hash` 正是 `git add -A` + `git write-tree`（`src/dfs_cli/common/gitops.py:266`），所以：
+`bg_run` 把每个任务的元数据与输出写在仓库内的 `.pi/tasks/<sessionId>-<pid>/<taskId>.json` 与 `<taskId>.output`（单层 `<sessionId>-<pid>` 目录，2026-12-24 源码与真实宿主复核确认）。该目录**未被忽略**时：`git status --short` 显示 `?? .pi/`，`git add -A` 会把 `.pi/tasks/...` 的条目暂存进树。而当时 Python 实现的 `worktree_tree_hash` 是 `git add -A` + `git write-tree`（`src/dfs_cli/common/gitops.py:266`），所以：
 
 - 在本次未隔离且输出持续变化的工作区中，宿主任务改变 DFS 输入树。实测 tree hash 依次为 `1b6c4221…`（交接时）→ `b8edfbf0…` → `41e7a6c8…` → `b6354a10…` → `d51135e9…`，全部由 `.pi/tasks/` 增量造成。
 - `dfs-cli run` 在**启动时**快照 `initial_tree`（`src/dfs_cli/runner.py:975`），并在**运行结束后**重新计算树做比对。实测（任务 `be08f4e1a`，裸 `dfs-cli run`，无 `.dfs.toml` 时按上一条回执的 target 执行）：
@@ -69,13 +69,13 @@
   ```
 
   测试全绿（54 passed），但**回执未签发**：唯一的树变更来源就是 `bg_run` 自己在运行期间持续写的 `.output`。在该未隔离配置下，若后台输出在两次树快照间发生变化，DFS 必须拒绝签发回执；这不是测试失败，也不能外推到所有 Pi 配置。
-- 结论：宿主任务产物必须与 DFS 输入树隔离。`.dfs/` 与 `.worktrees/` 已经通过 `.git/info/exclude` 排除（第 9、10 行），`.pi/` 缺失同类条目。本会话已在本地 `.git/info/exclude` 补上 `.pi/`（未跟踪，不进 PR）；补上后 `git status --short` 不再出现 `?? .pi/`，树 hash 从 `a2b04089…` 变为 `d53cdb01…`，且后续 `bg_run` 任务不再改动输入树。此为临时本地观测，不是通用修复。优先将任务产物放在工作树外；若不可行，才评估精确的任务目录隔离，并验证真实已跟踪输入不会被漏算。单独跟踪 [#68](https://github.com/ROM4n2/defensive-cli/issues/68)。
+- 结论：宿主任务产物必须与 DFS 输入树隔离。`.dfs/` 与 `.worktrees/` 已经通过 `.git/info/exclude` 排除（第 9、10 行）。本会话当时曾在本地 `.git/info/exclude` 临时补上整个 `.pi/` 做观测（未跟踪，不进 PR），补上后 `git status --short` 不再出现 `?? .pi/`，树 hash 从 `a2b04089…` 变为 `d53cdb01…`。**后续复核证明整目录忽略 `.pi/` 过宽**：它会同时隐藏非任务 `.pi/` 文件（例如新增 `.pi/config.local.json` 后树不变、Stop 走 clean 分支直接放行），因此该临时做法不作为推荐方案。当前操作员隔离方案、W1 快照前提与正负例统一由 [Pi 后台任务产物与 DFS 输入树隔离](host-task-isolation.md) 给出；背景跟踪 [#68](https://github.com/ROM4n2/defensive-cli/issues/68)。
 
-另记一个环境异常：`git check-ignore`（git 2.56.0.windows.4）在本次检查的带尾斜杠路径中均返回 rc=0 并归因到全局忽略文件第 41 行，而该行实际为空、文件中也不存在 `pi` 字样（`grep` 实测）；不带尾斜杠的同一路径返回 rc=1。因此不能用 `check-ignore` 预测树包含，须在隔离临时索引或专用测试仓库内核对实际树与路径，不能改动用户真实索引。
+另记一个环境异常：`git check-ignore`（git 2.56.0.windows.4）在本次检查的带尾斜杠路径中均返回 rc=0 并归因到全局忽略文件第 41 行，而该行实际为空、文件中也不存在 `pi` 字样（`grep` 实测）；不带尾斜杠的同一路径返回 rc=1。2026-12-24 复核补充查明：本机全局 `core.excludesfile`（`~/.gitignore_global`）第 43 行确有 `*.log`（第 41 行确为空行），因此文件名命中全局扩展名规则与是否写有 `.pi` 无关；`check-ignore` 报告的归因行号与 `.pi` 检索结果不能用来推断树包含，仍须以隔离临时索引或 `git ls-files` 实测核对，且不能改动用户真实索引。
 
-### Go 候选边界（源码核对，未运行回归）
+### Go 候选边界（更新至 W1 快照修复）
 
-[`WorktreeTreeHash`](../go/internal/git/git.go#L307) 同样在独立临时索引上执行 `git add -A` / `git write-tree`；[`run.go`](../go/internal/run/run.go#L237) 在执行前取树快照，执行后再次取树并由 `receipt.Decide` 拒绝变化的树。因而 Go 存在相同风险，但本文的 54 项实测由 Python 实现执行，**Go 复现与隔离后签发均为 UNVERIFIED**。另外临时索引未先载入已跟踪路径，需在 #68 验证忽略规则不会使真实已跟踪输入漏算；不能预设 `/.pi/tasks/` 安全。
+W1 M4 快照修复已随 PR #77 以提交 `1e24eba` 合入（含 `docs/adr/0001-go-migration.md` Amendment）：[`WorktreeTreeHash`](../go/internal/git/git.go#L311) 现从真实 index 读取跟踪条目经 `--index-info` 初始化临时索引再 `git add -A` / `git write-tree`，[`run.go`](../go/internal/run/run.go#L237) 仍在执行前取 `initialTree`、执行后再次取树并拒绝变化的树。2026-12-24 已在 Windows 真实 Pi `bg_run` 宿主下用含 W1 的 Go 二进制实机复验（不再仅是源码核对）：默认未忽略 `.pi/tasks/` 时测试全绿仍拒签、Stop 阻断；由用户手动精确加 `/.pi/tasks/` 后，运行期正常签发且 Stop 放行、非任务 `.pi/` 或已跟踪文件修改仍阻断。具体步骤、`/.pi/tasks/` 必须搭配 W1 M4 的原因及冻结 Python v4.5.0 的已知差异，统一见 [Pi 后台任务产物与 DFS 输入树隔离](host-task-isolation.md)。
 
 ## DFS 进程回收边界
 
