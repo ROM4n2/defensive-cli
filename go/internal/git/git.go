@@ -304,27 +304,50 @@ func VisibleFiles(target string, files []string) bool {
 	return true
 }
 
+// WorktreeTreeHash hashes worktree contents for the real index's tracked path set plus
+// non-ignored untracked files using a throwaway index populated from ls-files entries (no
+// cached stat or assume/skip flags carried over). The real index is only read by git ls-files
+// and never written or locked; a corrupt index fails closed instead of signing a partial tree.
 func WorktreeTreeHash(target string) (string, bool) {
+	root, ok := Toplevel(target)
+	if !ok {
+		return "", false
+	}
+	baseEnv := withoutEnv(os.Environ(), "GIT_INDEX_FILE")
+	staged, _, err := run(root, baseEnv, "ls-files", "--stage", "-z", "--full-name")
+	if err != nil {
+		return "", false
+	}
 	tmp, err := os.MkdirTemp("", "dfs-index-")
 	if err != nil {
 		return "", false
 	}
 	defer os.RemoveAll(tmp)
-	indexPath := filepath.Join(tmp, "index")
-	env := withoutEnv(os.Environ(), "GIT_INDEX_FILE")
-	env = append(env, "GIT_INDEX_FILE="+indexPath)
-	if _, _, err := run(target, env, "add", "-A"); err != nil {
+	env := append(append([]string(nil), baseEnv...), "GIT_INDEX_FILE="+filepath.Join(tmp, "index"))
+	if len(staged) > 0 {
+		if _, ok := runSnapshotGit(root, env, staged, "update-index", "-z", "--index-info"); !ok {
+			return "", false
+		}
+	}
+	if _, ok := runSnapshotGit(root, env, nil, "add", "-A"); !ok {
 		return "", false
 	}
-	out, _, err := run(target, env, "write-tree")
-	if err != nil {
-		return "", false
-	}
+	out, ok := runSnapshotGit(root, env, nil, "write-tree")
 	tree := strings.TrimSpace(string(out))
-	if tree == "" {
+	if !ok || tree == "" {
 		return "", false
 	}
 	return tree, true
+}
+
+func runSnapshotGit(dir string, env []string, input []byte, args ...string) ([]byte, bool) {
+	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	cmd.Env = env
+	if input != nil {
+		cmd.Stdin = bytes.NewReader(input)
+	}
+	out, err := cmd.Output()
+	return out, err == nil
 }
 
 func withoutEnv(env []string, key string) []string {

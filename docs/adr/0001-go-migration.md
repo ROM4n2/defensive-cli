@@ -91,3 +91,28 @@ PR 1 后可提前验证解析器，不混入首个 PR。用导入图、复杂度
 - 迁移不顺带改变回执有效范围、并发策略或测试提速策略。兼容缺口另提决策。
   无 Python 指 CLI 本体，不意味着能在缺少 pytest 的机器运行用户的 pytest 套件。
 - 发布方式若不兼容，先决定升级说明和版本。候选验证前不撤旧包、不改默认安装、不要求双装。
+
+## Amendment（2026-12-23，W1 工作树快照跟踪集合）
+
+`gitops.py:266-291` 对应的 Go `WorktreeTreeHash` 原先在空临时索引上执行 `git add -A`。实测（Git
+2.56.0.windows.4）证明：已提交后被加入 ignore/exclude、或已强制暂存后被加入 ignore/exclude 的路径会被空临时索引
+漏掉，修改这些路径时运行前后树哈希不变，`run` 仍签发回执且 Stop 放行（Issue #68 前置 W0 复现）。
+
+因此 Go 候选的 `WorktreeTreeHash` 改为：先用 `git ls-files --stage -z --full-name` 只读读取当前 worktree 真实
+index 的跟踪条目，再经 `git update-index -z --index-info` 灌入全新临时索引（不复制原 index 的 stat 缓存与
+`skip-worktree`/`assume-unchanged` 扩展标志，避免同大小改写因 stat 缓存漏检），随后在该临时索引执行 `git add -A`
+与 `git write-tree`。这样复用真实 index 的跟踪路径集合（不依赖 HEAD），文件内容仍取工作树；真实 index 不被写入
+或加锁，损坏 index 使 `ls-files` 非零退出时直接拒算。本段修订 §2 中“不用真实暂存区初始化临时索引”的限制；其余
+快照对照条款与干净树短路规则不变。冻结 Python v4.5.0 不改动。
+
+兼容边界：回执与进度文件格式版本不变。未含上述重叠路径的仓库树哈希与旧算法逐位相同，旧回执、续跑、验收键与
+Python↔Go 顺序互通继续有效；含上述路径的受影响仓库因新旧树哈希不等使旧回执/旧进度自然失效，需用当前二进制
+重跑一次 `dfs-cli run` 重签（安全方向，不误放行）。跨实现顺序读取在受影响树上同样表现为树不匹配阻断。
+
+回归定位：Go 测试 `TestWorktreeTreeHashCommittedThenExcluded`、
+`TestWorktreeTreeHashStagedIgnoredNew`、`TestWorktreeTreeHashWorktreeContentSemantics`、
+`TestWorktreeTreeHashLeavesRealIndexUntouched`、`TestWorktreeTreeHashFailsClosedOnBadIndex`、
+`TestWorktreeTreeHashLinkedWorktreeIsolation`、`TestRunTrackedIgnoredSnapshotReceiptAndCorruptIndex`、
+`TestStopRejectsChangedIgnoredTrackedTreeAndCorruptIndex`，以及 `tests/test_go_snapshot_interop.py` 中
+`test_go_tracked_ignored_mutation_blocks_run_and_stop` 与
+`test_go_historical_receipt_compatibility_by_tree_domain`。
