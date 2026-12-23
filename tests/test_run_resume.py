@@ -13,7 +13,12 @@ from conftest import git, init_git_repo, python_snippet, run_cli_inproc, toml_ar
 from dfs_cli import runner
 from dfs_cli.common import gitops
 from dfs_cli.config import ConfigError, load_config
-from dfs_cli.run_progress import load_progress, progress_path, save_progress
+from dfs_cli.run_progress import (
+    load_progress,
+    load_progress_evidence,
+    progress_path,
+    save_progress,
+)
 from dfs_cli.state import load_state, state_path
 
 PYTEST_CMD = [sys.executable, "-m", "pytest", "-q"]
@@ -60,6 +65,8 @@ def _pytest_fake(
             )
         shard = argv[-1]
         if shard == "tests/test_a.py":
+            if state.get("skip_a"):
+                return subprocess.CompletedProcess(argv, 0, "1 skipped in 0.01s\n", "")
             return subprocess.CompletedProcess(argv, 0, "1 passed in 0.01s\n", "")
         if shard == "tests/test_b.py":
             if state.get("timeout_b"):
@@ -68,6 +75,8 @@ def _pytest_fake(
                 )
             if state.get("fail_b"):
                 return subprocess.CompletedProcess(argv, 1, "FAILED tests/test_b.py::test_b\n", "")
+            if state.get("skip_b"):
+                return subprocess.CompletedProcess(argv, 0, "1 skipped in 0.01s\n", "")
             return subprocess.CompletedProcess(argv, 0, "1 passed in 0.01s\n", "")
         raise AssertionError(f"unexpected argv: {argv}")
 
@@ -98,6 +107,7 @@ def test_resume_pytest_skips_completed_shards_after_soft_timeout(
     assert progress is not None and progress.is_file()
     payload = json.loads(progress.read_text(encoding="utf-8"))
     assert payload["completed"] == ["tests/test_a.py"]
+    assert payload["evidence"] == {"tests/test_a.py": 1}
     assert payload["tree_hash"] == gitops.worktree_tree_hash(repo)
     assert payload["command"] == PYTEST_CMD
 
@@ -129,13 +139,146 @@ def test_resume_pytest_keeps_progress_when_a_shard_fails(
     assert not state_path(repo).exists()
 
 
-def test_resume_pytest_reuses_fully_completed_progress_without_running_tests(
+def test_resume_pytest_skipped_only_blocks_without_progress(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = _pytest_repo(tmp_path, timeout_s=0)
+    calls: list[list[str]] = []
+    monkeypatch.setattr(runner, "_spawn", _pytest_fake(calls, state={"skip_a": True, "skip_b": True}))
+    for attempt in (1, 2):
+        rc, _, err = run_cli_inproc(["-C", str(repo), "run"], capsys)
+        assert rc == 1
+        assert "[BLOCK] run: zero test cases executed — every collected test was skipped/deselected." in err
+        assert "[NEXT] point the target at real tests; an empty run is not a pass." in err
+        assert "shard passed" not in err and "resume: skipping" not in err
+        assert _shard_calls(calls) == [[*PYTEST_CMD, "tests/test_a.py"], [*PYTEST_CMD, "tests/test_b.py"]]
+        assert not progress_path(repo).exists() and not state_path(repo).exists()
+        calls.clear()
+
+
+def test_run_progress_evidence_wire_format_and_legacy_read(tmp_path: pathlib.Path) -> None:
+    repo = _pytest_repo(tmp_path, timeout_s=0)
+    tree = gitops.worktree_tree_hash(repo)
+    path = progress_path(repo)
+    assert tree is not None and path is not None
+    assert save_progress(
+        repo, tree, PYTEST_CMD, ["a", "b", "a"], evidence={"a": 2, "b": 0, "c": 3}
+    )
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    assert payload["completed"] == ["a", "b"]
+    assert payload["evidence"] == {"a": 2}
+    assert load_progress_evidence(repo, tree, PYTEST_CMD) == (["a", "b"], {"a": 2})
+    assert save_progress(repo, tree, PYTEST_CMD, ["a"])
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    assert "evidence" not in payload
+    legacy = {"schema_version": "1", "tree_hash": tree, "command": PYTEST_CMD, "completed": ["a"]}
+    path.write_text(json.dumps(legacy) + "\n", encoding="utf-8")
+    assert load_progress_evidence(repo, tree, PYTEST_CMD) == (["a"], {})
+    legacy["evidence"] = {"a": "1", "b": 2}
+    path.write_text(json.dumps(legacy) + "\n", encoding="utf-8")
+    assert load_progress_evidence(repo, tree, PYTEST_CMD) == (["a"], {})
+
+
+def test_resume_pytest_mixed_suite_signs_with_partial_evidence(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = _pytest_repo(tmp_path, timeout_s=0)
+    calls: list[list[str]] = []
+    monkeypatch.setattr(runner, "_spawn", _pytest_fake(calls, state={"skip_b": True}))
+    rc, out, err = run_cli_inproc(["-C", str(repo), "run"], capsys)
+    assert rc == 0, out + err
+    assert "[RUN] shard passed: tests/test_a.py (1/2)" in err
+    assert "shard passed: tests/test_b.py" not in err
+    assert "verified: all @ tree " in out
+    assert load_state(repo).tree_hash
+    assert not progress_path(repo).exists()
+
+
+def test_resume_pytest_trusted_progress_with_skipped_pending_shard_signs(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = _pytest_repo(tmp_path, timeout_s=0)
+    tree = gitops.worktree_tree_hash(repo)
+    assert tree is not None
+    assert save_progress(repo, tree, PYTEST_CMD, ["tests/test_a.py"], evidence={"tests/test_a.py": 1})
+    calls: list[list[str]] = []
+    monkeypatch.setattr(runner, "_spawn", _pytest_fake(calls, state={"skip_b": True}))
+    rc, out, err = run_cli_inproc(["-C", str(repo), "run"], capsys)
+    assert rc == 0, out + err
+    assert "resume: skipping 1/2 completed shard(s): tests/test_a.py" in err
+    assert "shard passed" not in err
+    assert _shard_calls(calls) == [[*PYTEST_CMD, "tests/test_b.py"]]
+    assert "verified: all @ tree " in out
+    assert load_state(repo).tree_hash
+    assert not progress_path(repo).exists()
+
+
+def test_resume_pytest_legacy_progress_rechecks_passing_shards(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     repo = _pytest_repo(tmp_path, timeout_s=0)
     tree = gitops.worktree_tree_hash(repo)
     assert tree is not None
     assert save_progress(repo, tree, PYTEST_CMD, ["tests/test_a.py", "tests/test_b.py"])
+    calls: list[list[str]] = []
+    monkeypatch.setattr(runner, "_spawn", _pytest_fake(calls, state={}))
+    rc, out, err = run_cli_inproc(["-C", str(repo), "run"], capsys)
+    assert rc == 0, out + err
+    assert "resume: skipping" not in err
+    assert _shard_calls(calls) == [[*PYTEST_CMD, "tests/test_a.py"], [*PYTEST_CMD, "tests/test_b.py"]]
+    assert "shard passed: tests/test_a.py (1/2)" in err
+    assert "shard passed: tests/test_b.py (2/2)" in err
+    assert "verified: all @ tree " in out
+    assert not progress_path(repo).exists()
+
+
+def test_resume_pytest_legacy_skipped_progress_consumed_and_blocks_twice(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = _pytest_repo(tmp_path, timeout_s=0)
+    tree = gitops.worktree_tree_hash(repo)
+    assert tree is not None
+    assert save_progress(repo, tree, PYTEST_CMD, ["tests/test_a.py", "tests/test_b.py"])
+    calls: list[list[str]] = []
+    monkeypatch.setattr(runner, "_spawn", _pytest_fake(calls, state={"skip_a": True, "skip_b": True}))
+    for _attempt in (1, 2):
+        rc, _, err = run_cli_inproc(["-C", str(repo), "run"], capsys)
+        assert rc == 1
+        assert "[BLOCK] run: zero test cases executed — every collected test was skipped/deselected." in err
+        assert "resume: skipping" not in err and "shard passed" not in err
+        assert _shard_calls(calls) == [[*PYTEST_CMD, "tests/test_a.py"], [*PYTEST_CMD, "tests/test_b.py"]]
+        assert not progress_path(repo).exists() and not state_path(repo).exists()
+        calls.clear()
+
+
+def test_resume_pytest_empty_output_without_evidence_blocks(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = _pytest_repo(tmp_path, timeout_s=0)
+
+    def fake(argv: list[str], root: pathlib.Path, *, deadline: float | None = None) -> subprocess.CompletedProcess[str]:
+        if "--collect-only" in argv:
+            return subprocess.CompletedProcess(argv, 0, "tests/test_a.py::test_a\n2 tests collected\n", "")
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(runner, "_spawn", fake)
+    rc, _, err = run_cli_inproc(["-C", str(repo), "run"], capsys)
+    assert rc == 1
+    assert "[BLOCK] run: zero test cases executed — no positive test evidence." in err
+    assert "shard passed" not in err and "resume: skipping" not in err
+    assert not progress_path(repo).exists() and not state_path(repo).exists()
+
+
+def test_resume_pytest_reuses_fully_completed_progress_without_running_tests(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = _pytest_repo(tmp_path, timeout_s=0)
+    tree = gitops.worktree_tree_hash(repo)
+    assert tree is not None
+    assert save_progress(
+        repo, tree, PYTEST_CMD, ["tests/test_a.py", "tests/test_b.py"],
+        evidence={"tests/test_a.py": 1, "tests/test_b.py": 1},
+    )
     calls: list[list[str]] = []
     monkeypatch.setattr(runner, "_spawn", _pytest_fake(calls, state={}))
 
@@ -266,13 +409,13 @@ def test_resume_go_packages_across_nested_modules(
             return subprocess.CompletedProcess(argv, 0, "example.com/demo\n", "")
         pkg = argv[-1]
         if pkg == "example.com/demo":
-            return subprocess.CompletedProcess(argv, 0, "ok\texample.com/demo\t0.01s\n", "")
+            return subprocess.CompletedProcess(argv, 0, "ok  \texample.com/demo\t0.01s\n", "")
         if pkg == "example.com/demo/desktop/bridge":
             if state["timeout_bridge"]:
                 raise runner._SoftTimeout(
                     subprocess.CompletedProcess(argv, 1, "--- FAIL: TestBridge\n", "")
                 )
-            return subprocess.CompletedProcess(argv, 0, "ok\texample.com/demo/desktop/bridge\t0.01s\n", "")
+            return subprocess.CompletedProcess(argv, 0, "ok  \texample.com/demo/desktop/bridge\t0.01s\n", "")
         raise AssertionError(f"unexpected argv: {argv}")
 
     monkeypatch.setattr(runner, "_spawn", fake)
