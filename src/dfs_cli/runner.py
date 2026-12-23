@@ -25,7 +25,7 @@ from .common import gitops
 from .config import Config, ConfigError, engine_for, load_config
 from .go_reuse import fresh_go_invocations, full_go_command
 from .run_reuse import LastPass, runner_inputs
-from .run_progress import clear_progress, load_progress, save_progress
+from .run_progress import clear_progress, prepare_resume_progress, save_progress
 from .state import acceptance_key, invalidate_pass, load_state, record_pass
 from .subprojects import has_root_marker
 from .test_entry import flat_pytest_command, flat_pytest_entry, is_scoped_go_entry
@@ -635,12 +635,26 @@ def _combine_shard_results(
     return subprocess.CompletedProcess([], code, "".join(stdout_parts), "".join(stderr_parts))
 
 
+def _positive_count(engine: str, output: str) -> int:
+    """Return proven test passes for one shard: pytest passed count or Go ok package."""
+    if engine == "pytest":
+        match = re.search(r"(\d+) passed", output)
+        count = int(match.group(1)) if match else 0
+        return count if count > 0 else 0
+    lines = output.splitlines()
+    if engine == "go" and not any(line.startswith("FAIL") for line in lines):
+        return 1 if any(line.startswith("ok ") for line in lines) else 0
+    return 0
+
+
 def _run_pending_shards(
     root: pathlib.Path,
     pending: list[_Shard],
     tree_hash: str,
     command: list[str],
     completed: list[str],
+    evidence: dict[str, int],
+    engine: str,
     total: int,
     deadline: float | None,
 ) -> tuple[list[tuple[_Shard, subprocess.CompletedProcess[str]]], bool]:
@@ -658,13 +672,16 @@ def _run_pending_shards(
             break
         results.append((shard, proc))
         if proc.returncode == 0:
-            completed.append(shard.shard_id)
-            save_progress(root, tree_hash, command, completed)
-            print(
-                f"[RUN] shard passed: {shard.shard_id} ({len(completed)}/{total})",
-                file=sys.stderr,
-                flush=True,
-            )
+            count = _positive_count(engine, (proc.stdout or "") + (proc.stderr or ""))
+            if count > 0:
+                completed.append(shard.shard_id)
+                evidence[shard.shard_id] = count
+                save_progress(root, tree_hash, command, completed, evidence)
+                print(
+                    f"[RUN] shard passed: {shard.shard_id} ({len(completed)}/{total})",
+                    file=sys.stderr,
+                    flush=True,
+                )
     return results, timed_out
 
 
@@ -741,9 +758,16 @@ def _run_resumable(
     if not shards:
         reason = "pytest collected nothing" if engine == "pytest" else "go test found no test files"
         return _emit_empty_run_block(reason, acceptance=False)
-    previous = set(load_progress(root, initial_tree, argv))
-    completed = [shard.shard_id for shard in shards if shard.shard_id in previous]
-    pending = [shard for shard in shards if shard.shard_id not in previous]
+    try:
+        trusted, evidence = prepare_resume_progress(
+            root, initial_tree, argv, [shard.shard_id for shard in shards]
+        )
+    except OSError as exc:
+        raise RunError(f"could not rewrite legacy resume progress — {exc}",
+                       "[NEXT] check permissions on the Git directory, then re-run `dfs-cli run`.") from exc
+    trusted_set = set(trusted)
+    completed = list(trusted)
+    pending = [shard for shard in shards if shard.shard_id not in trusted_set]
     if completed:
         print(
             f"[RUN] resume: skipping {len(completed)}/{len(shards)} completed shard(s): "
@@ -752,7 +776,7 @@ def _run_resumable(
             flush=True,
         )
     results, timed_out = _run_pending_shards(
-        root, pending, initial_tree, argv, completed, len(shards), deadline
+        root, pending, initial_tree, argv, completed, evidence, engine, len(shards), deadline
     )
     if timed_out:
         return _report_shard_timeout(cfg, results, shards, completed)
@@ -765,6 +789,7 @@ def _run_resumable(
         root, combined, argv, label, initial_tree,
         acceptance=False, engine=engine, record_receipt=record_receipt,
         failed_shards=failed_shards or None,
+        positive_evidence=sum(evidence.values()),
     )
     if rc == 0:
         clear_progress(root)
@@ -824,7 +849,8 @@ def _verify_and_record(root: pathlib.Path, proc: subprocess.CompletedProcess[str
                        argv: list[str], label: str, initial_tree: str,
                        *, acceptance: bool, engine: str, record_receipt: bool = True,
                        failed_modules: list[str] | None = None,
-                       failed_shards: list[str] | None = None) -> int:
+                       failed_shards: list[str] | None = None,
+                       positive_evidence: int | None = None) -> int:
     """Turn the engine result into a receipt or a two-line block."""
     invocation = "dfs-cli run" + ("" if label == "all" else f" {label}")
     combined = (proc.stdout or "") + (proc.stderr or "")
@@ -833,6 +859,10 @@ def _verify_and_record(root: pathlib.Path, proc: subprocess.CompletedProcess[str
     # Zero-case detection comes first: "no tests ran" is a different problem from "tests failed",
     # and pytest/unittest report it with a non-zero code that would otherwise mask the real cause.
     reason = _empty_run_reason(engine, combined)
+    if positive_evidence is not None and positive_evidence > 0:
+        reason = None
+    elif positive_evidence is not None and reason is None and proc.returncode == 0:
+        reason = "no positive test evidence"
     if reason:
         return _emit_empty_run_block(reason, acceptance=acceptance)
 
