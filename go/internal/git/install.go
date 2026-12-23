@@ -6,14 +6,21 @@ import (
 )
 
 // SetHooksPath sets local core.hooksPath and records the previous value when present.
-func SetHooksPath(target, value, backupKey, previous string) bool {
+func SetHooksPath(target, value, backupKey, previous string) error {
 	if previous != "" {
 		_, _, _ = run(target, nil, "config", "--local", backupKey, previous)
 	} else {
 		_, _, _ = run(target, nil, "config", "--local", "--unset", backupKey)
 	}
-	_, _, err := run(target, nil, "config", "--local", "core.hooksPath", value)
-	return err == nil
+	_, errOut, err := run(target, nil, "config", "--local", "core.hooksPath", value)
+	if err != nil {
+		detail := strings.Join(strings.Fields(string(errOut)), " ")
+		if detail == "" {
+			detail = err.Error()
+		}
+		return &Error{Op: "setting core.hooksPath", Detail: detail}
+	}
+	return nil
 }
 
 // GitPath resolves a path inside the Git directory via `git rev-parse --git-path`.
