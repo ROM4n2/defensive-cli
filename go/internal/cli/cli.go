@@ -206,6 +206,15 @@ func runCommand(explicitCwd string, args []string, stdout, stderr io.Writer) int
 	case run.KindBlocked:
 		output.Block(stderr, result.Reason, result.Action)
 	}
+	if result.Recovery != nil {
+		output.ResumeRecovery(stderr, output.ResumeNotice{
+			Executed: result.Recovery.Executed, Total: result.Recovery.Total,
+			Saved: result.Recovery.Saved, Recheck: result.Recovery.Recheck,
+			SavedKnown: result.Recovery.SavedKnown,
+			SaveError:  result.Recovery.SaveError, CleanupError: result.Recovery.CleanupError,
+			LoadError: result.Recovery.LoadError,
+		})
+	}
 	return result.ExitCode
 }
 

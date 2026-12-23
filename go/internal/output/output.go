@@ -144,6 +144,47 @@ func ProgressShardsPending(w io.Writer, ids []string) {
 	fmt.Fprintf(w, "[RUN] pending shards (%d): %s\n", len(ids), ShardSummary(ids))
 }
 
+type ResumeNotice struct {
+	Executed     []string
+	Total        int
+	Saved        []string
+	Recheck      []string
+	SavedKnown   bool
+	SaveError    string
+	CleanupError string
+	LoadError    string
+}
+
+// ResumeRecovery renders the post-block diagnostic explaining executed versus saved progress.
+func ResumeRecovery(w io.Writer, notice ResumeNotice) {
+	if notice.LoadError != "" {
+		fmt.Fprintf(w, "[RUN] resume progress could not be read — %s\n", notice.LoadError)
+	}
+	if notice.SaveError != "" {
+		fmt.Fprintf(w, "[RUN] resume progress save failed — %s\n", notice.SaveError)
+	}
+	if notice.CleanupError != "" {
+		fmt.Fprintf(w, "[RUN] resume progress cleanup failed — %s\n", notice.CleanupError)
+	}
+	if notice.SavedKnown {
+		if len(notice.Saved) != len(notice.Executed) || notice.SaveError != "" ||
+			notice.CleanupError != "" || notice.Recheck != nil {
+			fmt.Fprintf(w, "[RUN] resume: executed %d/%d shard(s): %s; saved %d shard(s): %s\n",
+				len(notice.Executed), notice.Total, ShardSummary(notice.Executed),
+				len(notice.Saved), ShardSummary(notice.Saved))
+		}
+		if notice.Recheck != nil {
+			fmt.Fprintf(w, "[RUN] resume: recheck %d shard(s): %s\n", len(notice.Recheck), ShardSummary(notice.Recheck))
+		}
+		return
+	}
+	fmt.Fprintf(w, "[RUN] resume: executed %d/%d shard(s): %s; saved progress could not be confirmed\n",
+		len(notice.Executed), notice.Total, ShardSummary(notice.Executed))
+	if notice.Recheck != nil {
+		fmt.Fprintf(w, "[RUN] resume: recheck all planned shard(s): %s\n", ShardSummary(notice.Recheck))
+	}
+}
+
 func collapseProgress(text string, limit int) string {
 	collapsed := strings.Join(strings.Fields(text), " ")
 	runes := []rune(collapsed)
