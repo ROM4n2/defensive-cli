@@ -14,6 +14,7 @@ import (
 	"github.com/ROM4n2/defensive-cli/go/internal/engine"
 	"github.com/ROM4n2/defensive-cli/go/internal/git"
 	"github.com/ROM4n2/defensive-cli/go/internal/process"
+	"github.com/ROM4n2/defensive-cli/go/internal/receipt"
 	"github.com/ROM4n2/defensive-cli/go/internal/reuse"
 	"github.com/ROM4n2/defensive-cli/go/internal/storage"
 	"github.com/ROM4n2/defensive-cli/go/internal/testplan"
@@ -266,6 +267,19 @@ func buildGoShards(ctx context.Context, root string, plan testplan.Plan, timeout
 	return shards, nil
 }
 
+func consumeLegacyProgress(path, treeHash string, command, trusted []string, evidence map[string]int) error {
+	if len(trusted) == 0 {
+		return storage.ClearProgress(path)
+	}
+	return storage.SaveProgress(path, storage.ProgressRecord{
+		SchemaVersion: reuse.ProgressSchemaVersion,
+		TreeHash:      treeHash,
+		Command:       command,
+		Completed:     trusted,
+		Evidence:      evidence,
+	})
+}
+
 func runWithResume(ctx context.Context, root string, plan testplan.Plan, initialTree string, timeout time.Duration, deadline time.Time, engineName string, baseCommand []string, changes []testplan.Change, options Options) Result {
 	var (
 		shards  []shard
@@ -294,8 +308,9 @@ func runWithResume(ctx context.Context, root string, plan testplan.Plan, initial
 	for _, item := range shards {
 		shardIDs = append(shardIDs, item.ID)
 	}
-	selectedCompleted := []string(nil)
-	selectedPending := shardIDs
+	trusted := []string{}
+	trustedSet := map[string]bool{}
+	evidence := map[string]int{}
 	gitDir, hasGitDir := git.Dir(root)
 	progressPath := ""
 	if hasGitDir {
@@ -303,22 +318,33 @@ func runWithResume(ctx context.Context, root string, plan testplan.Plan, initial
 		if record, ok := storage.LoadProgress(progressPath); ok {
 			progress := reuse.Progress{
 				SchemaVersion: record.SchemaVersion, TreeHash: record.TreeHash,
-				Command: record.Command, Completed: record.Completed,
+				Command: record.Command, Completed: record.Completed, Evidence: record.Evidence,
 			}
-			selectedCompleted, selectedPending, _ = reuse.SelectShards(progress, initialTree, plan.Argv, shardIDs)
+			selectedTrusted, selectedRecheck, _, matched := reuse.SelectResume(progress, initialTree, plan.Argv, shardIDs)
+			if matched {
+				for _, id := range selectedTrusted {
+					trusted = append(trusted, id)
+					trustedSet[id] = true
+					evidence[id] = progress.Evidence[id]
+				}
+				if len(selectedRecheck) > 0 {
+					if err := consumeLegacyProgress(progressPath, initialTree, plan.Argv, trusted, evidence); err != nil {
+						return blockedWithTail(
+							"",
+							"run: could not rewrite legacy resume progress — "+err.Error()+".",
+							"check permissions on the Git directory, then re-run `dfs-cli run`.",
+						)
+					}
+				}
+			}
 		}
 	}
-	completed := selectedCompleted
-	if completed == nil {
-		completed = []string{}
-	}
-	byID := make(map[string]shard, len(shards))
+	completed := append([]string{}, trusted...)
+	pending := make([]shard, 0, len(shards)-len(trusted))
 	for _, item := range shards {
-		byID[item.ID] = item
-	}
-	pending := make([]shard, 0, len(selectedPending))
-	for _, id := range selectedPending {
-		pending = append(pending, byID[id])
+		if !trustedSet[item.ID] {
+			pending = append(pending, item)
+		}
 	}
 	if len(completed) > 0 {
 		emitProgress(options, ProgressEvent{
@@ -366,16 +392,20 @@ func runWithResume(ctx context.Context, root string, plan testplan.Plan, initial
 		}
 		results = append(results, shardResult{Shard: item, Proc: proc})
 		if proc.ExitCode == 0 {
-			completed = append(completed, item.ID)
-			if hasGitDir {
-				_ = storage.SaveProgress(progressPath, storage.ProgressRecord{
-					SchemaVersion: reuse.ProgressSchemaVersion, TreeHash: initialTree,
-					Command: plan.Argv, Completed: completed,
+			count := engine.PositiveCount(engineName, proc.Stdout+proc.Stderr)
+			if count > 0 {
+				completed = append(completed, item.ID)
+				evidence[item.ID] = count
+				if hasGitDir {
+					_ = storage.SaveProgress(progressPath, storage.ProgressRecord{
+						SchemaVersion: reuse.ProgressSchemaVersion, TreeHash: initialTree,
+						Command: plan.Argv, Completed: completed, Evidence: evidence,
+					})
+				}
+				emitProgress(options, ProgressEvent{
+					Kind: ProgressShardPassed, ShardID: item.ID, Completed: len(completed), Total: len(shards),
 				})
 			}
-			emitProgress(options, ProgressEvent{
-				Kind: ProgressShardPassed, ShardID: item.ID, Completed: len(completed), Total: len(shards),
-			})
 		}
 	}
 	if timedOut {
@@ -415,7 +445,18 @@ func runWithResume(ctx context.Context, root string, plan testplan.Plan, initial
 			failedShards = append(failedShards, item.Shard.ID)
 		}
 	}
+	evidenceTotal := 0
+	for _, count := range evidence {
+		if count > 0 {
+			evidenceTotal += count
+		}
+	}
 	emptyReason := engine.EmptyRunReason(engineName, combined)
+	if evidenceTotal > 0 {
+		emptyReason = ""
+	} else if emptyReason == "" && exitCode == 0 {
+		emptyReason = engine.NoPositiveEvidenceReason
+	}
 	if emptyReason != "" {
 		action := "point the target at real tests; an empty run is not a pass."
 		return blockedWithTail(
@@ -443,20 +484,25 @@ func runWithResume(ctx context.Context, root string, plan testplan.Plan, initial
 			"check that `git add -A` / `git write-tree` work in this repo.",
 		)
 	}
-	if finalTree != initialTree {
+	verdict := receipt.Decide(exitCode, emptyReason, false, initialTree, finalTree)
+	switch verdict.Kind {
+	case receipt.VerdictTreeChanged:
 		return blockedWithTail(
 			combined,
 			"run: worktree changed while tests were running; no new receipt was issued.",
 			fmt.Sprintf("stop concurrent edits or tracked output writes, then re-run `%s`.", invocationName),
 		)
+	case receipt.VerdictRecordPass:
+		if _, failure := recordPass(root, initialTree, plan.Label, "", combined, nowUTC()); failure != nil {
+			return *failure
+		}
+		if hasGitDir {
+			_ = storage.ClearProgress(progressPath)
+		}
+		return Result{ExitCode: 0, Kind: KindVerified, Tail: combined, Scope: plan.Label, TreeHash: initialTree}
+	default:
+		return blockedWithTail(combined, "run: unexpected receipt verdict.", "re-run `dfs-cli run`.")
 	}
-	if _, failure := recordPass(root, initialTree, plan.Label, "", combined, nowUTC()); failure != nil {
-		return *failure
-	}
-	if hasGitDir {
-		_ = storage.ClearProgress(progressPath)
-	}
-	return Result{ExitCode: 0, Kind: KindVerified, Tail: combined, Scope: plan.Label, TreeHash: initialTree}
 }
 
 func combineShardResults(results []shardResult) string {

@@ -31,6 +31,7 @@ type Progress struct {
 	TreeHash      string
 	Command       []string
 	Completed     []string
+	Evidence      map[string]int
 }
 
 // LastPass is the metadata stored in dfs-run-last-pass.json.
@@ -76,6 +77,23 @@ func SelectShards(progress Progress, treeHash string, command, shards []string) 
 		completed = nil
 	}
 	return completed, pending, true
+}
+
+// SelectResume classifies completed shards as trusted (positive stored evidence)
+// or legacy recheck candidates; the remaining shards stay pending.
+func SelectResume(progress Progress, treeHash string, command, shards []string) (trusted, recheck, pending []string, matched bool) {
+	completed, pending, matched := SelectShards(progress, treeHash, command, shards)
+	if !matched {
+		return nil, nil, pending, false
+	}
+	for _, id := range completed {
+		if progress.Evidence[id] > 0 {
+			trusted = append(trusted, id)
+		} else {
+			recheck = append(recheck, id)
+		}
+	}
+	return trusted, recheck, pending, true
 }
 
 // LastPassTimestamp validates cached full-suite proof and returns its timestamp.

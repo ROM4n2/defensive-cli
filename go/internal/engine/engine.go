@@ -37,6 +37,41 @@ func For(command []string) string {
 	return head
 }
 
+// NoPositiveEvidenceReason explains a zero-exit run that produced no provable test pass.
+const NoPositiveEvidenceReason = "no positive test evidence"
+
+// PositiveCount returns how many test passes one shard's output proves.
+// Pytest requires a "N passed" count above zero; non-verbose Go records 1 when
+// at least one package reported ok. Empty output is not positive evidence.
+func PositiveCount(engineName, output string) int {
+	switch engineName {
+	case "pytest":
+		match := passedPattern.FindStringSubmatch(output)
+		if match == nil {
+			return 0
+		}
+		count, err := strconv.Atoi(match[1])
+		if err != nil || count <= 0 {
+			return 0
+		}
+		return count
+	case "go":
+		hasOK := false
+		for _, line := range splitLines(output) {
+			if strings.HasPrefix(line, "FAIL") {
+				return 0
+			}
+			if strings.HasPrefix(line, "ok ") {
+				hasOK = true
+			}
+		}
+		if hasOK {
+			return 1
+		}
+	}
+	return 0
+}
+
 func EmptyRunReason(engineName, output string) string {
 	if engineName == "pytest" {
 		if strings.Contains(output, "no tests ran") {

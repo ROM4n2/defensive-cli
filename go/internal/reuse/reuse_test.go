@@ -68,6 +68,50 @@ func TestSelectShardsMatchesTreeCommandAndOrder(t *testing.T) {
 	}
 }
 
+func TestSelectResumeClassifiesTrustedLegacyAndPending(t *testing.T) {
+	shards := []string{"pkg/a", "pkg/b", "pkg/c", "pkg/d"}
+	progress := Progress{
+		SchemaVersion: ProgressSchemaVersion,
+		TreeHash:      "tree-1",
+		Command:       []string{"go", "test", "./..."},
+		Completed:     []string{"pkg/c", "pkg/a", "pkg/b", "stale"},
+		Evidence:      map[string]int{"pkg/a": 2, "pkg/b": 0, "pkg/c": -1, "pkg/d": 1},
+	}
+	trusted, recheck, pending, matched := SelectResume(progress, "tree-1", []string{"go", "test", "./..."}, shards)
+	if !matched {
+		t.Fatal("matching progress must be accepted")
+	}
+	if !reflect.DeepEqual(trusted, []string{"pkg/a"}) ||
+		!reflect.DeepEqual(recheck, []string{"pkg/b", "pkg/c"}) ||
+		!reflect.DeepEqual(pending, []string{"pkg/d"}) {
+		t.Fatalf("trusted=%v recheck=%v pending=%v", trusted, recheck, pending)
+	}
+
+	legacy := Progress{
+		SchemaVersion: ProgressSchemaVersion,
+		TreeHash:      "tree-1",
+		Command:       []string{"go", "test", "./..."},
+		Completed:     []string{"pkg/a"},
+		Evidence:      map[string]int{"pkg/b": 5},
+	}
+	trusted, recheck, pending, matched = SelectResume(legacy, "tree-1", []string{"go", "test", "./..."}, shards)
+	if !matched || len(trusted) != 0 || !reflect.DeepEqual(recheck, []string{"pkg/a"}) ||
+		!reflect.DeepEqual(pending, []string{"pkg/b", "pkg/c", "pkg/d"}) {
+		t.Fatalf("legacy trusted=%v recheck=%v pending=%v matched=%v", trusted, recheck, pending, matched)
+	}
+
+	for _, item := range []Progress{
+		{SchemaVersion: "2", TreeHash: "tree-1", Command: []string{"go", "test", "./..."}, Completed: []string{"pkg/a"}, Evidence: map[string]int{"pkg/a": 1}},
+		{SchemaVersion: ProgressSchemaVersion, TreeHash: "tree-2", Command: []string{"go", "test", "./..."}, Completed: []string{"pkg/a"}, Evidence: map[string]int{"pkg/a": 1}},
+		{SchemaVersion: ProgressSchemaVersion, TreeHash: "tree-1", Command: []string{"go", "test", "."}, Completed: []string{"pkg/a"}, Evidence: map[string]int{"pkg/a": 1}},
+	} {
+		done, old, todo, ok := SelectResume(item, "tree-1", []string{"go", "test", "./..."}, shards)
+		if ok || len(done) != 0 || len(old) != 0 || !reflect.DeepEqual(todo, shards) {
+			t.Errorf("mismatched progress accepted: trusted=%v recheck=%v pending=%v matched=%v", done, old, todo, ok)
+		}
+	}
+}
+
 func TestLastPassTimestampValidation(t *testing.T) {
 	valid := LastPass{Schema: 1, Tree: "tree", Fingerprint: "fp", VerifiedAt: "2026-12-21T01:02:03+00:00"}
 	if timestamp, ok := LastPassTimestamp(valid, "tree", "fp"); !ok || timestamp != valid.VerifiedAt {
