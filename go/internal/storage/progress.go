@@ -3,6 +3,7 @@ package storage
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 
@@ -35,20 +36,30 @@ func ProgressPath(gitDir string) string {
 }
 
 func LoadProgress(path string) (ProgressRecord, bool) {
-	body, err := os.ReadFile(path)
+	record, err := ReadProgress(path)
 	if err != nil {
 		return ProgressRecord{}, false
 	}
+	return record, true
+}
+
+// ReadProgress preserves the concrete read, parse or shape error so callers can
+// distinguish missing progress from unreadable or corrupt records.
+func ReadProgress(path string) (ProgressRecord, error) {
+	body, err := os.ReadFile(path)
+	if err != nil {
+		return ProgressRecord{}, err
+	}
 	var raw any
 	if err := json.Unmarshal(body, &raw); err != nil {
-		return ProgressRecord{}, false
+		return ProgressRecord{}, fmt.Errorf("invalid progress JSON: %w", err)
 	}
 	if _, ok := raw.(map[string]any); !ok {
-		return ProgressRecord{}, false
+		return ProgressRecord{}, fmt.Errorf("invalid progress record shape")
 	}
 	var wire progressWire
 	if err := json.Unmarshal(body, &wire); err != nil {
-		return ProgressRecord{}, false
+		return ProgressRecord{}, fmt.Errorf("invalid progress record: %w", err)
 	}
 	record := ProgressRecord{
 		SchemaVersion: wire.SchemaVersion,
@@ -59,7 +70,7 @@ func LoadProgress(path string) (ProgressRecord, bool) {
 	if len(wire.Evidence) > 0 {
 		record.Evidence = validEvidence(wire.Evidence, wire.Completed)
 	}
-	return record, true
+	return record, nil
 }
 
 // validEvidence keeps only positive counts for shards listed in completed.

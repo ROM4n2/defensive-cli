@@ -25,6 +25,14 @@ func recordInvocation() {
 			_ = os.WriteFile(path, body, 0o644)
 		}
 	}
+	if path := os.Getenv("DFS_ENGINE_STUB_ARGV_LOG"); path != "" {
+		if body, err := json.Marshal(os.Args[1:]); err == nil {
+			if file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644); err == nil {
+				fmt.Fprintln(file, string(body))
+				file.Close()
+			}
+		}
+	}
 	if path := os.Getenv("DFS_ENGINE_STUB_CWD"); path != "" {
 		if cwd, err := os.Getwd(); err == nil {
 			_ = os.WriteFile(path, []byte(cwd), 0o644)

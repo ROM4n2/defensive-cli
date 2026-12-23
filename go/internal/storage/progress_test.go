@@ -239,3 +239,28 @@ func TestLoadLastPassRejectsCorruptOversizedAndInvalidShapes(t *testing.T) {
 		}
 	}
 }
+
+func TestReadProgressPreservesConcreteErrors(t *testing.T) {
+	dir := t.TempDir()
+	missing := filepath.Join(dir, "missing.json")
+	if _, err := ReadProgress(missing); !os.IsNotExist(err) {
+		t.Fatalf("missing progress error = %v, want not exist", err)
+	}
+	corrupt := filepath.Join(dir, "corrupt.json")
+	if err := os.WriteFile(corrupt, []byte("{broken"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadProgress(corrupt); err == nil || !strings.Contains(err.Error(), "invalid progress JSON") {
+		t.Fatalf("corrupt progress error = %v", err)
+	}
+	if _, ok := LoadProgress(corrupt); ok {
+		t.Fatalf("LoadProgress must keep rejecting corrupt progress")
+	}
+	shape := filepath.Join(dir, "shape.json")
+	if err := os.WriteFile(shape, []byte("[1,2]"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadProgress(shape); err == nil || !strings.Contains(err.Error(), "invalid progress record shape") {
+		t.Fatalf("shape progress error = %v", err)
+	}
+}
