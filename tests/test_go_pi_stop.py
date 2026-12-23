@@ -184,7 +184,9 @@ def _assert_pi_pass(
 ) -> tuple[list[str], list[dict]]:
     proc, calls, events, verdicts = _run_pi(pi, repo, profile, env)
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert verdicts == [{"status": "pass"}]
+    assert verdicts == [
+        {"status": "pass", "basis": "receipt", "tree_hash": worktree_tree_hash(repo)}
+    ]
     assert len(calls) == 1
     assert _dfs_stop_entries(events) == []
     _assert_pi_settled(events)
@@ -246,13 +248,19 @@ func main() {
     return exe
 
 
-def test_go_pi_stop_valid_receipt_passes(
+def test_go_pi_stop_clean_tree_is_clean_not_pass(
     pi_binary: str, go_binary: pathlib.Path, tmp_path: pathlib.Path
 ) -> None:
     repo = _pi_repo(tmp_path / "valid", go_binary)
     assert _go(repo, go_binary, "run")[0] == 0
     before = read_state(repo)
-    _assert_pi_pass(pi_binary, repo, tmp_path / "profile", _pi_env(go_binary.parent))
+    proc, calls, events, verdicts = _run_pi(
+        pi_binary, repo, tmp_path / "profile", _pi_env(go_binary.parent)
+    )
+    assert proc.returncode == 0 and len(calls) == 1
+    assert verdicts == [{"status": "clean"}]
+    assert _dfs_stop_entries(events) == []
+    _assert_pi_settled(events)
     assert read_state(repo) == before
 
 
@@ -350,22 +358,17 @@ def test_go_pi_stop_guard_faults_are_unavailable(
         pi_binary, repo, tmp_path / "profile-recover", _pi_env(go_binary.parent)
     )
     assert proc.returncode == 0 and len(calls) == 1
-    assert verdicts == [{"status": "pass"}]
+    assert verdicts == [{"status": "clean"}]
     assert read_state(repo) == before
 
 
-def test_go_pi_stop_empty_output_is_legal_pass_contract(
+def test_go_pi_stop_empty_output_is_unavailable(
     pi_binary: str,
     go_binary: pathlib.Path,
     fault_shim: pathlib.Path,
     tmp_path: pathlib.Path,
 ) -> None:
-    """Empty stdout with exit 0 is the legal Stop pass contract (#47).
-
-    The frozen protocol cannot distinguish a real pass from a guard that exits 0 with
-    empty output, so this case is recorded as a documented boundary instead of inverted;
-    the stale receipt stays untouched and no success receipt is issued.
-    """
+    """#72 dfs-stop/1 contract: empty stdout + exit 0 is unavailable, never pass."""
     repo = _pi_repo(tmp_path / "repo", go_binary)
     assert _go(repo, go_binary, "run")[0] == 0
     before = read_state(repo)
@@ -375,7 +378,9 @@ def test_go_pi_stop_empty_output_is_legal_pass_contract(
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert len(calls) == 1
-    assert verdicts == [{"status": "pass"}]
+    assert len(verdicts) == 1 and set(verdicts[0]) == {"status", "reason"}
+    assert verdicts[0]["status"] == "unavailable" and verdicts[0]["reason"]
+    assert _dfs_stop_entries(events) == []
     _assert_pi_settled(events)
     after = read_state(repo)
     assert after["tree_hash"] == before["tree_hash"] and after["fail_count"] == 0
