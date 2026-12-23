@@ -76,21 +76,32 @@ func ShortHash(value string) string {
 	return value
 }
 
-func Tail(w io.Writer, text string) {
+func outputLines(text string) []string {
 	trimmed := strings.TrimRightFunc(text, unicode.IsSpace)
 	if trimmed == "" {
-		return
+		return nil
 	}
 	normalized := strings.ReplaceAll(trimmed, "\r\n", "\n")
 	normalized = strings.ReplaceAll(normalized, "\r", "\n")
-	lines := strings.Split(normalized, "\n")
+	return strings.Split(normalized, "\n")
+}
+
+func printLines(w io.Writer, lines []string) {
+	for _, line := range lines {
+		fmt.Fprintln(w, line)
+	}
+}
+
+func Tail(w io.Writer, text string) {
+	printTail(w, outputLines(text))
+}
+
+func printTail(w io.Writer, lines []string) {
 	if len(lines) > TailLines {
 		fmt.Fprintf(w, "... (%d earlier line(s) omitted)\n", len(lines)-TailLines)
 		lines = lines[len(lines)-TailLines:]
 	}
-	for _, line := range lines {
-		fmt.Fprintln(w, line)
-	}
+	printLines(w, lines)
 }
 
 func Verified(w io.Writer, scope, treeHash string) {
