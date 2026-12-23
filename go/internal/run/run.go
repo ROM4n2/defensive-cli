@@ -254,6 +254,9 @@ func Run(options Options) Result {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if result, handled := runScoped(ctx, options, root, cfg, initialTree, timeout, deadline); handled {
+		return result
+	}
 	invocationName := "dfs-cli run"
 	if plan.Label != "all" {
 		invocationName += " " + plan.Label

@@ -160,6 +160,45 @@ func StatusEntries(target string) ([]Entry, bool) {
 	return entries, true
 }
 
+// ChangedPathsWithRenames returns every changed path vs HEAD (staged, unstaged,
+// untracked, deleted, and both sides of a rename) as sorted forward-slash paths.
+// It fails closed when HEAD cannot be resolved or git status fails.
+func ChangedPathsWithRenames(target string) ([]string, bool) {
+	if _, _, err := text(target, "rev-parse", "--verify", "HEAD"); err != nil {
+		return nil, false
+	}
+	out, _, err := text(target, "-c", "core.quotePath=false", "status", "--porcelain", "-z", "-uall")
+	if err != nil {
+		return nil, false
+	}
+	tokens := strings.Split(out, "\x00")
+	seen := make(map[string]bool, len(tokens))
+	paths := make([]string, 0, len(tokens))
+	add := func(rel string) {
+		if rel == "" || seen[rel] {
+			return
+		}
+		seen[rel] = true
+		paths = append(paths, rel)
+	}
+	for index := 0; index < len(tokens); index++ {
+		raw := tokens[index]
+		if len(raw) < 4 {
+			continue
+		}
+		code := raw[:2]
+		add(raw[3:])
+		if code[0] == 'R' || code[0] == 'C' || code[1] == 'R' || code[1] == 'C' {
+			index++
+			if index < len(tokens) {
+				add(tokens[index])
+			}
+		}
+	}
+	sort.Strings(paths)
+	return paths, true
+}
+
 func DiffNumStat(target, rev string) (int, int, int) {
 	out, _, err := text(target, "diff", "--numstat", rev)
 	if err != nil {

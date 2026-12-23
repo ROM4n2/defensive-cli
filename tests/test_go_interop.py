@@ -170,7 +170,7 @@ def clis(oracle_python: pathlib.Path, go_binary: pathlib.Path) -> dict[str, list
 
 @pytest.fixture
 def call(clis: dict[str, list[str]], tmp_path: pathlib.Path):
-    env = _strip_pythonpath(_isolated_git_env())
+    env = {k: v for k, v in _strip_pythonpath(_isolated_git_env()).items() if k.upper() not in ("CI", "GITHUB_ACTIONS", "TF_BUILD", "BUILD_BUILDID")}
     # Pin core.quotePath=false as a user-level Git setting for both CLIs so Unicode
     # paths exercise product logic rather than ambient global config differences.
     gitconfig = _write(tmp_path / ".test-gitconfig", "[core]\n\tquotePath = false\n")
@@ -945,6 +945,24 @@ def test_usage_errors_are_two_line_blocks(call, tmp_path: pathlib.Path) -> None:
         lines = assert_two_line_block(rc, out, err)
         assert "bad usage" in lines[0]
         assert "dfs-cli --help" in lines[1]
+
+
+def test_scoped_receipt_is_accepted_by_go_and_oracle_stop(call, tmp_path: pathlib.Path) -> None:
+    repo = init_git_repo(tmp_path / "scoped-interop")
+    for rel, text in {"pytest.ini": "[pytest]\n", "frontend/app.py": "VALUE = 1\n"}.items():
+        _write(repo / rel, text)
+    assert git(repo, "add", "-A").returncode == 0 and git(repo, "commit", "-m", "chore: seed scoped repo").returncode == 0
+    # Frozen v4.5.0 rejects [tests.scopes]; the ignored local config stays out of tree_hash.
+    exclude = git_dir(repo) / "info" / "exclude"
+    exclude.write_text(exclude.read_text(encoding="utf-8") + "/.dfs.toml\n", encoding="utf-8", newline="\n")
+    _write(repo / ".dfs.toml", '[tests]\ncommand = ["git", "--version"]\n[tests.scopes]\n[[tests.scopes.rules]]\nname = "frontend"\npaths = ["frontend/**"]\ncommand = ["git", "--version"]\n')
+    _write(repo / "frontend" / "app.py", "VALUE = 2\n")
+    rc, out, err = _run(repo, "go", call)
+    tree = worktree_tree_hash(repo)
+    state = read_state(repo)
+    assert rc == 0 and f"verified: scoped:frontend @ tree {tree[:10]}" in out and (state["schema_version"], state["target"], state["tree_hash"]) == ("1", "scoped:frontend", tree), (out, err)
+    assert _stop(repo, "go", call) == (0, "", "")
+    assert (repo / ".dfs.toml").unlink() is None and worktree_tree_hash(repo) == tree and _stop(repo, "py", call) == (0, "", "")
 
 
 def test_go_pi_hook_four_state_protocol(call, tmp_path: pathlib.Path) -> None:
