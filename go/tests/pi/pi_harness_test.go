@@ -110,10 +110,19 @@ const faultShimSource = `package main
 import (
 	"fmt"
 	"os"
+	"strings"
 	"time"
 )
 
+const tree = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
 func main() {
+	if logPath := os.Getenv("DFS_FAULT_LOG"); logPath != "" {
+		if f, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644); err == nil {
+			fmt.Fprintln(f, strings.Join(os.Args[1:], " "))
+			_ = f.Close()
+		}
+	}
 	switch os.Getenv("DFS_FAULT_MODE") {
 	case "exit":
 		fmt.Fprintln(os.Stderr, "simulated guard crash")
@@ -124,6 +133,32 @@ func main() {
 		return
 	case "badjson":
 		fmt.Print("not json")
+	case "whitespace":
+		fmt.Print("  \n\t ")
+	case "truncated":
+		fmt.Print("{\"schema\":\"dfs-stop/1\",\"status\":\"clean\"")
+	case "schema2":
+		fmt.Print("{\"schema\":\"dfs-stop/2\",\"status\":\"clean\"}")
+	case "missing-tree":
+		fmt.Print("{\"schema\":\"dfs-stop/1\",\"status\":\"pass\",\"basis\":\"receipt\"}")
+	case "conflict-retry":
+		fmt.Printf("{\"schema\":\"dfs-stop/1\",\"status\":\"pass\",\"basis\":\"receipt\",\"tree_hash\":\"%s\",\"retry\":true}", tree)
+	case "unknown-field":
+		fmt.Print("{\"schema\":\"dfs-stop/1\",\"status\":\"clean\",\"extra\":1}")
+	case "pass-stderr":
+		fmt.Printf("{\"schema\":\"dfs-stop/1\",\"status\":\"pass\",\"basis\":\"receipt\",\"tree_hash\":\"%s\"}\n", tree)
+		fmt.Fprintln(os.Stderr, "unexpected stderr")
+	case "pass-exit1":
+		fmt.Printf("{\"schema\":\"dfs-stop/1\",\"status\":\"pass\",\"basis\":\"receipt\",\"tree_hash\":\"%s\"}\n", tree)
+		os.Exit(1)
+	case "legacy":
+		for _, arg := range os.Args[1:] {
+			if arg == "--pi-hook" {
+				fmt.Fprint(os.Stderr, "[BLOCK] bad usage: unrecognized arguments: --pi-hook\n[NEXT] run dfs-cli --help.\n")
+				os.Exit(1)
+			}
+		}
+		return
 	}
 }
 `
@@ -235,7 +270,7 @@ func baseEnv() []string {
 	return mergeEnv(os.Environ(), map[string]string{
 		"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": gitConfig, "GIT_TERMINAL_PROMPT": "0",
 		"PYTHONDONTWRITEBYTECODE": "1",
-	}, "PYTHONPATH", "PYTEST_ADDOPTS", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "DFS_FAULT_MODE")
+	}, "PYTHONPATH", "PYTEST_ADDOPTS", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "DFS_FAULT_MODE", "DFS_FAULT_LOG")
 }
 
 func piEnv(binDir, fault string) []string {
@@ -545,15 +580,38 @@ func requirePiVerdict(t *testing.T, res piRunResult, status string, reasonParts 
 	if len(res.verdicts) != 1 || res.verdicts[0]["status"] != status {
 		t.Fatalf("verdicts = %v, want single %s\nstderr: %s", res.verdicts, status, res.stderr)
 	}
+	verdict := res.verdicts[0]
+	if status == "blocked" {
+		if len(verdict) != 3 {
+			t.Fatalf("blocked verdict must have exactly status/reason/retry: %v", verdict)
+		}
+		if _, ok := verdict["retry"].(bool); !ok {
+			t.Fatalf("blocked verdict retry must be bool: %v", verdict)
+		}
+	}
+	if status == "unavailable" {
+		reason, ok := verdict["reason"].(string)
+		if len(verdict) != 2 || !ok || strings.TrimSpace(reason) == "" {
+			t.Fatalf("unavailable verdict must have only non-empty reason: %v", verdict)
+		}
+	}
 	for _, part := range reasonParts {
 		requireContains(t, toString(res.verdicts[0]["reason"]), part, "verdict reason")
 	}
 }
 
-func assertSinglePass(t *testing.T, verdicts []map[string]any) {
+func assertCleanVerdict(t *testing.T, verdicts []map[string]any) {
 	t.Helper()
-	if len(verdicts) != 1 || !reflect.DeepEqual(verdicts[0], map[string]any{"status": "pass"}) {
-		t.Fatalf("verdicts = %v, want [{\"status\":\"pass\"}]", verdicts)
+	if want := []map[string]any{{"status": "clean"}}; !reflect.DeepEqual(verdicts, want) {
+		t.Fatalf("verdicts = %v, want %v", verdicts, want)
+	}
+}
+
+func assertSinglePass(t *testing.T, verdicts []map[string]any, tree string) {
+	t.Helper()
+	want := []map[string]any{{"status": "pass", "basis": "receipt", "tree_hash": tree}}
+	if !reflect.DeepEqual(verdicts, want) {
+		t.Fatalf("verdicts = %v, want %v", verdicts, want)
 	}
 }
 
@@ -563,7 +621,7 @@ func assertPiPass(t *testing.T, repo, profile string, env []string) piRunResult 
 	if res.code != 0 {
 		t.Fatalf("Pi exited %d\nstdout:\n%s\nstderr:\n%s", res.code, res.stdout, res.stderr)
 	}
-	assertSinglePass(t, res.verdicts)
+	assertSinglePass(t, res.verdicts, worktreeTreeHash(t, repo))
 	if len(res.calls) != 1 {
 		t.Fatalf("model call count = %d, want 1", len(res.calls))
 	}

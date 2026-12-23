@@ -4,6 +4,9 @@ Each scenario builds an independent temporary Git repository and runs the frozen
 the built Go candidate serially. The oracle is loaded from its isolated environment; the
 checkout `src/` is never imported. Outputs are compared after substituting temporary repo
 paths, so both implementations must agree on files, Git state, exit codes and messages.
+The intentional Pi protocol change (#72) is the sole template-byte exception: each
+implementation must print and install its own exact versioned template, while all
+other install outputs and Git effects still agree.
 """
 from __future__ import annotations
 
@@ -26,6 +29,8 @@ ORACLE_WHEEL_SHA256 = "59200a83df37ce36d2647b41ddeef312118b62e55906e7c8ff265b346
 HANDOFF = pathlib.Path(".dfs") / "handoff.md"
 HANDOFF_PREV = pathlib.Path(".dfs") / "handoff.prev.md"
 STOP_COMMAND = "dfs-cli check --mode stop --claude-hook"
+# Git blob identity of src/dfs_cli/data/hooks/pi-stop.ts at frozen tag v4.5.0.
+ORACLE_PI_TEMPLATE_BLOB = "8e7842eae06085c1ead1c67500f90e2cdb3e70bc"
 DETERMINISTIC_GIT_ENV = {
     "GIT_AUTHOR_NAME": "Test User",
     "GIT_AUTHOR_EMAIL": "test@example.invalid",
@@ -406,6 +411,21 @@ def test_install_chains_adopted_upstream_forwards_hooks_and_skips_scaffold(call,
     assert results["go"] == results["py"]
 
 
+def _assert_versioned_pi_template(kind: str, body: bytes) -> None:
+    """Check exact artifact bytes, not identical bytes across incompatible protocols."""
+    assert b"\r\n" not in body
+    if kind == "py":
+        framed = f"blob {len(body)}\0".encode("ascii") + body
+        assert hashlib.sha1(framed, usedforsecurity=False).hexdigest() == ORACLE_PI_TEMPLATE_BLOB
+        assert b'"--claude-hook"' in body and b'"--pi-hook"' not in body
+    else:
+        assert kind == "go"
+        expected = (GO_DIR / "internal" / "install" / "templates" / "pi-stop.ts").read_text(encoding="utf-8")
+        assert body == expected.encode("utf-8")
+        assert b'"--pi-hook"' in body and b'"--claude-hook"' not in body
+        assert b"dfs-stop/1" in body
+
+
 def test_install_dry_run_and_print_never_write(call, tmp_path: pathlib.Path) -> None:
     def build(repo: pathlib.Path) -> None:
         _write(repo / ".githooks" / "pre-push", "#!/usr/bin/env sh\nexit 0\n")
@@ -436,7 +456,13 @@ def test_install_dry_run_and_print_never_write(call, tmp_path: pathlib.Path) -> 
         assert out_pi.startswith("// Managed by dfs-cli: Pi stop adapter\n")
         assert "agent_before_settle" in out_pi and "MAX_RETRIES = 3" in out_pi
         assert "\r\n" not in out_pi
-        results[kind] = {"dry": _norm(out, repo), "print": out_print, "pi_print": out_pi}
+        _assert_versioned_pi_template(kind, out_pi.encode("utf-8"))
+        assert not (repo / ".pi" / "extensions" / "dfs-cli.ts").exists()
+        assert not (repo / ".git" / "dfs-hooks").exists()
+        assert _git(repo, "config", "--get", "core.hooksPath", check=False).returncode != 0
+        assert (repo / ".claude" / "settings.json").read_bytes() == before_settings
+        assert not exclude.exists() or ".dfs/" not in exclude.read_text(encoding="utf-8")
+        results[kind] = {"dry": _norm(out, repo), "print": out_print}
 
     plain = tmp_path / "plain_print"
     plain.mkdir()
@@ -555,6 +581,7 @@ def test_install_pi_extension_exclude_idempotency_and_refusal(call, tmp_path: pa
         assert body.startswith(b"// Managed by dfs-cli: Pi stop adapter\n") and b"\r\n" not in body
         assert b"agent_before_settle" in body and b"MAX_RETRIES = 3" in body
         assert b"let retried = false" not in body
+        _assert_versioned_pi_template(kind, body)
         assert (repo / ".git" / "dfs-hooks" / "pre-commit").exists()
         assert not (repo / ".claude").exists()
         assert _git(repo, "check-ignore", ".pi/extensions/dfs-cli.ts").returncode == 0
@@ -570,7 +597,6 @@ def test_install_pi_extension_exclude_idempotency_and_refusal(call, tmp_path: pa
             "dry_out": _norm(dry_out, repo),
             "out": _norm(out, repo),
             "second_out": _norm(out2, repo),
-            "body": body,
             "exclude": (repo / ".git" / "info" / "exclude").read_bytes(),
         }
     assert results["go"] == results["py"]

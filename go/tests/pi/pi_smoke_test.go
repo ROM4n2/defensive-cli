@@ -70,6 +70,9 @@ func runPiProjectScenario(t *testing.T, scenario string) {
 		expectedVerdict = "blocked"
 	}
 	requirePiVerdict(t, res, expectedVerdict)
+	if expectedVerdict == "pass" {
+		assertSinglePass(t, res.verdicts, worktreeTreeHash(t, repo))
+	}
 	expectedCalls := map[string]int{"verified": 1, "recover": 2, "stale": 3, "cap": 4, "no_retry": 1}[scenario]
 	if len(res.calls) != expectedCalls || modelCalls != expectedCalls {
 		t.Fatalf("scenario %s model calls = %d (seen %d), want %d",
@@ -93,6 +96,12 @@ func runPiProjectScenario(t *testing.T, scenario string) {
 	}
 	if scenario == "no_retry" {
 		requireContains(t, toString(res.verdicts[0]["reason"]), "1 consecutive blocks", "no_retry verdict reason")
+	}
+	if expectedVerdict == "blocked" {
+		wantRetry := scenario == "cap"
+		if res.verdicts[0]["retry"] != wantRetry {
+			t.Fatalf("scenario %s retry = %v, want %v", scenario, res.verdicts[0]["retry"], wantRetry)
+		}
 	}
 	assertPiSettled(t, res.events)
 	finalState := readState(t, repo)
@@ -129,6 +138,7 @@ func TestPiAcceptsZeroConfigFlatPytestReceipt(t *testing.T) {
 
 	res := runPi(t, repo, filepath.Join(t.TempDir(), "pi-profile"), piEnv(candidateDir(), ""), piOptions{})
 	requirePiVerdict(t, res, "pass")
+	assertSinglePass(t, res.verdicts, worktreeTreeHash(t, repo))
 	if len(res.calls) != 1 {
 		t.Fatalf("flat pytest model calls = %d, want 1", len(res.calls))
 	}
