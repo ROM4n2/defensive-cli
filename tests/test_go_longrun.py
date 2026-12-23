@@ -328,6 +328,37 @@ def _pytest_resume_retry(item) -> tuple[str, pathlib.Path, tuple[int, str, str],
     return cli, repo, result, _worktree_tree_hash(repo)
 
 
+def _assert_go_rechecks_legacy_progress(
+    cli: str, repo: pathlib.Path, result: tuple[int, str, str], tree: str
+) -> dict:
+    rc, out, err = result
+    assert cli == "go"
+    assert rc == 0, (cli, out, err)
+    assert "resume: skipping" not in err, (cli, err)
+    assert "[RUN] shard passed: tests/test_a.py (1/2)" in err, (cli, err)
+    assert "[RUN] shard passed: tests/test_b.py (2/2)" in err, (cli, err)
+    assert "== pytest shard tests/test_a.py ==" in out, (cli, out)
+    assert "== pytest shard tests/test_b.py ==" in out, (cli, out)
+    assert f"verified: all @ tree {tree[:10]}" in out, (cli, out)
+    assert not _progress_file(repo).exists(), cli
+    return _normalized_state(repo)
+
+
+def _assert_py_skips_go_progress(
+    cli: str, repo: pathlib.Path, result: tuple[int, str, str], tree: str
+) -> dict:
+    rc, out, err = result
+    assert cli == "py"
+    assert rc == 0, (cli, out, err)
+    assert "[RUN] resume: skipping 1/2 completed shard(s): tests/test_a.py" in err, (cli, err)
+    assert "[RUN] shard passed: tests/test_b.py (2/2)" in err, (cli, err)
+    assert "== pytest shard tests/test_b.py ==" in out, (cli, out)
+    assert "== pytest shard tests/test_a.py ==" not in out, (cli, out)
+    assert f"verified: all @ tree {tree[:10]}" in out, (cli, out)
+    assert not _progress_file(repo).exists(), cli
+    return _normalized_state(repo)
+
+
 def test_pytest_resume_soft_timeout_and_cross_cli_resume(call, pytest_stub, tmp_path: pathlib.Path) -> None:
     repo_a = _seed_repo(tmp_path, "resume-py-first", _pytest_resume_files(pytest_stub, "run_timeout_s = 2\n"))
     repo_b = _seed_repo(tmp_path, "resume-go-first", _pytest_resume_files(pytest_stub, "run_timeout_s = 2\n"))
@@ -353,22 +384,23 @@ def test_pytest_resume_soft_timeout_and_cross_cli_resume(call, pytest_stub, tmp_
         assert progress["completed"] == ["tests/test_a.py"]
         assert progress["command"] == [str(pytest_stub), "-q"]
         assert progress["tree_hash"] == _worktree_tree_hash(repo)
+        if cli == "go":
+            assert progress["evidence"] == {"tests/test_a.py": 1}, (cli, progress)
+        else:
+            assert "evidence" not in progress, (cli, progress)
 
     fast_env = {"DFS_ENGINE_STUB_COLLECT_OUTPUT": PYTEST_COLLECT}
     retried = _parallel(
         _pytest_resume_retry,
         [(call, "go", repo_a, dict(fast_env)), (call, "py", repo_b, dict(fast_env))],
     )
-    states = {}
-    for cli, repo, (rc, out, err), tree in retried:
-        assert rc == 0, (cli, out, err)
-        assert "[RUN] resume: skipping 1/2 completed shard(s): tests/test_a.py" in err, (cli, err)
-        assert "[RUN] shard passed: tests/test_b.py (2/2)" in err, (cli, err)
-        assert "== pytest shard tests/test_b.py ==" in out, (cli, out)
-        assert "== pytest shard tests/test_a.py ==" not in out, (cli, out)
-        assert f"verified: all @ tree {tree[:10]}" in out, (cli, out)
-        assert not _progress_file(repo).exists(), cli
-        states[cli] = _normalized_state(repo)
+    by_cli = {cli: (repo, result, tree) for cli, repo, result, tree in retried}
+    repo_go, result_go, tree_go = by_cli["go"]
+    repo_py, result_py, tree_py = by_cli["py"]
+    states = {
+        "go": _assert_go_rechecks_legacy_progress("go", repo_go, result_go, tree_go),
+        "py": _assert_py_skips_go_progress("py", repo_py, result_py, tree_py),
+    }
     assert states["py"] == states["go"]
 
 
@@ -460,7 +492,12 @@ def test_go_nested_module_resume_parity(call, tmp_path: pathlib.Path) -> None:
         assert "[RUN] shard passed: example.com/demo (1/2)" in err, (cli, err)
         assert "== go package example.com/demo/desktop/bridge ==" in out, (cli, out)
         repo = repo_py if cli == "py" else repo_go
-        assert _read_json(_progress_file(repo))["completed"] == ["example.com/demo"]
+        progress = _read_json(_progress_file(repo))
+        assert progress["completed"] == ["example.com/demo"]
+        if cli == "go":
+            assert progress["evidence"] == {"example.com/demo": 1}, (cli, progress)
+        else:
+            assert "evidence" not in progress, (cli, progress)
         assert not _state_file(repo).exists()
 
     second = _parallel(
@@ -478,6 +515,103 @@ def test_go_nested_module_resume_parity(call, tmp_path: pathlib.Path) -> None:
         assert not _progress_file(repo).exists()
         states[cli] = _normalized_state(repo)
     assert states["py"] == states["go"]
+
+
+REAL_PYTEST_CMD = [sys.executable, "-B", "-m", "pytest", "-q"]
+SKIP_TEST = "import pytest\n\n\n@pytest.mark.skip\ndef test_later():\n    assert True\n"
+PASS_TEST = "def test_ok():\n    assert True\n"
+
+
+def _real_pytest_files(tests: dict[str, str]) -> dict[str, str]:
+    config = (
+        "[tests]\n"
+        + f"command = {_toml_array(REAL_PYTEST_CMD)}\n"
+        + "resume = true\n"
+    )
+    files = {
+        ".gitignore": ".pytest_cache/\n__pycache__/\n",
+        "pytest.ini": "[pytest]\n",
+        "app.py": "VALUE = 1\n",
+        ".dfs.toml": config,
+    }
+    files.update(tests)
+    return files
+
+
+def _seed_legacy_progress(repo: pathlib.Path, completed: list[str]) -> None:
+    payload = {
+        "schema_version": "1",
+        "tree_hash": _worktree_tree_hash(repo),
+        "command": REAL_PYTEST_CMD,
+        "completed": completed,
+    }
+    _write(_progress_file(repo), json.dumps(payload, indent=2) + "\n")
+
+
+def test_go_resume_skipped_only_blocks_both_runs_and_stop_gate(
+    call, tmp_path: pathlib.Path
+) -> None:
+    files = _real_pytest_files({"tests/test_sample.py": SKIP_TEST})
+    repo = _seed_repo(tmp_path, "go-skip-p0", files)
+    _write(repo / "app.py", "VALUE = 2\n")
+    for _attempt in range(2):
+        rc, out, err = call("go", ["-C", str(repo), "run"])
+        lines = _assert_two_line_block(rc, out, err)
+        assert lines == [
+            "[BLOCK] run: zero test cases executed — every collected test was skipped/deselected.",
+            "[NEXT] point the target at real tests; an empty run is not a pass.",
+        ]
+        assert "shard passed" not in err and "resume: skipping" not in err
+        assert "== pytest shard tests/test_sample.py ==" in out
+        assert not _progress_file(repo).exists() and not _state_file(repo).exists()
+    stop = call("go", ["-C", str(repo), "check", "--mode", "stop"])
+    assert stop[0] == 1 and "[BLOCK] " in stop[2] and "[NEXT] " in stop[2], stop
+    _write(repo / "tests" / "test_sample.py", PASS_TEST)
+    assert git(repo, "add", "tests/test_sample.py").returncode == 0
+    assert git(
+        repo, "-c", "user.name=Test User", "-c", "user.email=test@example.invalid",
+        "commit", "-q", "-m", "chore: make sample test pass",
+    ).returncode == 0
+    ok = call("go", ["-C", str(repo), "run"])
+    assert ok[0] == 0 and "verified: all @ tree " in ok[1], ok
+    assert call("go", ["-C", str(repo), "check", "--mode", "stop"])[0] == 0
+
+
+def test_go_resume_legacy_skipped_progress_is_rechecked_once(
+    call, tmp_path: pathlib.Path
+) -> None:
+    files = _real_pytest_files({"tests/test_sample.py": SKIP_TEST})
+    repo = _seed_repo(tmp_path, "go-legacy-skip", files)
+    _seed_legacy_progress(repo, ["tests/test_sample.py"])
+    for _attempt in range(2):
+        rc, out, err = call("go", ["-C", str(repo), "run"])
+        lines = _assert_two_line_block(rc, out, err)
+        assert lines[0] == (
+            "[BLOCK] run: zero test cases executed — every collected test was skipped/deselected."
+        )
+        assert "resume: skipping" not in err and "shard passed" not in err
+        assert "== pytest shard tests/test_sample.py ==" in out
+        assert not _progress_file(repo).exists() and not _state_file(repo).exists()
+
+
+def test_go_resume_mixed_skipped_shard_signs_with_positive_evidence(
+    call, tmp_path: pathlib.Path
+) -> None:
+    files = _real_pytest_files({
+        "tests/test_pass.py": PASS_TEST,
+        "tests/test_skip.py": SKIP_TEST,
+    })
+    repo = _seed_repo(tmp_path, "go-mixed", files)
+    _write(repo / "app.py", "VALUE = 2\n")
+    rc, out, err = call("go", ["-C", str(repo), "run"])
+    assert rc == 0 and "verified: all @ tree " in out, (rc, out, err)
+    assert "[RUN] shard passed: tests/test_pass.py" in err
+    assert "shard passed: tests/test_skip.py" not in err
+    assert "resume: skipping" not in err
+    assert not _progress_file(repo).exists()
+    state = _read_state(repo)
+    assert state["target"] == "all" and state["tree_hash"] == _worktree_tree_hash(repo)
+    assert call("go", ["-C", str(repo), "check", "--mode", "stop"])[0] == 0
 
 
 def _reuse_go_files(extra_test: str = "") -> dict[str, str]:
