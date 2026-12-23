@@ -335,6 +335,50 @@ def test_install_records_previous_hooks_path_backup(call, tmp_path: pathlib.Path
     assert outputs["go"] == outputs["py"]
 
 
+def test_go_install_blocks_when_hooks_path_write_fails(call, cli_bin, tmp_path: pathlib.Path) -> None:
+    """Intentional difference from v4.5.0 (#56): a failed core.hooksPath write blocks.
+
+    Reproducer: hold `.git/config.lock` in a temporary repository and run
+    `install --agent none`. v4.5.0 ignores the `git config` exit status, prints
+    `[OK] core.hooksPath: ...` and exits 0 while `core.hooksPath` stays unset, so
+    commits never invoke the hook. The Go candidate must fail with one [BLOCK] and
+    one [NEXT] line, preserve the previous config, and recover after the lock clears.
+    """
+    repo = _init_repo(tmp_path / "go" / "hookspath_lock")
+    _git(repo, "config", "--local", "core.hooksPath", ".githooks")
+    lock = _write_bytes(repo / ".git" / "config.lock", b"")
+
+    rc, out, err = call("go", ["install", "--target", str(repo)], cwd=repo)
+    assert rc == 1
+    lines = _norm(err, repo).splitlines()
+    assert len(lines) == 2, lines
+    assert lines[0].startswith("[BLOCK] install: setting core.hooksPath: "), lines
+    assert lines[1] == "[NEXT] fix the repository state above, then re-run `dfs-cli install`."
+    assert "[OK] core.hooksPath" not in out
+    assert _git(repo, "config", "--get", "core.hooksPath").stdout.strip() == ".githooks"
+    assert _git(repo, "config", "--get", "dfs.hooksPathBackup", check=False).returncode != 0
+
+    lock.unlink()
+    rc, out, err = call("go", ["install", "--target", str(repo)], cwd=repo)
+    assert rc == 0 and err == ""
+    assert "core.hooksPath: .githooks -> .git/dfs-hooks" in out
+    assert _git(repo, "config", "--get", "core.hooksPath").stdout.strip() == ".git/dfs-hooks"
+    assert _git(repo, "config", "--get", "dfs.hooksPathBackup").stdout.strip() == ".githooks"
+
+    rc, out, err = call("go", ["install", "--target", str(repo)], cwd=repo)
+    assert rc == 0 and err == ""
+    assert "core.hooksPath already .git/dfs-hooks" in out
+
+    _write(repo / "notes.txt", "hello\n")
+    _git(repo, "add", "notes.txt")
+    good = _git(repo, "commit", "-m", "chore: add notes", check=False, cli_bin=cli_bin)
+    assert good.returncode == 0, f"go commit failed:\n{good.stdout}\n{good.stderr}"
+    _write(repo / "bad.txt", "<<<<<<< HEAD\nconflict\n=======\nother\n>>>>>>> branch\n")
+    _git(repo, "add", "bad.txt")
+    blocked = _git(repo, "commit", "-m", "chore: conflict", check=False, cli_bin=cli_bin)
+    assert blocked.returncode != 0
+
+
 def test_install_chains_adopted_upstream_forwards_hooks_and_skips_scaffold(call, tmp_path: pathlib.Path) -> None:
     def build(repo: pathlib.Path) -> None:
         hooks = repo / ".githooks"

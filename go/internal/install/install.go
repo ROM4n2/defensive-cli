@@ -241,7 +241,9 @@ func (in *installer) applyGitConfig(hooksPath string) error {
 	case in.dryRun:
 		in.add(EventDry, fmt.Sprintf("would set core.hooksPath: %s -> %s", currentLabel, hooksPath))
 	default:
-		git.SetHooksPath(in.root, hooksPath, hooksPathBackupKey, current)
+		if err := git.SetHooksPath(in.root, hooksPath, hooksPathBackupKey, current); err != nil {
+			return err
+		}
 		in.add(EventOK, fmt.Sprintf("core.hooksPath: %s -> %s", currentLabel, hooksPath))
 	}
 	return nil
