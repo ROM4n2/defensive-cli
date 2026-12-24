@@ -40,12 +40,13 @@ func (o Outcome) String() string {
 }
 
 type Request struct {
-	Argv        []string
-	Dir         string
-	Env         []string
-	Timeout     time.Duration
-	Heartbeat   time.Duration
-	OnHeartbeat func(Heartbeat)
+	Argv            []string
+	Dir             string
+	Env             []string
+	Timeout         time.Duration
+	Heartbeat       time.Duration
+	OnHeartbeat     func(Heartbeat)
+	MaxCaptureBytes int // Optional per-stream bound; overflow marks the result truncated.
 }
 
 // Heartbeat is a periodic liveness snapshot while a child is still running.
@@ -58,12 +59,13 @@ type Heartbeat struct {
 }
 
 type Result struct {
-	Argv         []string
-	ExitCode     int
-	Stdout       string
-	Stderr       string
-	Outcome      Outcome
-	CleanupError error
+	Argv             []string
+	ExitCode         int
+	Stdout           string
+	Stderr           string
+	Outcome          Outcome
+	CleanupError     error
+	CaptureTruncated bool
 }
 
 // StartError distinguishes "engine could not be started" from "engine ran and failed".
@@ -82,14 +84,28 @@ func (e *StartError) Unwrap() error {
 }
 
 type lockedBuffer struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
+	mu        sync.Mutex
+	buf       bytes.Buffer
+	limit     int
+	truncated bool
 }
 
 func (b *lockedBuffer) Write(p []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.buf.Write(p)
+	n := len(p)
+	if b.limit > 0 && len(p) > b.limit-b.buf.Len() {
+		b.truncated = true
+		p = p[:b.limit-b.buf.Len()]
+	}
+	_, err := b.buf.Write(p)
+	return n, err
+}
+
+func (b *lockedBuffer) Truncated() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.truncated
 }
 
 func (b *lockedBuffer) String() string {
@@ -222,8 +238,8 @@ func Run(ctx context.Context, request Request) (Result, error) {
 		return Result{Argv: argv, ExitCode: 1}, &StartError{Argv0: argv[0], Err: attachErr}
 	}
 
-	stdout := &lockedBuffer{}
-	stderr := &lockedBuffer{}
+	stdout := &lockedBuffer{limit: request.MaxCaptureBytes}
+	stderr := &lockedBuffer{limit: request.MaxCaptureBytes}
 	tracker := &outputTracker{}
 	drain := func(reader *os.File, sink *lockedBuffer) {
 		buffer := make([]byte, 32*1024)
@@ -231,7 +247,9 @@ func Run(ctx context.Context, request Request) (Result, error) {
 			count, readErr := reader.Read(buffer)
 			if count > 0 {
 				_, _ = sink.Write(buffer[:count])
-				tracker.record(string(buffer[:count]))
+				if request.Heartbeat > 0 && request.OnHeartbeat != nil && request.MaxCaptureBytes == 0 {
+					tracker.record(string(buffer[:count]))
+				}
 			}
 			if readErr != nil {
 				return
@@ -295,12 +313,13 @@ func Run(ctx context.Context, request Request) (Result, error) {
 	cleanupErr := tree.waitGone(cleanupCtx)
 	tree.close()
 	return Result{
-		Argv:         argv,
-		ExitCode:     exitCodeOf(cmd, mainExited),
-		Stdout:       stdout.String(),
-		Stderr:       stderr.String(),
-		Outcome:      OutcomeCompleted,
-		CleanupError: cleanupErr,
+		Argv:             argv,
+		ExitCode:         exitCodeOf(cmd, mainExited),
+		Stdout:           stdout.String(),
+		Stderr:           stderr.String(),
+		CaptureTruncated: stdout.Truncated() || stderr.Truncated(),
+		Outcome:          OutcomeCompleted,
+		CleanupError:     cleanupErr,
 	}, nil
 }
 
@@ -349,11 +368,12 @@ func finishInterrupted(
 	}
 	tree.close()
 	return Result{
-		Argv:         argv,
-		ExitCode:     exitCodeOf(cmd, mainExited),
-		Stdout:       stdout.String(),
-		Stderr:       stderr.String(),
-		Outcome:      outcome,
-		CleanupError: cleanupErr,
+		Argv:             argv,
+		ExitCode:         exitCodeOf(cmd, mainExited),
+		Stdout:           stdout.String(),
+		Stderr:           stderr.String(),
+		CaptureTruncated: stdout.Truncated() || stderr.Truncated(),
+		Outcome:          outcome,
+		CleanupError:     cleanupErr,
 	}, nil
 }
