@@ -47,6 +47,10 @@ type Request struct {
 	Heartbeat       time.Duration
 	OnHeartbeat     func(Heartbeat)
 	MaxCaptureBytes int // Optional per-stream bound; overflow marks the result truncated.
+
+	// Preview receives ordered per-stream chunks under the tracker lock.
+	// Raw capture for the result is independent of preview transformation.
+	Preview func(stream int, chunk string) string
 }
 
 // Heartbeat is a periodic liveness snapshot while a child is still running.
@@ -119,15 +123,20 @@ type outputTracker struct {
 	lastLine string
 	partial  string
 	lastAt   time.Time
+	preview  func(int, string) string
 }
 
-func (t *outputTracker) record(text string) {
+func (t *outputTracker) record(stream int, text string) {
 	if text == "" {
 		return
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.lastAt = time.Now()
+	if t.preview != nil {
+		t.lastLine = strings.Join(strings.Fields(t.preview(stream, text)), " ")
+		return
+	}
 	t.partial += text
 	for {
 		index := strings.IndexAny(t.partial, "\r\n")
@@ -240,15 +249,15 @@ func Run(ctx context.Context, request Request) (Result, error) {
 
 	stdout := &lockedBuffer{limit: request.MaxCaptureBytes}
 	stderr := &lockedBuffer{limit: request.MaxCaptureBytes}
-	tracker := &outputTracker{}
-	drain := func(reader *os.File, sink *lockedBuffer) {
+	tracker := &outputTracker{preview: request.Preview}
+	drain := func(reader *os.File, sink *lockedBuffer, stream int) {
 		buffer := make([]byte, 32*1024)
 		for {
 			count, readErr := reader.Read(buffer)
 			if count > 0 {
 				_, _ = sink.Write(buffer[:count])
 				if request.Heartbeat > 0 && request.OnHeartbeat != nil && request.MaxCaptureBytes == 0 {
-					tracker.record(string(buffer[:count]))
+					tracker.record(stream, string(buffer[:count]))
 				}
 			}
 			if readErr != nil {
@@ -261,12 +270,12 @@ func Run(ctx context.Context, request Request) (Result, error) {
 	go func() {
 		defer readers.Done()
 		defer stdoutR.Close()
-		drain(stdoutR, stdout)
+		drain(stdoutR, stdout, 0)
 	}()
 	go func() {
 		defer readers.Done()
 		defer stderrR.Close()
-		drain(stderrR, stderr)
+		drain(stderrR, stderr, 1)
 	}()
 	readersDone := make(chan struct{})
 	go func() {

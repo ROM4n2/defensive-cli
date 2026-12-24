@@ -46,6 +46,7 @@ func withHeartbeat(request process.Request, options Options, argv []string) proc
 		return request
 	}
 	request.Heartbeat = progressInterval
+	request.Preview = options.previewPolicy.preview()
 	request.OnHeartbeat = func(heartbeat process.Heartbeat) {
 		options.OnProgress(ProgressEvent{
 			Kind: ProgressHeartbeat, Argv: append([]string(nil), heartbeat.Argv...),

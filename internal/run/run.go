@@ -30,6 +30,8 @@ type Options struct {
 	Fresh       bool
 	OnProgress  func(ProgressEvent)
 	store       progressStore
+
+	previewPolicy outputPolicy
 }
 
 type Kind int
@@ -128,7 +130,8 @@ func Run(options Options) (out Result) {
 		}
 		return blocked("run: "+err.Error(), action)
 	}
-	defer func() { maybeSpillRunLog(root, cfg, &out) }()
+	options.previewPolicy = newOutputPolicy(cfg)
+	defer func() { finishRunOutput(root, options.previewPolicy, &out) }()
 	if options.Acceptance && options.Target != nil {
 		return blocked(
 			"run: --acceptance cannot be combined with a target.",
