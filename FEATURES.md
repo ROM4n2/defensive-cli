@@ -1,0 +1,109 @@
+# Features / 功能清单
+
+This is the maintained capability catalog for the current Go CLI. 本文件是当前 Go 主线的能力清单，不是路线图或发布日志。
+Unless marked **Unreleased / 未发布**, entries describe released capabilities. For exact version availability see [CHANGELOG](CHANGELOG.md) and [Releases](https://github.com/ROM4n2/defensive-cli/releases/latest).
+
+## 1. Test execution & efficiency / 测试与效率
+
+| Feature / 功能 | How to use / 用法 | Guarantee & limit / 能力与边界 |
+|---|---|---|
+| Native CLI / 原生单文件 | `dfs-cli --version` | Go binary; Windows/Linux x64 releases. CLI 不需要 Python/Node 运行时；项目自行提供测试工具链。 |
+| Entry discovery / 测试入口发现 | `inspect`, `inspect --toml`, `run --discover` | Read-only Go, pytest and Node discovery. 只读探测根级和嵌套候选，明确入口可输出配置建议；不执行测试、不安装依赖、不写配置。 |
+| Full verification / 全量验证 | `run`, Go `run ./...` | Runs the repository's selected strategy with a tree-bound receipt. 裸跑可能按仓库配置启用快测、选测、复用或续跑，不等同于无条件全量。 |
+| Targeted feedback / 定向测试 | `run <target>` | Test file/directory/package inside the repo; no Stop receipt update. 适于小改动反馈，不更新 Stop 回执；嵌套 Go 模块目标也不是全仓验收。 |
+| Quick feedback / 快测 | `[tests].fast_command` | Explicit fast layer; not a full-suite proof. 配置快测或由变更测试文件推导的快速路径不冒充全量。 |
+| Scoped selection / 按需选测 | `[tests.scopes]` (opt-in) | Explicit reviewed path rules, comparing against last verified tree rather than HEAD. 首次、未知/共享路径、基线不可信、CI 或 `--fresh` 回退全量；成功标记 `scoped:<name>`。 |
+| Go impact analysis / Go 影响分析 | `inspect --impact` | Advisory only: reverse native import graph proposes affected packages. **只读影子计划**，不自动执行候选、不写回执、不减少全量验证。 [Details / 边界](docs/impact-shadow.md) |
+| Full-pass cache / 全量结果复用 | `[tests].reuse_full = true` (Go only, opt-in) | Reuse one matching verified result; tree, command, toolchain and environment identity checked. 命中明确显示复用而非重跑，保留原验证时间；`run --fresh` 重新验证。 |
+| Shard resume / 分片续跑 | `[tests].resume = true` (opt-in) | pytest files / Go packages checkpoint completed shards. 同树、同有效命令下可跳过已完成分片；变更使旧进度失效。全部分片覆盖后才签 Stop 回执，不保证同进程全套通过。 |
+| Soft timeout / 软超时 | `[tests].run_timeout_s` | Bounded run; preserves applicable completed-shard progress. 到限终止当前子进程，保留可信续跑进度；不延长宿主硬超时。 |
+| Independent acceptance / 独立验收 | `run --acceptance`, `check --require-acceptance` | Explicit acceptance command, independent receipt. 与普通回执隔离，即使工作树干净也需要匹配验收回执；不代替 CI。 |
+
+### Configuration / 配置
+
+Review the suggested command before creating `.dfs.toml`. Prefer argument arrays, not shell strings; subprocess stdin is closed during tests. 审阅后配置参数数组；测试所需数据用文件或参数传入。
+
+```toml
+[tests]
+command = ["go", "test", "./..."]
+# Other projects: ["pytest", "-q"] or ["npm", "test"]
+# fast_command = ["pytest", "-q", "-x"]
+# resume = true
+# run_timeout_s = 90
+# reuse_full = true
+# acceptance_command = ["python", "scripts/run_acceptance.py"]
+```
+
+- **Scopes:** use this repository's [`.dfs.toml`](.dfs.toml) as a syntax example, not a universal policy. Configure explicit dependencies and opt-in no-test paths only for proven prose-only changes. 不与 `fast_command` 混用；未知影响范围保守回退。
+- **Reuse:** only eligible bare Go suite commands (`go test ./...`, `go test -count=1 ./...`). No cache on targets, fast commands, resume, acceptance or CI; uncertain inputs fall back. 依赖时间、外部服务、忽略文件或仓外可变输入的项目不要启用。缓存不是环境密封证明。
+- **Resume:** keep the soft budget below the caller's hard timeout. 与快测、定向和独立验收分开；仅绑定工作树与命令，不证明环境或跨分片状态不变。CI 独立全量测试。
+- **Discovery:** if a root runner is ambiguous, configure `[tests].command` explicitly. Flat pytest inference is conservative; nested projects, conflicting locks or unsupported scripts need review. 不要直接把 `inspect --toml` 重定向到已有配置。
+
+## 2. Agent feedback / Agent 反馈
+
+| Feature / 功能 | What it does / 行为 | Boundary / 边界 |
+|---|---|---|
+| Heartbeat / 心跳 | Long runs report elapsed time, last useful output and idle/stalled state on stderr. 长任务提供实时状态，而非只在终态输出。 | First heartbeat around 10s; repeats back off (10s → 30s → 60s, then up to 60s apart); changes are reported at the next progress event. 不增加宿主超时，不保证进程未挂死。 |
+| Noise filtering / 去重降噪 | Strip ANSI and classify repetitive pytest progress; preserve diagnostic/state changes. 过滤重复点阵、百分比等低信号内容。 | No claim of universal tool-output compression or fewer model tokens without measurement. |
+| Failure anchors / 失败摘要 | Preserve buried Go/pytest failure anchors and final summary within 4 KiB. | Large blocked/timeout output can spill to `<git-dir>/dfs-last-run.log` (1 MiB cap). 日志有界，仍需按需查明细。 |
+| Redaction / 脱敏 | Recognized patterns masked in spilled failure logs (released version uses line-level redaction). **Unreleased:** known-pattern redaction extends to live previews, success output and complete recognized PEM blocks. | Not a general secret detector; raw evidence still determines the verdict. 未发布加固不是已发布版本承诺；分享诊断前仍需审阅。 |
+| Host waiting / 宿主等待 | Reuse the original host task/session handle for long commands. [Verified procedures / 实测说明](docs/host-result-recovery.md) | Host-dependent, not a new daemon or durable background API. 不为获取日志重复跑测试；未知终态不报告通过。 |
+
+## 3. Evidence & progressive gates / 可信回执与渐进式门禁
+
+| Command / 命令 | What is checked / 检查内容 |
+|---|---|
+| `check --mode stop` | Agent Stop: protected paths, change budget, newly added skip markers, matching tree receipt. 无改动的普通回合放行；连续阻断达到配置上限（默认 3）停止并报告。 |
+| `check --mode pre-commit` | Staged anti-leak, local `.dfs/` isolation, hygiene including size, source length, conflict markers, local paths and line endings. 暂存区检查而非全仓测试。 |
+| `check --mode pre-push` | Optional push-time anti-leak over the ref input or explicit `--range`; incomplete Git evidence or budget exhaustion blocks. 可独立接入推送钩子，不由普通安装自动启用。 |
+| `check --mode ci` | Whole-tree hygiene, Python AST structure, map freshness and leak audit; `--only hygiene\|structure\|map-status\|leak` selects checks. 这是审计而非替代测试，CI 仍应运行实际测试。 |
+| `receipt [--markdown]` | Read-only scope and freshness summary: full/scoped/independent acceptance, current/stale/no evidence. 不运行测试、不改回执；匹配缓存元数据不能断定实际执行来源。Markdown 省略命令参数。 |
+
+**Contract / 契约：** `0` allow / `1` block. Blocks carry `[BLOCK]` (cause) and `[NEXT]` (action). Receipts bind the worktree tree rather than just HEAD; hashing does not modify the real index. Ordinary receipts are not a proof of independent acceptance or a replacement for CI. 运行态位于各 worktree 的 Git 目录，而非代码工作区。
+
+- `dfs-state.json`: ordinary and acceptance evidence / 验证回执。
+- `dfs-run-progress.json`: applicable shard progress / 分片进度。
+- `dfs-run-last-pass.json`: latest eligible full-pass cache / 最近全量缓存。
+- **Unreleased / 未发布**: `dfs-state.lock` and `dfs-run-pending.json` protect receipt transactions. A failed same-tree re-verification invalidates contradictory proof and an interrupted transaction blocks until recovery. 同树重跑失败撤销旧通过证据，异常中断不放行。
+- **Unreleased / 未发布**: native Go/Node require positive test evidence; zero or fully skipped cases cannot sign `all`. Explicit zero summaries from recognized runners are rejected. Opaque custom commands retain configured command semantics. 原生测试防零用例假绿并非对任意脚本的通用测试覆盖证明。
+
+### Gate configuration / 门禁配置
+
+```toml
+[gate]
+protected_paths = [".github/workflows/**", ".dfs.toml", ".githooks/**", ".git/hooks/**"]
+max_files = 30
+max_changed_lines = 900
+max_stop_failures = 3
+map_max_stale_commits = 20
+# skip_markers = [...]  # overrides the defaults; review carefully
+
+[leak]
+extra_patterns = ["INTERNAL-[0-9]{4}"]
+```
+
+- **Source length / 上帝文件门禁:** default advisory above 500 lines, hard `[BLOAT]` above 1000. In `data/repo_hygiene.json`, set `warn_source_lines` (e.g. 300) or reviewed `max_source_lines_patterns` exceptions. Example: `{"warn_source_lines": 300, "max_source_lines_patterns": {"web/types.ts": 1500}}`. Full exact path wins, then strictest glob; path-segment matching, no recursive `**`. No automatic generated-file exemption. 提醒不阻断，不计入 ratchet。
+- **Debt ratchet / 债务收敛:** `check --emit-baseline` creates reviewable hygiene baseline; add `--only structure` for Python structure. `--ratchet-guard` prevents widening established debt. 配置与基线变更须独立审查。
+- **Python structure comparison / Python 按问题审计:** `check --mode ci --only structure --structure-base <base-sha>` compares committed trees using base thresholds and stable finding identities; missing/non-ancestor base and parse failures block. PR merge checkout uses the PR base SHA with full Git history; direct checkout uses merge base. 不允许删一个旧问题抵消另一个新增问题。
+
+## 4. Integration / 接入与交接
+
+| Command / 命令 | Purpose / 用途 |
+|---|---|
+| `install` | Mount overlay pre-commit hook, chain existing hooks and print Stop configuration. 不复制脚本，调用 PATH 上的 CLI。 |
+| `install --agent claude` | Install project-local Claude Code Stop hook. 不修改全局设置。 |
+| `install --agent pi` | Install project-local Pi extension, then restart or `/reload` in a trusted project. 不改全局配置、不覆盖非本工具扩展。 |
+| `handoff rotate` / `handoff verify` | Rotate ignored handoff Markdown with branch/HEAD metadata; check freshness and ignored/untracked status. 原子轮转和校验本地交接，不是自动长期记忆。 |
+| `--help` / `-C DIR` | CLI help and repository selection. 更多参数以 CLI 实际帮助为准。 |
+
+Pi checks Stop at `agent_before_settle`; up to three extra continuations per run, subject to the repository retry limit. Noninteractive stderr status `[DFS-PI]` reports `pass`, `blocked` or `unavailable`; absent status is not a pass. It cannot retract streamed replies or change Pi's exit code. Pi 退出码不能代替 Stop 或验收回执。升级后重新安装对应 Agent 钩子；使用 PATH 上的原生 `dfs-cli.exe`，而不是 Windows `.cmd` shim。
+
+## 5. Not yet provided / 当前没有的能力
+
+- Automatic semantic selection across Go/Python/Node graphs, and graph-driven execution. 跨语言自动智能选测仍未落地，现有 Go 图谱仅供参考。
+- Historical-duration critical-path scheduler or a new asynchronous task service. 尚无 DFS 自有最长路径调度器；优先使用原生测试并发。
+- Environment-hermetic, cross-machine acceptance cache or proof of arbitrary test coverage. 本地回执不是远程可信证明，不承诺任意项目缓存安全。
+
+## Maintenance / 维护约定
+
+When user-visible capabilities or their limits change, update this file in the same PR. Keep version history in [CHANGELOG](CHANGELOG.md), formal design in [ADRs](docs/adr/README.md), and implementation rules in [AGENTS.md](AGENTS.md). 不把外部借鉴、未立项想法和计划中的功能写成已实现能力；未发版的功能单独标注。此文件是功能入口，不复制完整架构与历史。
