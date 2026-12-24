@@ -49,6 +49,7 @@ func defaultRules() []classRule {
 		{"internal/check", layerApplication},
 		{"internal/install", layerApplication},
 		{"internal/handoff", layerApplication},
+		{"internal/receiptview", layerApplication},
 		{"internal/testplan", layerCapability},
 		{"internal/engine", layerCapability},
 		{"internal/gate", layerCapability},
