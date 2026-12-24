@@ -264,9 +264,16 @@ func TestRunTimeoutReapsDescendantHoldingPipes(t *testing.T) {
 	pidfile := filepath.Join(t.TempDir(), "pids.txt")
 	request := helperRequest("tree-root", helperPidfile, pidfile)
 	request.Dir = t.TempDir()
-	request.Timeout = time.Second
+	md := newManualDeadline()
+	defer md.Expire()
+	fallback := time.AfterFunc(5*time.Second, md.Expire)
+	defer fallback.Stop()
+	md.expireWhen(4*time.Second, func() bool {
+		body, err := os.ReadFile(pidfile)
+		return err == nil && len(strings.Fields(string(body))) >= 2
+	})
 	started := time.Now()
-	result, err := Run(context.Background(), request)
+	result, err := Run(md, request)
 	elapsed := time.Since(started)
 	if err != nil {
 		t.Fatalf("unexpected start error: %v", err)
@@ -287,9 +294,16 @@ func TestRunTimeoutWhenDescendantOutlivesExitedParent(t *testing.T) {
 	pidfile := filepath.Join(t.TempDir(), "pids.txt")
 	request := helperRequest("tree-root", helperPidfile, pidfile, helperTreeExit, "1")
 	request.Dir = t.TempDir()
-	request.Timeout = time.Second
+	md := newManualDeadline()
+	defer md.Expire()
+	fallback := time.AfterFunc(5*time.Second, md.Expire)
+	defer fallback.Stop()
+	md.expireWhen(4*time.Second, func() bool {
+		body, err := os.ReadFile(pidfile)
+		return err == nil && len(strings.Fields(string(body))) >= 2
+	})
 	started := time.Now()
-	result, err := Run(context.Background(), request)
+	result, err := Run(md, request)
 	elapsed := time.Since(started)
 	if err != nil {
 		t.Fatalf("unexpected start error: %v", err)
