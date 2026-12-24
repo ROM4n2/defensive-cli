@@ -160,6 +160,29 @@ func StatusEntries(target string) ([]Entry, bool) {
 	return entries, true
 }
 
+// DiffTreePaths returns the sorted paths that differ between two tree-ish objects.
+// Renames are reported as deletion of the old path and addition of the new path.
+func DiffTreePaths(target, from, to string) ([]string, bool) {
+	if from == "" || to == "" {
+		return nil, false
+	}
+	out, _, err := text(target, "diff", "--name-only", "-z", "--no-renames", from, to)
+	if err != nil {
+		return nil, false
+	}
+	seen := make(map[string]bool)
+	paths := make([]string, 0)
+	for _, token := range strings.Split(out, "\x00") {
+		if token == "" || seen[token] {
+			continue
+		}
+		seen[token] = true
+		paths = append(paths, token)
+	}
+	sort.Strings(paths)
+	return paths, true
+}
+
 func DiffNumStat(target, rev string) (int, int, int) {
 	out, _, err := text(target, "diff", "--numstat", rev)
 	if err != nil {

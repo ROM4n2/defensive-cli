@@ -75,6 +75,7 @@ type Result struct {
 	TreeHash string
 	Reason   string
 	Action   string
+	Notice   string
 	Recovery *Recovery
 }
 
@@ -108,7 +109,7 @@ type invocation struct {
 	Label string
 }
 
-func Run(options Options) Result {
+func Run(options Options) (out Result) {
 	root := resolveRoot(options.ExplicitCwd)
 	cfg, err := config.Load(root)
 	if err != nil {
@@ -253,6 +254,11 @@ func Run(options Options) Result {
 	ctx := options.Context
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	if result, handled, fallback := runScoped(ctx, options, root, cfg, initialTree, timeout, deadline); handled {
+		return result
+	} else if fallback != "" {
+		defer func() { out.Notice = fallback }()
 	}
 	invocationName := "dfs-cli run"
 	if plan.Label != "all" {

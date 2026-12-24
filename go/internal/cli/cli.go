@@ -188,6 +188,9 @@ func runCommand(explicitCwd string, args []string, stdout, stderr io.Writer) int
 			output.Tail(stdout, result.Tail)
 		}
 	}
+	if result.Notice != "" {
+		output.NoteLine(stdout, "scoped fallback to full suite: "+result.Notice)
+	}
 	switch result.Kind {
 	case run.KindVerified:
 		output.Verified(stdout, result.Scope, result.TreeHash)
