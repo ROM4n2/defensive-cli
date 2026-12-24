@@ -77,6 +77,7 @@ type Result struct {
 	Action   string
 	Notice   string
 	Recovery *Recovery
+	LogSpill *LogSpill
 }
 
 func blocked(reason, action string) Result {
@@ -127,6 +128,7 @@ func Run(options Options) (out Result) {
 		}
 		return blocked("run: "+err.Error(), action)
 	}
+	defer func() { maybeSpillRunLog(root, cfg, &out) }()
 	if options.Acceptance && options.Target != nil {
 		return blocked(
 			"run: --acceptance cannot be combined with a target.",

@@ -191,6 +191,9 @@ func runCommand(explicitCwd string, args []string, stdout, stderr io.Writer) int
 	if result.Tail != "" {
 		if result.Kind == run.KindBlocked {
 			output.FailureTail(stdout, result.Tail)
+			if result.LogSpill != nil {
+				output.RunLogNotice(stdout, result.LogSpill.Path, result.LogSpill.Truncated, result.LogSpill.Redacted, result.LogSpill.WriteError)
+			}
 		} else {
 			output.Tail(stdout, result.Tail)
 		}

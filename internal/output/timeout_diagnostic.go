@@ -30,6 +30,11 @@ func FailureTail(w io.Writer, text string) {
 			}
 		}
 	}
+	if len(lines) > TailLines || len(text) > timeoutMaxBytes {
+		if printFailureSummary(w, lines, len(text) > timeoutMaxBytes) {
+			return
+		}
+	}
 	printTail(w, lines)
 }
 
