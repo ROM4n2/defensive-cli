@@ -13,8 +13,12 @@
 package receipt
 
 import (
-	"path/filepath"
+	"encoding/hex"
+	"html"
+	"regexp"
 	"strings"
+	"time"
+	"unicode"
 )
 
 // ViewScope is what the stored receipt actually covers. A targeted run
@@ -45,8 +49,6 @@ type ViewSource int
 
 const (
 	SourceUnknown ViewSource = iota
-	SourceExecuted
-	SourceReused
 )
 
 // ViewInput is the complete set of facts a caller has read about a
@@ -79,8 +81,8 @@ type ViewInput struct {
 
 	// HasLastPass reports whether a dfs-run-last-pass.json record exists
 	// for this worktree; LastPassTree and LastPassVerifiedAt are its
-	// contents. A reuse hit re-records the original verification time,
-	// which is what distinguishes it from a fresh execution.
+	// contents. Both a fresh cacheable run and a reuse can have matching metadata;
+	// this does not establish the actual source.
 	HasLastPass        bool
 	LastPassTree       string
 	LastPassVerifiedAt string
@@ -88,15 +90,16 @@ type ViewInput struct {
 
 // View is the classified, renderable form of a receipt.
 type View struct {
-	Scope       ViewScope
-	ScopeLabel  string
-	Status      ViewStatus
-	Source      ViewSource
-	Worktree    string
-	Head        string
-	TreeHash    string
-	CurrentTree string
-	VerifiedAt  string
+	Scope              ViewScope
+	ScopeLabel         string
+	Status             ViewStatus
+	Source             ViewSource
+	CacheRecordMatches bool
+	Worktree           string
+	Head               string
+	TreeHash           string
+	CurrentTree        string
+	VerifiedAt         string
 
 	// Command is the recorded command when it can be proven (acceptance
 	// key match); otherwise it is the literal "unknown" marker and
@@ -112,40 +115,67 @@ type View struct {
 }
 
 func shortHash(value string) string {
-	if len(value) > 10 {
-		return value[:10]
+	if value == "" {
+		return ""
+	}
+	if len(value) != 40 && len(value) != 64 {
+		return "unknown"
+	}
+	if _, err := hex.DecodeString(value); err != nil {
+		return "unknown"
+	}
+	return value[:10]
+}
+
+func safeTimestamp(value string) string {
+	if _, err := time.Parse(time.RFC3339Nano, value); err != nil {
+		return "unknown"
 	}
 	return value
 }
 
-// sanitizeCommand renders argv without absolute paths or environment
-// values. Absolute path arguments are replaced, never printed.
-func sanitizeCommand(argv []string) string {
-	if len(argv) == 0 {
-		return ""
+// isAbsolutePath recognizes POSIX, drive-rooted Windows and UNC paths regardless
+// of the platform running the viewer. This is not a secret scanner or shell parser.
+func isAbsolutePath(value string) bool {
+	if strings.HasPrefix(value, "/") || strings.HasPrefix(value, "\\") || strings.HasPrefix(strings.ToLower(value), "file:") {
+		return true
 	}
+	return len(value) >= 3 && ((value[0] >= 'A' && value[0] <= 'Z') || (value[0] >= 'a' && value[0] <= 'z')) &&
+		value[1] == ':' && (value[2] == '/' || value[2] == '\\')
+}
+
+func sanitizeLabel(value string) string {
+	if isAbsolutePath(value) {
+		return "<absolute-path>"
+	}
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, value)
+}
+
+// Terminal argv is local diagnostic information, not safe-to-publish text.
+// Obvious absolute path arguments and values are redacted across platforms;
+// Markdown deliberately omits argv entirely.
+func sanitizeCommand(argv []string) string {
 	parts := make([]string, 0, len(argv))
 	for _, arg := range argv {
-		if filepath.IsAbs(arg) {
+		if isAbsolutePath(arg) {
 			parts = append(parts, "<absolute-path>")
 			continue
 		}
-		if name, _, found := strings.Cut(arg, "="); found && filepath.IsAbs(strings.TrimPrefix(arg, name+"=")) {
-			parts = append(parts, name+"=<absolute-path>")
+		if name, value, found := strings.Cut(arg, "="); found && isAbsolutePath(value) {
+			parts = append(parts, sanitizeLabel(name)+"=<absolute-path>")
 			continue
 		}
-		parts = append(parts, arg)
+		parts = append(parts, sanitizeLabel(arg))
 	}
 	return strings.Join(parts, " ")
 }
 
-// sanitizeLabel drops absolute paths from a free-form label.
-func sanitizeLabel(value string) string {
-	if filepath.IsAbs(value) {
-		return "<absolute-path>"
-	}
-	return value
-}
+var scopeLabelRE = regexp.MustCompile(`^[a-zA-Z0-9_.-]+(,[a-zA-Z0-9_.-]+)*$`)
 
 func scopeOf(target string) (ViewScope, string) {
 	switch {
@@ -155,7 +185,7 @@ func scopeOf(target string) (ViewScope, string) {
 		return ScopeAcceptance, "acceptance"
 	case strings.HasPrefix(target, "scoped:"):
 		name := strings.TrimPrefix(target, "scoped:")
-		if name == "" {
+		if len(name) > 256 || !scopeLabelRE.MatchString(name) {
 			return ScopeScoped, "scoped:unknown"
 		}
 		return ScopeScoped, "scoped:" + sanitizeLabel(name)
@@ -174,11 +204,8 @@ func Describe(in ViewInput) View {
 		Head:          shortHash(in.Head),
 		TreeHash:      shortHash(in.TreeHash),
 		CurrentTree:   shortHash(in.CurrentTree),
-		VerifiedAt:    in.VerifiedAt,
+		VerifiedAt:    safeTimestamp(in.VerifiedAt),
 		ConfigCommand: sanitizeCommand(in.ConfigCommand),
-	}
-	if view.VerifiedAt == "" {
-		view.VerifiedAt = "unknown"
 	}
 	if !in.HasReceipt || in.TreeHash == "" {
 		view.Scope, view.ScopeLabel = ScopeUnknown, "unknown"
@@ -190,12 +217,12 @@ func Describe(in ViewInput) View {
 		return view
 	}
 	view.Scope, view.ScopeLabel = scopeOf(in.Target)
-	if !in.CurrentTreeKnown {
+	if !in.CurrentTreeKnown || view.CurrentTree == "" || view.CurrentTree == "unknown" || view.TreeHash == "unknown" {
 		view.Status = StatusUnknown
 		view.Source = SourceUnknown
 		view.Command = "unknown"
-		view.StopEvidence = "unknown — the current worktree tree hash could not be computed"
-		view.AcceptanceNote = "unknown — the current worktree tree hash could not be computed"
+		view.StopEvidence = "unknown — current or recorded tree hash is unavailable or invalid"
+		view.AcceptanceNote = "unknown — current or recorded tree hash is unavailable or invalid"
 		return view
 	}
 	if in.TreeHash == in.CurrentTree {
@@ -205,12 +232,9 @@ func Describe(in ViewInput) View {
 	}
 	switch view.Status {
 	case StatusCurrent:
-		if in.HasLastPass && in.LastPassTree == in.CurrentTree &&
-			in.LastPassVerifiedAt != "" && in.LastPassVerifiedAt == in.VerifiedAt {
-			view.Source = SourceReused
-		} else if in.VerifiedAt != "" {
-			view.Source = SourceExecuted
-		}
+		view.CacheRecordMatches = view.Scope == ScopeFull && in.HasLastPass &&
+			in.LastPassTree == in.CurrentTree && view.VerifiedAt != "unknown" &&
+			in.LastPassVerifiedAt == in.VerifiedAt
 		view.StopEvidence = "matches the current tree — this is receipt evidence only, not a Stop pass"
 	case StatusExpired:
 		view.Source = SourceUnknown
@@ -259,14 +283,10 @@ func (v View) statusText() string {
 }
 
 func (v View) sourceText() string {
-	switch v.Source {
-	case SourceExecuted:
-		return "executed — recorded by a run (no reuse record found)"
-	case SourceReused:
-		return "reused — local full-suite cache, not re-executed (original verification time kept)"
-	default:
-		return "unknown"
+	if v.CacheRecordMatches {
+		return "unknown — matching last-pass metadata; execution and reuse cannot be distinguished"
 	}
+	return "unknown — receipt does not record execution or reuse provenance"
 }
 
 // RenderText renders the terminal-readable summary.
@@ -279,6 +299,9 @@ func (v View) RenderText() string {
 	}
 	b.WriteString(" / tree " + v.CurrentTree + "\n")
 	b.WriteString("scope: " + v.scopeText() + "\n")
+	if v.TreeHash != "" {
+		b.WriteString("receipt tree: " + v.TreeHash + "\n")
+	}
 	b.WriteString("status: " + v.statusText() + "\n")
 	b.WriteString("verified at: " + v.VerifiedAt + "\n")
 	b.WriteString("source: " + v.sourceText() + "\n")
@@ -293,7 +316,8 @@ func (v View) RenderText() string {
 	b.WriteString("stop evidence: " + v.StopEvidence + "\n")
 	b.WriteString("independent acceptance: " + v.AcceptanceNote + "\n")
 	b.WriteString("note: a targeted pass is not a full receipt, and a Stop pass is not independent acceptance.\n")
-	b.WriteString("note: this export is read-only and does not replace CI or Flow independent verification.\n")
+	b.WriteString("note: this export does not modify the worktree, real Git index or receipt; Git may write temporary index/object data. It does not replace CI or Flow independent verification.\n")
+	b.WriteString("note: terminal argv can contain private data; use Markdown to omit arguments, and review before sharing.\n")
 	return b.String()
 }
 
@@ -304,8 +328,14 @@ func (v View) RenderMarkdown() string {
 	b.WriteString("> Read-only export. It does not run tests, refresh timestamps, or issue a receipt, and it does not replace CI or Flow independent verification.\n\n")
 	b.WriteString("| field | value |\n| --- | --- |\n")
 	row := func(name, value string) {
-		value = strings.ReplaceAll(value, "|", "\\|")
-		value = strings.ReplaceAll(value, "\n", " ")
+		value = html.EscapeString(value)
+		value = strings.NewReplacer("\\", "\\\\", "|", "\\|", "[", "\\[", "]", "\\]", "`", "\\`", "*", "\\*", "_", "\\_").Replace(value)
+		value = strings.Map(func(r rune) rune {
+			if unicode.IsControl(r) {
+				return ' '
+			}
+			return r
+		}, value)
 		b.WriteString("| " + name + " | " + value + " |\n")
 	}
 	worktree := v.Worktree
@@ -315,19 +345,22 @@ func (v View) RenderMarkdown() string {
 	worktree += " / tree " + v.CurrentTree
 	row("worktree", worktree)
 	row("scope", v.scopeText())
+	if v.TreeHash != "" {
+		row("receipt tree", v.TreeHash)
+	}
 	row("status", v.statusText())
 	row("verified at", v.VerifiedAt)
 	row("source", v.sourceText())
 	if v.CommandKnown {
-		row("command", v.Command+" (verified by acceptance key)")
+		row("command", "verified by acceptance key (arguments omitted)")
 	} else {
 		row("command", "unknown — receipts do not record the command")
 	}
 	if v.ConfigCommand != "" {
-		row("command configured now", v.ConfigCommand)
+		row("command configured now", "configured (arguments omitted)")
 	}
 	row("stop evidence", v.StopEvidence)
 	row("independent acceptance", v.AcceptanceNote)
-	b.WriteString("\nA targeted pass is not a full receipt, and a Stop pass is not independent acceptance.\n")
+	b.WriteString("\nA targeted pass is not a full receipt, and a Stop pass is not independent acceptance. Command arguments are omitted; review worktree/scope labels before sharing.\n")
 	return b.String()
 }

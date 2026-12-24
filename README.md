@@ -90,7 +90,7 @@ dfs-cli check --mode ci
 | `dfs-cli check` | `--mode stop\|pre-commit\|ci\|pre-push`、`--only hygiene\|structure\|map-status\|leak`、`--emit-baseline`、`--ratchet-guard`、`--budget-s`、`--range` | 统一渐进式门禁；`pre-push` 为可选的推送前防泄漏层 |
 | `dfs-cli handoff rotate` | `--target`、`--json` | 原子轮转 `.dfs/handoff.md` → `.dfs/handoff.prev.md`，写入仅含 `head_sha`、`branch` 的新 frontmatter |
 | `dfs-cli handoff verify` | `--target` | 校验存在性、未被跟踪、已被忽略，且 frontmatter 与当前 `HEAD`/分支一致（支持短 SHA 前缀） |
-| `dfs-cli receipt` | `--format text\|markdown`、`--markdown` | 只读回执出口：终端摘要或可粘贴到 PR 的 Markdown，区分全量 / 按需 / 独立验收与刚执行 / 复用 / 过期 / 无证据；不跑测试、不签发回执、不代替 CI 或 Flow 独立验收 |
+| `dfs-cli receipt` | `--format text\|markdown`、`--markdown` | 只读回执出口：终端摘要或可粘贴到 PR 的 Markdown，区分全量 / 按需 / 独立验收与当前 / 过期 / 无证据；缓存元数据匹配时也不推断执行或复用来源；不跑测试、不签发回执、Markdown 省略命令参数，分享前检查标签；不代替 CI 或 Flow 独立验收 |
 | `dfs-cli install` | `--target`、`--agent none\|claude\|pi`、`--dry-run`、`--print` | 以 overlay 模式串联已有钩子并挂载 `check --mode pre-commit`；输出/安装 Agent `Stop` 钩子 |
 
 ---

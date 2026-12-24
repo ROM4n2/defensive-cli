@@ -1,6 +1,7 @@
 package receiptview
 
 import (
+	"bytes"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -89,7 +90,7 @@ func TestShowAcceptanceFixtures(t *testing.T) {
 		if result.ExitCode != 0 {
 			t.Fatalf("exit=%d reason=%q", result.ExitCode, result.Reason)
 		}
-		for _, want := range []string{"full (all)", "current", "executed"} {
+		for _, want := range []string{"full (all)", "current", "source: unknown"} {
 			if !strings.Contains(result.Text, want) {
 				t.Errorf("output missing %q:\n%s", want, result.Text)
 			}
@@ -108,7 +109,7 @@ func TestShowAcceptanceFixtures(t *testing.T) {
 		}
 	})
 
-	t.Run("reuse keeps the original verification time", func(t *testing.T) {
+	t.Run("matching cache cannot distinguish execution or reuse", func(t *testing.T) {
 		repo := receiptRepo(t)
 		tree := receiptTree(t, repo)
 		receiptSave(t, repo, storage.Record{
@@ -125,8 +126,8 @@ func TestShowAcceptanceFixtures(t *testing.T) {
 			t.Fatal(err)
 		}
 		result := Show(Options{ExplicitCwd: repo})
-		if !strings.Contains(result.Text, "reused") {
-			t.Fatalf("want reused output, got:\n%s", result.Text)
+		if !strings.Contains(result.Text, "source: unknown") || !strings.Contains(result.Text, "matching last-pass metadata") {
+			t.Fatalf("want matching metadata but unknown source, got:\n%s", result.Text)
 		}
 	})
 
@@ -181,5 +182,52 @@ func TestFormatFlag(t *testing.T) {
 	}
 	if _, err := FormatFlag("json"); err == nil {
 		t.Error("json must be rejected")
+	}
+}
+
+func TestShowDoesNotModifyReceiptCacheOrIndex(t *testing.T) {
+	repo := receiptRepo(t)
+	tree := receiptTree(t, repo)
+	timestamp := "2026-12-23T00:00:00+00:00"
+	receiptSave(t, repo, storage.Record{TreeHash: tree, Target: "all", VerifiedAt: timestamp})
+	gd, ok := git.Dir(repo)
+	if !ok {
+		t.Fatal("missing git dir")
+	}
+	lastPass := storage.LastPassPath(gd)
+	if err := storage.SaveLastPass(lastPass, storage.LastPassRecord{Schema: 1, Tree: tree, Fingerprint: "fp", VerifiedAt: timestamp}); err != nil {
+		t.Fatal(err)
+	}
+	files := []string{receiptStatePath(t, repo), lastPass, filepath.Join(gd, "index")}
+	before := map[string][]byte{}
+	for _, file := range files {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		before[file] = data
+	}
+	for _, markdown := range []bool{false, true} {
+		if result := Show(Options{ExplicitCwd: repo, Markdown: markdown}); result.ExitCode != 0 {
+			t.Fatalf("viewer failed: %+v", result)
+		}
+	}
+	for _, file := range files {
+		after, err := os.ReadFile(file)
+		if err != nil || !bytes.Equal(after, before[file]) {
+			t.Fatalf("viewer modified %s: %v", filepath.Base(file), err)
+		}
+	}
+}
+
+func TestShowConfigErrorDoesNotExposeRawInput(t *testing.T) {
+	repo := receiptRepo(t)
+	private := "synthetic_private_config_key"
+	if err := os.WriteFile(filepath.Join(repo, ".dfs.toml"), []byte(private+" = 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	result := Show(Options{ExplicitCwd: repo, Markdown: true})
+	if result.ExitCode != 1 || strings.Contains(result.Reason, private) {
+		t.Fatalf("raw config leaked in failure: %+v", result)
 	}
 }

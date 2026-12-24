@@ -2,11 +2,11 @@
 // reads the stored receipt and the current worktree facts, classifies them
 // through internal/receipt, and renders the result. It never executes
 // tests, never refreshes timestamps, never issues a receipt and never
-// writes any file.
+// modifies a worktree, real index or receipt. The Git snapshot may write
+// a temporary index and Git objects.
 package receiptview
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -62,12 +62,7 @@ func Show(options Options) Result {
 	}
 	cfg, err := config.Load(root)
 	if err != nil {
-		var cfgErr *config.ConfigError
-		if errors.As(err, &cfgErr) {
-			return blocked("receipt: cannot load .dfs.toml — "+err.Error(),
-				"fix .dfs.toml so it parses, then re-run `dfs-cli receipt`.")
-		}
-		return blocked("receipt: "+err.Error(),
+		return blocked("receipt: cannot load .dfs.toml (details omitted from export).",
 			"fix .dfs.toml so it parses, then re-run `dfs-cli receipt`.")
 	}
 	gitDir, hasDir := git.Dir(root)
