@@ -1,12 +1,16 @@
 # Changelog
 
-## Unreleased
+## v5.0.1 (2026-12-24)
 
 ### Receipt export
 
 - **Read-only test receipt export (`dfs-cli receipt`, #45):** terminal summary and Markdown report of scope (full / scoped / independent acceptance), worktree and tree-match status. Matching last-pass metadata cannot distinguish fresh execution from reuse; provenance is unknown. Historical fields are validated, terminal argv masks obvious absolute paths but is not a secret scanner, and Markdown omits arguments. The viewer runs no tests, modifies no receipt or real index, and does not replace CI or independent acceptance.
 
 ### Added
+
+- **State-change-first heartbeat deduplication (#41, #89):** strips ANSI CSI sequences, classifies pytest dot-matrix/percentage progress noise separately from diagnostic lines, emits immediately on state or stalled (`>= 20s` idle) transitions, and backs off repeats (`10s -> 30s -> 60s`).
+
+- **Failure-anchor summary & on-demand run log spill (#41, #100):** preserves buried Go/pytest failure anchors alongside final summary lines within `< 4 KiB`, spills oversized blocked/timeout outputs (`> 40` lines or `> 4 KiB`) to `<git-dir>/dfs-last-run.log` (1 MiB UTF-8-safe cap, secret-redacted via `audit/leak`) with a one-line `[NOTE]` pointer on `stdout`.
 
 - Go-only advisory `inspect --impact` computes native reverse-import candidates from the last full receipt tree, but keeps the full suite mandatory; no graph receipt, test execution, or automatic scoped selection.
 
