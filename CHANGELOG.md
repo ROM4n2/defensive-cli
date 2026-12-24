@@ -5,6 +5,7 @@
 ### Added
 
 - Read-only `inspect [--toml]` reports static Go, pytest and Node runner candidates and reusable native capabilities. An unambiguous root entrypoint can yield a reviewable full-command TOML proposal; existing configuration, mixed/nested or unsupported projects require review. No tests, dependency installs, receipts, automatic scoped selection or writes.
+- **Read-only test receipt export (`dfs-cli receipt`, #45):** terminal-readable summary and PR-pasteable Markdown (`--format markdown`) showing scope (full / scoped / independent acceptance), worktree, result source (just executed / reused / expired / no evidence) and whether the receipt still matches the current tree. Historical receipts with missing fields show unknown instead of invented results, targeted passes never pose as full receipts, and the export runs no tests, refreshes no timestamps, issues no receipt, and includes no local absolute paths or environment values. It does not replace CI or Flow independent verification.
 
 ### Fixed
 
