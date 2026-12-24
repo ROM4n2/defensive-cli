@@ -7,3 +7,6 @@
 
 # Deterministic LF line endings for hooks and shell scripts
 .githooks/** text eol=lf
+
+# Mark evaluation harness scripts as vendored so GitHub language stats reflect the Go CLI
+evals/** linguist-vendored

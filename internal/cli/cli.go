@@ -164,6 +164,7 @@ func runCommand(explicitCwd string, args []string, stdout, stderr io.Writer) int
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	var heartbeats output.HeartbeatReporter
 	result := run.Run(run.Options{
 		Context: ctx, ExplicitCwd: explicitCwd, Target: target, Acceptance: acceptance,
 		Fresh: fresh, OnProgress: func(event run.ProgressEvent) {
@@ -177,7 +178,7 @@ func runCommand(explicitCwd string, args []string, stdout, stderr io.Writer) int
 			case run.ProgressShardsPending:
 				output.ProgressShardsPending(stderr, event.ShardIDs)
 			case run.ProgressHeartbeat:
-				output.ProgressHeartbeat(stderr, event.Argv, event.Elapsed, event.Idle, event.LastOutput, event.HasOutput)
+				heartbeats.Emit(stderr, event.Argv, event.Elapsed, event.Idle, event.LastOutput, event.HasOutput)
 			}
 		},
 	})
