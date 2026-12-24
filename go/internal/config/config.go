@@ -77,9 +77,7 @@ var allowedSectionKeys = map[string][]string{
 var sectionOrder = []string{"tests", "gate", "leak"}
 
 // CoverageGaps is the single list of migration gaps surfaced by unsupported-input blocks.
-var CoverageGaps = []string{
-	"check --mode pre-push",
-}
+var CoverageGaps []string
 
 type UnsupportedError struct {
 	Input string
