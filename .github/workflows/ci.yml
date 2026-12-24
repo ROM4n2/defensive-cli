@@ -10,47 +10,8 @@ permissions:
   contents: read
 
 jobs:
-  test:
-    name: ${{ matrix.os }} / Python ${{ matrix.python-version }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-        python-version: ['3.11', '3.12']
-
-    steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
-        with:
-          python-version: ${{ matrix.python-version }}
-      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
-        with:
-          version: '0.12.20'
-          enable-cache: false
-      - uses: actions/setup-go@7a3fe6cf4cb3a834922a1244abfce67bcef6a0c5 # v6.2.0
-        with:
-          go-version: '1.26.12'
-          cache: false
-      - name: Install the CLI
-        run: python -m pip install ".[dev]"
-      - name: Run existing suite
-        run: python -m pytest -q
-      - name: Audit the checkout with dfs-cli
-        run: dfs-cli check --mode ci
-      - name: Block new Python structure findings in the PR
-        if: github.event_name == 'pull_request'
-        env:
-          STRUCTURE_BASE: ${{ github.event.pull_request.base.sha }}
-        shell: bash
-        run: dfs-cli check --mode ci --only structure --structure-base "$STRUCTURE_BASE"
-
-  go-native:
-    name: ${{ matrix.os }} / Go native
+  go-ci:
+    name: ${{ matrix.os }} / Go
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
@@ -62,14 +23,125 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-go@7a3fe6cf4cb3a834922a1244abfce67bcef6a0c5 # v6.2.0
         with:
           go-version: '1.26.12'
           cache: false
       - name: Vet Go module
-        run: go -C go vet ./...
-      - name: Test Go module
+        run: go vet ./...
+      - name: Vet pi_e2e tagged tests
+        run: go vet -tags pi_e2e ./...
+      - name: Run architecture boundary tests
+        run: go test -count=1 ./tests/architecture
+      - name: Run Go test suite
         env:
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
-        run: go -C go test ./...
+        run: go test -count=1 ./...
+      - name: Build candidate binary
+        shell: bash
+        env:
+          CGO_ENABLED: '0'
+        run: |
+          mkdir -p "$RUNNER_TEMP/dfs-bin"
+          ext=""
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            ext=".exe"
+          fi
+          go build -trimpath -o "$RUNNER_TEMP/dfs-bin/dfs-cli${ext}" ./cmd/dfs-cli
+      - name: Self-audit checkout with built dfs-cli
+        shell: bash
+        run: |
+          ext=""
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            ext=".exe"
+          fi
+          "$RUNNER_TEMP/dfs-bin/dfs-cli${ext}" check --mode ci
+      - name: Zero-Python PATH smoke (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin_dir="$RUNNER_TEMP/dfs-bin"
+          shim_dir="$RUNNER_TEMP/dfs-zero-py-bin"
+          repo="$RUNNER_TEMP/dfs-zero-py-repo"
+          rm -rf "$shim_dir" "$repo"
+          mkdir -p "$shim_dir" "$repo"
+          for tool in git sh bash env dirname printf grep cat rm mkdir; do
+            if target="$(command -v "$tool")"; then
+              ln -s "$target" "$shim_dir/$tool"
+            fi
+          done
+          export PATH="$bin_dir:$shim_dir"
+          unset PYTHONPATH || true
+          ! command -v python >/dev/null 2>&1
+          ! command -v python3 >/dev/null 2>&1
+          ! command -v uv >/dev/null 2>&1
+          git -C "$repo" init -b main >/dev/null
+          git -C "$repo" config user.name "CI"
+          git -C "$repo" config user.email "ci@example.invalid"
+          printf '[tests]\ncommand = ["git", "--version"]\n' > "$repo/.dfs.toml"
+          printf 'v1\n' > "$repo/app.txt"
+          git -C "$repo" add -A >/dev/null
+          git -C "$repo" commit -m "chore: init zero-py repo" >/dev/null
+          "$bin_dir/dfs-cli" --version | grep -q '^dfs-cli '
+          "$bin_dir/dfs-cli" -C "$repo" install --agent claude
+          "$bin_dir/dfs-cli" -C "$repo" check --mode pre-commit
+          "$bin_dir/dfs-cli" -C "$repo" check --mode ci
+          printf 'v2\n' > "$repo/app.txt"
+          git -C "$repo" add app.txt >/dev/null
+          git -C "$repo" commit -m "feat: bump v2" >/dev/null
+          "$bin_dir/dfs-cli" -C "$repo" check --mode pre-push --range HEAD~1..HEAD
+          sha="$(git -C "$repo" rev-parse HEAD)"
+          "$bin_dir/dfs-cli" -C "$repo" handoff rotate
+          printf -- '---\nhead_sha: %s\nbranch: main\n---\n# Handoff\n' "$sha" > "$repo/.dfs/handoff.md"
+          "$bin_dir/dfs-cli" -C "$repo" handoff verify
+          "$bin_dir/dfs-cli" -C "$repo" run
+          "$bin_dir/dfs-cli" -C "$repo" check --mode stop
+          printf 'v3-dirty\n' > "$repo/app.txt"
+          if "$bin_dir/dfs-cli" -C "$repo" check --mode stop; then
+            echo "::error::expected dirty stop to block"
+            exit 1
+          fi
+      - name: Zero-Python PATH smoke (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $binDir = Join-Path $env:RUNNER_TEMP 'dfs-bin'
+          $exe = Join-Path $binDir 'dfs-cli.exe'
+          $repo = Join-Path $env:RUNNER_TEMP 'dfs-zero-py-repo'
+          if (Test-Path $repo) { Remove-Item -Recurse -Force $repo }
+          New-Item -ItemType Directory -Path $repo | Out-Null
+          $gitDir = Split-Path (Get-Command git).Source -Parent
+          $env:PATH = "$binDir;$gitDir;C:\Windows\System32;C:\Windows"
+          Remove-Item Env:PYTHONPATH -ErrorAction SilentlyContinue
+          if (Get-Command python -ErrorAction SilentlyContinue) { throw 'python still on PATH' }
+          if (Get-Command python3 -ErrorAction SilentlyContinue) { throw 'python3 still on PATH' }
+          if (Get-Command uv -ErrorAction SilentlyContinue) { throw 'uv still on PATH' }
+          git -C $repo init -b main | Out-Null
+          git -C $repo config user.name 'CI'
+          git -C $repo config user.email 'ci@example.invalid'
+          [IO.File]::WriteAllText("$repo\.dfs.toml", "[tests]`ncommand = [`"git`", `"--version`"]`n")
+          [IO.File]::WriteAllText("$repo\app.txt", "v1`n")
+          git -C $repo add -A | Out-Null
+          git -C $repo commit -m 'chore: init zero-py repo' | Out-Null
+          & $exe --version; if ($LASTEXITCODE -ne 0) { throw 'version' }
+          & $exe -C $repo install --agent claude; if ($LASTEXITCODE -ne 0) { throw 'install' }
+          & $exe -C $repo check --mode pre-commit; if ($LASTEXITCODE -ne 0) { throw 'pre-commit' }
+          & $exe -C $repo check --mode ci; if ($LASTEXITCODE -ne 0) { throw 'ci' }
+          [IO.File]::WriteAllText("$repo\app.txt", "v2`n")
+          git -C $repo add app.txt | Out-Null
+          git -C $repo commit -m 'feat: bump v2' | Out-Null
+          & $exe -C $repo check --mode pre-push --range HEAD~1..HEAD; if ($LASTEXITCODE -ne 0) { throw 'pre-push' }
+          $sha = (git -C $repo rev-parse HEAD).Trim()
+          & $exe -C $repo handoff rotate; if ($LASTEXITCODE -ne 0) { throw 'handoff rotate' }
+          [IO.File]::WriteAllText("$repo\.dfs\handoff.md", "---`nhead_sha: $sha`nbranch: main`n---`n# Handoff`n")
+          & $exe -C $repo handoff verify; if ($LASTEXITCODE -ne 0) { throw 'handoff verify' }
+          & $exe -C $repo run; if ($LASTEXITCODE -ne 0) { throw 'run' }
+          & $exe -C $repo check --mode stop; if ($LASTEXITCODE -ne 0) { throw 'stop clean' }
+          [IO.File]::WriteAllText("$repo\app.txt", "v3-dirty`n")
+          & $exe -C $repo check --mode stop
+          if ($LASTEXITCODE -ne 1) { throw "expected dirty stop exit 1, got $LASTEXITCODE" }
+          exit 0

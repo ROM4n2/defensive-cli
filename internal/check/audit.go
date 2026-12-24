@@ -1,0 +1,596 @@
+package check
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/ROM4n2/defensive-cli/internal/audit/hygiene"
+	"github.com/ROM4n2/defensive-cli/internal/audit/leak"
+	"github.com/ROM4n2/defensive-cli/internal/audit/repomap"
+	"github.com/ROM4n2/defensive-cli/internal/config"
+	"github.com/ROM4n2/defensive-cli/internal/git"
+)
+
+const fixInputAction = "fix the input above and re-run `dfs-cli check`."
+
+type EventKind int
+
+const (
+	EventPass EventKind = iota
+	EventBlock
+	EventNext
+	EventFinding
+	EventDetail
+	EventFail
+	EventSkip
+	EventNotice
+	EventBaseline
+	EventIndented
+)
+
+type Event struct {
+	Kind EventKind
+	Text string
+}
+
+func resultWithEvents(exitCode int, events []Event) Result {
+	return Result{ExitCode: exitCode, Events: events}
+}
+
+func errorEvents(reason, action string) []Event {
+	return []Event{{Kind: EventBlock, Text: reason}, {Kind: EventNext, Text: action}}
+}
+
+func loadCheckConfig(root string) (config.Config, []Event, bool) {
+	cfg, err := config.Load(root)
+	if err != nil {
+		action := fixInputAction
+		var unsupported *config.UnsupportedError
+		if errors.As(err, &unsupported) {
+			action = config.CoverageGapAction
+		}
+		return cfg, errorEvents(err.Error(), action), false
+	}
+	return cfg, nil, true
+}
+
+func StopOnly(options Options) Result {
+	root := git.ResolveRoot(options.ExplicitCwd)
+	if _, events, ok := loadCheckConfig(root); !ok {
+		return resultWithEvents(1, events)
+	}
+	return resultWithEvents(1, errorEvents("--only applies to --mode pre-commit|ci, not stop", fixInputAction))
+}
+
+func loadLeakAllowlist(root string) (leak.Allowlist, error) {
+	path := filepath.Join(root, ".dfs", "leak-allowlist")
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return leak.DefaultAllowlist(), nil
+	}
+	data, readErr := os.ReadFile(path)
+	if readErr != nil {
+		return leak.Allowlist{}, readErr
+	}
+	return leak.ParseAllowlist(data, path)
+}
+
+func leakFindingEvents(scope string, pathCount int, findings []leak.Finding, passText, nextText string) ([]Event, bool) {
+	if len(findings) > 0 {
+		events := []Event{{Kind: EventBlock, Text: fmt.Sprintf("%s: %d finding(s) in staged blobs:", scope, len(findings))}}
+		limit := len(findings)
+		if limit > 100 {
+			limit = 100
+		}
+		for _, finding := range findings[:limit] {
+			events = append(events, Event{Kind: EventFinding, Text: finding.String()})
+		}
+		if len(findings) > 100 {
+			events = append(events, Event{Kind: EventDetail, Text: fmt.Sprintf("... (%d total findings; showing first 100)", len(findings))})
+		}
+		events = append(events, Event{Kind: EventNext, Text: nextText})
+		return events, true
+	}
+	return []Event{{Kind: EventPass, Text: passText}}, false
+}
+
+func runLeakStaged(root string, allowlist leak.Allowlist, extra []*regexp.Regexp) ([]Event, bool) {
+	if !git.IsInsideWorkTree(root) {
+		return errorEvents("leak(staged): not a git repository: "+root, "run this inside a Git working tree."), true
+	}
+	paths, ok := git.StagedPaths(root)
+	if !ok {
+		return errorEvents("leak(staged): could not enumerate staged paths.", "check `git status` health, then re-run the gate."), true
+	}
+	if len(paths) == 0 {
+		return []Event{{Kind: EventPass, Text: "leak(staged): 0 staged files."}}, false
+	}
+	blobs, ok := git.CatFileBatch(root, paths)
+	if !ok {
+		return errorEvents(
+			"leak(staged): could not read staged blobs (git cat-file --batch).",
+			"re-run after `git add` completes; if it persists, inspect the index.",
+		), true
+	}
+	candidates := leak.LFScriptCandidates(paths)
+	var attrs map[string]string
+	if len(candidates) > 0 {
+		if values, attrOK := git.CheckAttrEOL(root, candidates); attrOK {
+			attrs = values
+		}
+	}
+	pinned := leak.LFPinnedScripts(paths, attrs)
+	diskCRLF := map[string]bool{}
+	for rel := range pinned {
+		diskPath := filepath.Join(root, filepath.FromSlash(rel))
+		info, statErr := os.Stat(diskPath)
+		if statErr != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		data, readErr := os.ReadFile(diskPath)
+		if readErr != nil {
+			continue
+		}
+		if bytes.IndexByte(data, '\r') >= 0 {
+			diskCRLF[rel] = true
+		}
+	}
+	findings := leak.CheckStaged(leak.StagedInput{
+		Paths: paths, Blobs: blobs, Pinned: pinned, DiskCRLF: diskCRLF,
+		Allowlist: allowlist, Extra: extra,
+	})
+	return leakFindingEvents(
+		"leak(staged)", len(paths), findings,
+		fmt.Sprintf("leak(staged): verified %d staged file(s).", len(paths)),
+		"remove the sensitive content, or add '# dfs-leak-ignore' / a .dfs/leak-allowlist entry.",
+	)
+}
+
+func runLeakTree(root string, allowlist leak.Allowlist, extra []*regexp.Regexp) ([]Event, bool) {
+	paths, ok := git.TrackedPaths(root)
+	if !ok {
+		return errorEvents("leak(tree): not a git repository: "+root, "run `dfs-cli check --mode ci` inside a Git working tree."), true
+	}
+	contents := make(map[string][]byte, len(paths))
+	unreadable := make([]string, 0)
+	for _, rel := range paths {
+		diskPath := filepath.Join(root, filepath.FromSlash(rel))
+		info, statErr := os.Lstat(diskPath)
+		if statErr != nil {
+			unreadable = append(unreadable, fmt.Sprintf("%s: %v", rel, statErr))
+			continue
+		}
+		if info.IsDir() {
+			continue
+		}
+		data, readErr := os.ReadFile(diskPath)
+		if readErr != nil {
+			unreadable = append(unreadable, fmt.Sprintf("%s: %v", rel, readErr))
+			continue
+		}
+		contents[rel] = data
+	}
+	if len(unreadable) > 0 {
+		events := []Event{{Kind: EventBlock, Text: fmt.Sprintf(
+			"leak(tree): %d tracked file(s) could not be read; cannot verify:", len(unreadable),
+		)}}
+		for _, item := range unreadable {
+			events = append(events, Event{Kind: EventFinding, Text: item})
+		}
+		events = append(events, Event{Kind: EventNext, Text: "restore read access to the listed files, then re-run `dfs-cli check --mode ci`."})
+		return events, true
+	}
+	findings := leak.CheckTree(leak.TreeInput{
+		Paths: paths, Contents: contents, Allowlist: allowlist, Extra: extra,
+	})
+	if len(findings) > 0 {
+		events := []Event{{Kind: EventBlock, Text: fmt.Sprintf("leak(tree): %d finding(s) in tracked files:", len(findings))}}
+		limit := len(findings)
+		if limit > 100 {
+			limit = 100
+		}
+		for _, finding := range findings[:limit] {
+			events = append(events, Event{Kind: EventFinding, Text: finding.String()})
+		}
+		if len(findings) > 100 {
+			events = append(events, Event{Kind: EventDetail, Text: fmt.Sprintf("... (%d total findings; showing first 100)", len(findings))})
+		}
+		events = append(events, Event{Kind: EventNext, Text: "purge the content, rotate the secret, or add a narrow allowlist entry."})
+		return events, true
+	}
+	return []Event{{Kind: EventPass, Text: fmt.Sprintf("leak(tree): verified %d tracked file(s).", len(paths))}}, false
+}
+
+func dfsIsolationProblems(root string) []string {
+	problems := make([]string, 0)
+	if out, ok := git.LsFilesText(root, ".dfs"); ok {
+		trimmed := strings.TrimSpace(out)
+		if trimmed != "" {
+			lines := strings.Split(trimmed, "\n")
+			problems = append(problems, fmt.Sprintf("%d file(s) under .dfs/ are tracked by git", len(lines)))
+		}
+	}
+	dfsPath := filepath.Join(root, ".dfs")
+	if _, err := os.Stat(dfsPath); err == nil && !git.IsIgnored(root, ".dfs/handoff.md") {
+		problems = append(problems, ".dfs/ is not git-ignored (add it to .git/info/exclude)")
+	}
+	return problems
+}
+
+func fileExists(path string) (*os.FileInfo, bool) {
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, false
+	}
+	return &info, true
+}
+
+func loadHygieneConfig(root string) (hygiene.Config, error) {
+	path := filepath.Join(root, filepath.FromSlash(hygiene.ConfigRel))
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return hygiene.DefaultConfig(), nil
+	}
+	data, readErr := os.ReadFile(path)
+	if readErr != nil {
+		return hygiene.Config{}, fmt.Errorf("cannot read %s: %v", hygiene.ConfigRel, readErr)
+	}
+	return hygiene.ParseConfig(data)
+}
+
+func loadModuleBudgets(root string) (map[string]int, error) {
+	path := filepath.Join(root, filepath.FromSlash(hygiene.ModuleBudgetsRel))
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return map[string]int{}, nil
+	}
+	data, readErr := os.ReadFile(path)
+	if readErr != nil {
+		return nil, fmt.Errorf("%s is not valid JSON: %v", hygiene.ModuleBudgetsRel, readErr)
+	}
+	return hygiene.ParseModuleBudgets(data)
+}
+
+func readAttributeLines(root string) []string {
+	lines := make([]string, 0)
+	for _, rel := range []string{".gitattributes", filepath.Join(".git", "info", "attributes")} {
+		path := filepath.Join(root, rel)
+		info, err := os.Stat(path)
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		data, readErr := os.ReadFile(path)
+		if readErr != nil {
+			continue
+		}
+		lines = append(lines, hygiene.Lines(string(data))...)
+	}
+	return lines
+}
+
+func gitattributesPinFindings(root string, cfg hygiene.Config) []hygiene.Finding {
+	if !cfg.RequireEOLPin {
+		return nil
+	}
+	usesGithooks := false
+	if info, err := os.Stat(filepath.Join(root, ".githooks")); err == nil && info.IsDir() {
+		usesGithooks = true
+	} else if strings.Contains(git.ConfigGet(root, "core.hooksPath"), ".githooks") {
+		usesGithooks = true
+	}
+	if !usesGithooks {
+		return nil
+	}
+	return hygiene.CheckGitattributesPins(true, readAttributeLines(root), cfg.RequireEOLPin)
+}
+
+func collectHygiene(root string, staged bool) (hygiene.Config, []hygiene.Finding, int, error) {
+	cfg, err := loadHygieneConfig(root)
+	if err != nil {
+		return hygiene.Config{}, nil, 0, err
+	}
+	moduleBudgets, err := loadModuleBudgets(root)
+	if err != nil {
+		return hygiene.Config{}, nil, 0, err
+	}
+	findings := gitattributesPinFindings(root, cfg)
+
+	var paths []string
+	var stagedBlobs map[string][]byte
+	if staged {
+		values, ok := git.StagedPaths(root)
+		if !ok {
+			return hygiene.Config{}, nil, 0, fmt.Errorf(
+				"`git diff --cached --name-only -z --diff-filter=ACMR` failed in %s (git unavailable or not a repository)", root,
+			)
+		}
+		paths = values
+		if len(paths) > 0 {
+			blobs, blobOK := git.CatFileBatch(root, paths)
+			if !blobOK {
+				return hygiene.Config{}, nil, 0, fmt.Errorf("git cat-file exited 1")
+			}
+			stagedBlobs = blobs
+		}
+	} else {
+		values, ok := git.TrackedPaths(root)
+		if !ok {
+			return hygiene.Config{}, nil, 0, fmt.Errorf("`git ls-files -z` failed in %s (git unavailable or not a repository)", root)
+		}
+		paths = values
+	}
+
+	for _, rel := range paths {
+		diskPath := filepath.Join(root, filepath.FromSlash(rel))
+		var data []byte
+		brokenSymlink := false
+		if staged {
+			blob, ok := stagedBlobs[rel]
+			if !ok {
+				continue
+			}
+			data = blob
+			brokenSymlink = isBrokenSymlink(diskPath)
+		} else {
+			lstat, lstatErr := os.Lstat(diskPath)
+			if lstatErr != nil {
+				continue
+			}
+			isSymlink := lstat.Mode()&os.ModeSymlink != 0
+			_, statErr := os.Stat(diskPath)
+			targetExists := statErr == nil
+			if isSymlink && !targetExists {
+				brokenSymlink = true
+				data = []byte{}
+			} else {
+				if !isSymlink && !lstat.Mode().IsRegular() {
+					continue
+				}
+				body, readErr := os.ReadFile(diskPath)
+				if readErr != nil {
+					return hygiene.Config{}, nil, 0, fmt.Errorf("cannot read %s: %v", rel, readErr)
+				}
+				data = body
+			}
+		}
+		findings = append(findings, hygiene.CheckBlob(rel, data, hygiene.BlobContext{
+			Config: cfg, ModuleBudgets: moduleBudgets, BrokenSymlink: brokenSymlink,
+			PythonSyntax: pythonSyntaxCheck,
+		})...)
+	}
+
+	existingFiles := make(map[string]bool, len(moduleBudgets))
+	for rel := range moduleBudgets {
+		info, statErr := os.Stat(filepath.Join(root, filepath.FromSlash(rel)))
+		existingFiles[rel] = statErr == nil && info.Mode().IsRegular()
+	}
+	findings = append(findings, hygiene.StaleModuleBudgets(paths, moduleBudgets, existingFiles)...)
+	return cfg, findings, len(paths), nil
+}
+
+func isBrokenSymlink(path string) bool {
+	lstat, err := os.Lstat(path)
+	if err != nil || lstat.Mode()&os.ModeSymlink == 0 {
+		return false
+	}
+	_, statErr := os.Stat(path)
+	return statErr != nil
+}
+
+func runHygieneAudit(root string, staged bool) ([]Event, bool, error) {
+	cfg, findings, pathCount, err := collectHygiene(root, staged)
+	if err != nil {
+		return nil, false, err
+	}
+	kept, suppressed := hygiene.ApplyBaselineTolerance(findings, cfg.Ratchet)
+	tail := hygiene.SuppressionTail(suppressed)
+	scope := "tracked"
+	if staged {
+		scope = "staged"
+	}
+	if len(kept) > 0 {
+		events := []Event{{Kind: EventBlock, Text: fmt.Sprintf("hygiene: %d issue(s) in %s file(s)%s", len(kept), scope, tail)}}
+		for _, finding := range kept {
+			events = append(events, Event{Kind: EventFinding, Text: finding.String()})
+		}
+		return events, true, nil
+	}
+	events := []Event{{Kind: EventPass, Text: fmt.Sprintf(
+		"hygiene: %d %s file(s) (size/lines/paths/conflicts/AST).%s", pathCount, scope, tail,
+	)}}
+	return events, false, nil
+}
+
+func runHygieneRatchetGuard(root string) ([]Event, bool, error) {
+	data, ok := git.ShowFile(root, "HEAD:"+hygiene.ConfigRel)
+	if !ok {
+		return nil, false, fmt.Errorf("ratchet-guard: %s not present at HEAD; commit a baseline first", hygiene.ConfigRel)
+	}
+	committed, err := hygiene.ParseCommittedRatchet(data)
+	if err != nil {
+		return nil, false, err
+	}
+	cfg, err := loadHygieneConfig(root)
+	if err != nil {
+		return nil, false, err
+	}
+	raised := hygiene.CompareRatchet(committed, cfg)
+	if len(raised) > 0 {
+		events := []Event{{Kind: EventBlock, Text: "hygiene ratchet violated — bucket allowances may only decrease:"}}
+		for _, item := range raised {
+			events = append(events, Event{Kind: EventFinding, Text: item})
+		}
+		return events, true, nil
+	}
+	return []Event{{Kind: EventPass, Text: fmt.Sprintf(
+		"hygiene ratchet intact (%d buckets, no tolerance increase vs HEAD)", len(cfg.Ratchet),
+	)}}, false, nil
+}
+
+func emitHygieneBaseline(root string) Result {
+	cfg, findings, _, err := collectHygiene(root, false)
+	if err != nil {
+		return resultWithEvents(1, errorEvents(err.Error(), fixInputAction))
+	}
+	buckets := hygiene.CountBaselineBuckets(findings)
+	commit := git.HeadShortSHA(root)
+	payload, err := hygiene.BuildBaselinePayload(cfg.Existing, buckets, commit)
+	if err != nil {
+		return resultWithEvents(1, errorEvents(fmt.Sprintf("cannot encode %s: %v", hygiene.ConfigRel, err), fixInputAction))
+	}
+	path := filepath.Join(root, filepath.FromSlash(hygiene.ConfigRel))
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return resultWithEvents(1, errorEvents(fmt.Sprintf("cannot create data directory: %v", err), fixInputAction))
+	}
+	if err := os.WriteFile(path, payload, 0o644); err != nil {
+		return resultWithEvents(1, errorEvents(fmt.Sprintf("cannot write %s: %v", hygiene.ConfigRel, err), fixInputAction))
+	}
+	events := []Event{{Kind: EventBaseline, Text: fmt.Sprintf("wrote %s at commit %s:", hygiene.ConfigRel, commit)}}
+	for _, key := range hygiene.SortedBucketKeys(buckets) {
+		events = append(events, Event{Kind: EventIndented, Text: fmt.Sprintf("%s = %d", key, buckets[key])})
+	}
+	return resultWithEvents(0, events)
+}
+
+func EmitBaseline(options Options) Result {
+	root := git.ResolveRoot(options.ExplicitCwd)
+	if _, events, ok := loadCheckConfig(root); !ok {
+		return resultWithEvents(1, events)
+	}
+	switch options.Only {
+	case "structure":
+		return emitStructureBaseline(root)
+	case "", "hygiene":
+		return emitHygieneBaseline(root)
+	default:
+		return resultWithEvents(1, errorEvents(
+			fmt.Sprintf("--emit-baseline does not apply to step '%s'", options.Only), fixInputAction,
+		))
+	}
+}
+
+func PreCommit(options Options) Result {
+	root := git.ResolveRoot(options.ExplicitCwd)
+	cfg, events, ok := loadCheckConfig(root)
+	if !ok {
+		return resultWithEvents(1, events)
+	}
+	if options.Only != "" && options.Only != "leak" && options.Only != "hygiene" {
+		return resultWithEvents(1, errorEvents(
+			fmt.Sprintf("--only %s is not valid with --mode pre-commit", options.Only),
+			fmt.Sprintf("run `dfs-cli check --mode ci --only %s`, or omit --only.", options.Only),
+		))
+	}
+	allowlist, err := loadLeakAllowlist(root)
+	if err != nil {
+		return resultWithEvents(1, errorEvents(
+			"leak allowlist unreadable: "+err.Error(), "fix .dfs/leak-allowlist syntax and re-commit.",
+		))
+	}
+	extra, err := leak.CompileExtraPatterns(cfg.LeakExtraPatterns)
+	if err != nil {
+		return resultWithEvents(1, errorEvents(err.Error(), fixInputAction))
+	}
+	events = nil
+	ok = true
+	if options.Only == "" || options.Only == "leak" {
+		leakEvents, failed := runLeakStaged(root, allowlist, extra)
+		events = append(events, leakEvents...)
+		if failed {
+			ok = false
+		}
+	}
+	if options.Only == "" {
+		if problems := dfsIsolationProblems(root); len(problems) > 0 {
+			events = append(events, Event{Kind: EventFail, Text: "isolation: " + strings.Join(problems, "; ")})
+			ok = false
+		}
+	}
+	if options.Only == "" || options.Only == "hygiene" {
+		hygieneEvents, failed, fatal := runHygieneAudit(root, true)
+		if fatal != nil {
+			events = append(events, errorEvents(fatal.Error(), fixInputAction)...)
+			return resultWithEvents(1, events)
+		}
+		events = append(events, hygieneEvents...)
+		if failed {
+			ok = false
+		}
+		if options.RatchetGuard {
+			guardEvents, guardFailed, guardFatal := runHygieneRatchetGuard(root)
+			if guardFatal != nil {
+				events = append(events, errorEvents(guardFatal.Error(), fixInputAction)...)
+				return resultWithEvents(1, events)
+			}
+			events = append(events, guardEvents...)
+			if guardFailed {
+				ok = false
+			}
+		}
+	}
+	if !ok {
+		events = append(events,
+			Event{Kind: EventBlock, Text: "pre-commit gate failed (see findings above)"},
+			Event{Kind: EventNext, Text: "fix the findings, `git add` the fix, and commit again."},
+		)
+		return resultWithEvents(1, events)
+	}
+	events = append(events, Event{Kind: EventPass, Text: "pre-commit: staged leak + hygiene + .dfs isolation clean."})
+	return resultWithEvents(0, events)
+}
+
+func runMapStatus(root string, cfg config.Config) ([]Event, bool) {
+	mapPath := filepath.Join(root, ".dfs", "repo-map.md")
+	info, statErr := os.Stat(mapPath)
+	if statErr != nil || !info.Mode().IsRegular() {
+		return []Event{{Kind: EventSkip, Text: "step: map-status (no .dfs/repo-map.md in this repository)"}}, false
+	}
+	input := repomap.Input{Target: root, MapPath: mapPath, MaxStale: cfg.MapMaxStaleCommits}
+	if _, ok := git.Toplevel(root); !ok {
+		input.InRepo = false
+		outcome := repomap.Evaluate(input)
+		return []Event{
+			{Kind: EventBlock, Text: outcome.Reason},
+			{Kind: EventNext, Text: outcome.Action},
+			{Kind: EventFail, Text: "step: map-status"},
+		}, true
+	}
+	input.InRepo = true
+	data, readErr := os.ReadFile(mapPath)
+	if readErr != nil {
+		input.ReadError = readErr.Error()
+	} else if !utf8.Valid(data) {
+		input.ReadError = "invalid UTF-8"
+	} else {
+		input.Text = string(data)
+		head, hasHead := git.HeadFullSHA(root)
+		if hasHead {
+			input.HeadSHA = head
+		}
+		gen := repomap.ExtractGeneratedSHA(input.Text)
+		if gen != "" && hasHead {
+			if git.CommitExists(root, gen) {
+				input.CommitExists = true
+				distance, stderrText, ok := git.CountCommits(root, gen+"..HEAD")
+				input.RevListOK = ok
+				input.RevListErr = stderrText
+				input.Distance = distance
+			}
+		}
+	}
+	outcome := repomap.Evaluate(input)
+	if outcome.ExitCode != 0 {
+		return []Event{
+			{Kind: EventBlock, Text: outcome.Reason},
+			{Kind: EventNext, Text: outcome.Action},
+			{Kind: EventFail, Text: "step: map-status"},
+		}, true
+	}
+	return []Event{{Kind: EventPass, Text: outcome.Pass}}, false
+}

@@ -4,8 +4,8 @@
 
 **A lightweight progressive gate for AI coding agents — an invisible checkpoint that costs the model almost no attention**
 
-[![Version](https://img.shields.io/badge/version-v4.5.0-blue?style=flat-square)](https://github.com/ROM4n2/defensive-cli/releases/tag/v4.5.0)
-[![Python](https://img.shields.io/badge/python-3.11%2B%20%7C%20Zero%20External%20Deps-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
+[![Version](https://img.shields.io/badge/version-v5.0.0-blue?style=flat-square)](https://github.com/ROM4n2/defensive-cli/releases/tag/v5.0.0)
+[![Go](https://img.shields.io/badge/go-1.26%2B%20%7C%20Single%20Binary-00ADD8?style=flat-square&logo=go&logoColor=white)](https://go.dev/)
 [![License](https://img.shields.io/badge/license-MIT-green?style=flat-square)](https://opensource.org/licenses/MIT)
 [![Companion](https://img.shields.io/badge/companion-defensive--skills-6e40c9?style=flat-square)](https://github.com/ROM4n2/defensive-skills)
 
@@ -30,7 +30,7 @@
 | **Binary exit codes** | `0` allow / `1` block everywhere — no code table to memorise |
 | **Blocks carry the next move** | Every block prints `[BLOCK]` (cause) + `[NEXT]` (the exact command to run), and a stop directive at the retry ceiling |
 | **Zero config** | Without `.dfs.toml`, the engine is detected from repo shape (`pytest -q` / `go test ./...` / `npm test`) |
-| **Zero runtime dependencies** | Python 3.11+ stdlib only (`tomllib`, `ast`, `subprocess`) |
+| **Single binary, no runtime deps** | Native Go binary (Windows x64 / Linux x64) — Python is not required |
 | **No worktree pollution** | Receipts live in `<git-dir>/dfs-state.json`, so parallel `git worktree` checkouts never collide |
 | **Read-only tree hashing** | A throwaway `GIT_INDEX_FILE` + `git add -A` + `git write-tree`; the user's index is never touched |
 
@@ -49,8 +49,12 @@
 ## Quick start
 
 ```bash
-# Install (zero runtime dependencies)
-uv tool install git+https://github.com/ROM4n2/defensive-cli
+# Option 1: download a prebuilt binary from GitHub Releases, verify SHA256SUMS, and place on PATH as dfs-cli
+#   - Linux x64:   dfs-cli-linux-amd64   -> ~/.local/bin/dfs-cli (chmod +x)
+#   - Windows x64: dfs-cli-windows-amd64.exe -> PATH directory as dfs-cli.exe
+#
+# Option 2: build from source (Go 1.26+)
+go install github.com/ROM4n2/defensive-cli/cmd/dfs-cli@v5.0.0
 
 # Mount the overlay pre-commit hook and print the agent Stop-hook snippet
 dfs-cli install
@@ -67,7 +71,9 @@ dfs-cli check --mode pre-commit
 dfs-cli check --mode ci
 ```
 
-`install` copies **no Python scripts** into the target repository: the hook calls the `dfs-cli` on `PATH`.
+**Upgrade from Python v4.5.0 / Rollback:** Remove or shadow the old Python `dfs-cli` and place the v5.0.0 binary on `PATH`. Standard `.dfs.toml` files, hooks, and `schema_version = "1"` receipts are bidirectional. Frozen `v4.5.0` remains available on GitHub Releases for rollback; repositories enabling `[tests.scopes]` must remove that table and commit `.dfs.toml` before rolling back (`v4.5.0` rejects unknown keys under `[tests]`).
+
+`install` copies **no scripts** into the target repository: the hook calls the `dfs-cli` on `PATH`.
 
 After upgrading, rerun `dfs-cli install --agent claude` in repositories using the legacy Stop hook.
 

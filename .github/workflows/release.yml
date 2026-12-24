@@ -36,19 +36,17 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
-        with:
-          python-version: '3.12'
       - name: Validate ref and package version
         id: version
         shell: bash
         env:
           EXPECTED_SHA: ${{ inputs.expected_sha }}
         run: |
+          set -euo pipefail
           sha="$(git rev-parse HEAD)"
-          version="$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')"
+          version="$(sed -n 's/^var version = "\(.*\)"/\1/p' internal/cli/cli.go)"
           if [[ ! "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
-            echo "::error::Expected a stable SemVer package version"
+            echo "::error::Expected a stable SemVer package version, got '$version'"
             exit 1
           fi
           tag="v$version"
@@ -74,39 +72,35 @@ jobs:
         with:
           ref: ${{ needs.plan.outputs.sha }}
           persist-credentials: false
-      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+      - uses: actions/setup-go@7a3fe6cf4cb3a834922a1244abfce67bcef6a0c5 # v6.2.0
         with:
-          python-version: '3.12'
-      - name: Build and smoke-test distributions
+          go-version: '1.26.12'
+          cache: false
+      - name: Build and smoke-test Go binaries
         shell: bash
         env:
           TAG: ${{ needs.plan.outputs.tag }}
+          CGO_ENABLED: '0'
         run: |
-          python -m pip install build==1.3.0
-          python -m build
+          set -euo pipefail
           version="${TAG#v}"
-          wheel="dfs_cli-$version-py3-none-any.whl"
-          sdist="dfs_cli-$version.tar.gz"
-          test -s "dist/$wheel"
-          test -s "dist/$sdist"
-          python -m pip install --no-deps "dist/$wheel"
-          test "$(dfs-cli --version)" = "dfs-cli $version"
-          python - "$TAG" <<'PY'
-          import pathlib
-          import re
-          import sys
-
-          changelog = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
-          title = r"^## " + re.escape(sys.argv[1]) + r" \([^\n]+\)\n"
-          match = re.search(title + r"(.*?)(?=^## |\Z)", changelog, re.M | re.S)
-          if not match or not match[1].strip():
-              raise SystemExit("Missing release-specific changelog entry")
-          pathlib.Path("dist/release-notes.md").write_text(match[1].strip() + "\n", encoding="utf-8")
-          PY
-          (cd dist && sha256sum "$wheel" "$sdist" > SHA256SUMS)
+          mkdir -p dist
+          ldflags="-s -w -X github.com/ROM4n2/defensive-cli/internal/cli.version=${version}"
+          GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "$ldflags" -o dist/dfs-cli-linux-amd64 ./cmd/dfs-cli
+          GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "$ldflags" -o dist/dfs-cli-windows-amd64.exe ./cmd/dfs-cli
+          test -s dist/dfs-cli-linux-amd64
+          test -s dist/dfs-cli-windows-amd64.exe
+          test "$(./dist/dfs-cli-linux-amd64 --version)" = "dfs-cli $version"
+          awk -v hdr="## ${TAG} (" '
+            index($0, hdr) == 1 { in_sec = 1; next }
+            in_sec && /^## / { exit }
+            in_sec { print }
+          ' CHANGELOG.md > dist/release-notes.md
+          test -s dist/release-notes.md
+          (cd dist && sha256sum dfs-cli-linux-amd64 dfs-cli-windows-amd64.exe > SHA256SUMS)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: python-release
+          name: go-release
           path: dist/
           if-no-files-found: error
 
@@ -125,7 +119,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          name: python-release
+          name: go-release
           path: dist
       - name: Publish verified tag and assets
         shell: bash
@@ -134,6 +128,7 @@ jobs:
           TAG: ${{ needs.plan.outputs.tag }}
           RELEASE_SHA: ${{ needs.plan.outputs.sha }}
         run: |
+          set -euo pipefail
           (cd dist && sha256sum --check SHA256SUMS)
           if git show-ref --verify --quiet "refs/tags/$TAG"; then
             test "$(git rev-parse "refs/tags/$TAG^{commit}")" = "$RELEASE_SHA"
@@ -144,7 +139,8 @@ jobs:
             gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" \
               -f ref="refs/tags/$TAG" -f sha="$object" --silent
           fi
-          version="${TAG#v}"
           gh release create "$TAG" --verify-tag --latest --title "$TAG" \
-            --notes-file dist/release-notes.md "dist/dfs_cli-$version-py3-none-any.whl" \
-            "dist/dfs_cli-$version.tar.gz" dist/SHA256SUMS
+            --notes-file dist/release-notes.md \
+            dist/dfs-cli-linux-amd64 \
+            dist/dfs-cli-windows-amd64.exe \
+            dist/SHA256SUMS
