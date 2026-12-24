@@ -1,6 +1,7 @@
 package run
 
 import (
+	"regexp"
 	"strings"
 
 	"github.com/ROM4n2/defensive-cli/internal/audit/leak"
@@ -33,24 +34,41 @@ func exceedsInlineBudget(tail string) bool {
 	return strings.Count(trimmed, "\n")+1 > runLogSpillLines
 }
 
-// maybeSpillRunLog redacts final failure output before rendering or saving it.
-// The spill decision uses the original captured size; failure verdicts are unchanged.
-func maybeSpillRunLog(root string, cfg config.Config, result *Result) {
-	if result == nil || result.Kind != KindBlocked || result.Tail == "" {
+type outputPolicy struct {
+	extra   []*regexp.Regexp
+	invalid bool
+}
+
+func newOutputPolicy(cfg config.Config) outputPolicy {
+	extra, err := leak.CompileExtraPatterns(cfg.LeakExtraPatterns)
+	return outputPolicy{extra: extra, invalid: err != nil}
+}
+
+func (p outputPolicy) preview() func(int, string) string {
+	if p.invalid {
+		return func(int, string) string { return "[NOTE] output withheld: invalid [leak] extra_patterns" }
+	}
+	streams := [2]*leak.Preview{leak.NewPreview(p.extra), leak.NewPreview(p.extra)}
+	return func(stream int, chunk string) string { return streams[stream].Write(chunk) }
+}
+
+// finishRunOutput redacts all final engine output before rendering or saving.
+// The spill decision uses the original captured size; verdicts are unchanged.
+func finishRunOutput(root string, policy outputPolicy, result *Result) {
+	if result == nil || result.Tail == "" {
 		return
 	}
-	spill := exceedsInlineBudget(result.Tail)
-	extra, err := leak.CompileExtraPatterns(cfg.LeakExtraPatterns)
-	if err != nil {
+	spill := result.Kind == KindBlocked && exceedsInlineBudget(result.Tail)
+	if policy.invalid {
 		// Do not echo the invalid pattern (it may itself contain sensitive
 		// text) or fall back to an incomplete redaction policy.
-		result.Tail = "[NOTE] failure output withheld: invalid [leak] extra_patterns; fix .dfs.toml."
+		result.Tail = "[NOTE] engine output withheld: invalid [leak] extra_patterns; fix .dfs.toml."
 		if spill {
 			result.LogSpill = &LogSpill{WriteError: "invalid [leak] extra_patterns"}
 		}
 		return
 	}
-	safe, redacted := leak.RedactSecrets(result.Tail, extra)
+	safe, redacted := leak.RedactSecrets(result.Tail, policy.extra)
 	result.Tail = safe
 	if !spill {
 		return

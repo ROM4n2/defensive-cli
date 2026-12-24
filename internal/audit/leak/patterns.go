@@ -11,22 +11,23 @@ import (
 )
 
 type secretPattern struct {
-	re    *regexp.Regexp
-	label string
+	re     *regexp.Regexp
+	label  string
+	prefix string // Literal prefix used to withhold incomplete output.
 }
 
 var pemPrivateKeyBegin = regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----`)
 
 // Order is the response order of the Python gate.
 var secretPatterns = []secretPattern{
-	{regexp.MustCompile(`sk-[A-Za-z0-9]{20,}`), "OpenAI/Anthropic key"},
-	{regexp.MustCompile(`AKIA[A-Z0-9]{16}`), "AWS Access Key ID"},
-	{regexp.MustCompile(`ghp_[A-Za-z0-9]{36}`), "GitHub PAT (classic)"},
-	{regexp.MustCompile(`github_pat_[A-Za-z0-9_]{20,}`), "GitHub PAT (fine-grained)"},
-	{regexp.MustCompile(`AIza[A-Za-z0-9_-]{30,}`), "Google API Key"},
-	{regexp.MustCompile(`xox[baprs]-[A-Za-z0-9-]{10,}`), "Slack token"},
-	{regexp.MustCompile(`eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}`), "JWT"},
-	{pemPrivateKeyBegin, "PEM private key"},
+	{regexp.MustCompile(`sk-[A-Za-z0-9]{20,}`), "OpenAI/Anthropic key", "sk-"},
+	{regexp.MustCompile(`AKIA[A-Z0-9]{16}`), "AWS Access Key ID", "AKIA"},
+	{regexp.MustCompile(`ghp_[A-Za-z0-9]{36}`), "GitHub PAT (classic)", "ghp_"},
+	{regexp.MustCompile(`github_pat_[A-Za-z0-9_]{20,}`), "GitHub PAT (fine-grained)", "github_pat_"},
+	{regexp.MustCompile(`AIza[A-Za-z0-9_-]{30,}`), "Google API Key", "AIza"},
+	{regexp.MustCompile(`xox[baprs]-[A-Za-z0-9-]{10,}`), "Slack token", "xox"},
+	{regexp.MustCompile(`eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}`), "JWT", "eyJ"},
+	{pemPrivateKeyBegin, "PEM private key", "-----BEGIN "},
 }
 
 var (

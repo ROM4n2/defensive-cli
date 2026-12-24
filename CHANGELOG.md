@@ -5,6 +5,7 @@
 ### Fixed
 
 - A failed same-tree re-verification retires contradictory Stop/cache evidence; an interrupted receipt transaction and concurrent writers fail closed until recovery (#103). Independent acceptance and different-tree historical baselines remain separately scoped.
+- Live test heartbeats and successful output now use the same known-secret redaction rules as failure logs. Partial lines with possible secret prefixes and unknown redaction state are withheld; raw engine evidence still determines the verdict.
 
 - Failure diagnostics and spilled logs now redact entire recognized PEM private-key blocks before truncation or display. Invalid custom leak patterns withhold captured failure output instead of persisting incompletely redacted logs; failure verdicts remain unchanged.
 

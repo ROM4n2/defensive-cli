@@ -6,6 +6,8 @@ import (
 	"strings"
 )
 
+var displayANSI = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
+
 // RedactSecrets replaces recognized sensitive lines and entire PEM private-key
 // blocks with placeholders, preserving normal diagnostics outside those blocks.
 // An unclosed block stays redacted through the end of the captured output.
@@ -21,14 +23,10 @@ func RedactSecrets(text string, extra []*regexp.Regexp) (string, int) {
 		if pendingEnd != "" && line == "" {
 			continue // Preserve blank lines and a trailing newline inside the block.
 		}
-		var pem bool
-		pem, pendingEnd = pemLine(line, pendingEnd)
-		label, matched := "PEM private key", pem
-		if !pem {
-			label, matched = matchSecretLine(line, extra)
-		}
+		safe, next, matched := redactLine(line, pendingEnd, extra)
+		pendingEnd = next
 		if matched {
-			lines[i] = fmt.Sprintf("[REDACTED: %s]", label)
+			lines[i] = safe
 			redacted++
 		}
 	}
@@ -74,4 +72,22 @@ func matchSecretLine(line string, extra []*regexp.Regexp) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// Match both original and display text so ANSI formatting cannot hide a key
+// from redaction and subsequently disappear in the heartbeat renderer.
+func redactLine(line, pendingEnd string, extra []*regexp.Regexp) (string, string, bool) {
+	visible := displayANSI.ReplaceAllString(line, "")
+	pem, next := pemLine(visible, pendingEnd)
+	label, matched := "PEM private key", pem
+	if !pem {
+		label, matched = matchSecretLine(line, extra)
+		if !matched && visible != line {
+			label, matched = matchSecretLine(visible, extra)
+		}
+	}
+	if matched {
+		return fmt.Sprintf("[REDACTED: %s]", label), next, true
+	}
+	return line, next, false
 }
