@@ -47,6 +47,14 @@ func runFullWithImpactBaseline(ctx context.Context, root, gitDir string, cfg con
 		res.ImpactFallback = fallbackReason != ""
 		return appendCacheInvalidationErr(res, err)
 	}
+	if fullImpactUsesNativeCache(results) {
+		err := persistFailureCache(gitDir, initialTree, nil)
+		res := blockedWithTail(combined, "run: native Go test returned cached results; no fresh receipt was issued.",
+			"configure a real uncached go test command with -count=1, then re-run `dfs-cli run`.")
+		res.Notice = fallbackReason
+		res.ImpactFallback = fallbackReason != ""
+		return appendCacheInvalidationErr(res, err)
+	}
 	finalTree, ok := git.WorktreeTreeHash(root)
 	if !ok {
 		return blockedWithTail(combined, "run: cannot compute the worktree tree hash.",
@@ -80,35 +88,37 @@ func runFullWithImpactBaseline(ctx context.Context, root, gitDir string, cfg con
 // tier: bounded multi-entry full cache -> anchored old_graph ∪ new_graph impact
 // selection -> per-unit cache -> fail-closed full fallback refreshing baseline.
 func runWithImpactAndCache(ctx context.Context, root string, cfg config.Config, plan testplan.Plan, initialTree string, timeout time.Duration, deadline time.Time, invocations []invocation, options Options) (Result, bool) {
-	if !isRegularFile(root, "go.mod") {
-		return Result{}, false
-	}
-	if len(invocations) > 1 {
-		if cfg.Impact.Enabled {
-			gitDir, ok := git.Dir(root)
-			if !ok {
-				return Result{}, false
-			}
-			return runFullWithImpactBaseline(ctx, root, gitDir, cfg, plan, initialTree, "", "multi-module repository falls back to full suite", false, timeout, deadline, invocations, options), true
-		}
+	if !isRegularFile(root, "go.mod") || !engine.IsGoTest(plan.Argv) {
 		return Result{}, false
 	}
 	gitDir, ok := git.Dir(root)
 	if !ok {
 		return Result{}, false
 	}
-	fingerprint, fpOK := impactFingerprint(root, cfg, invocations, deadline)
-	if !fpOK {
-		if cfg.Impact.Enabled {
-			return runFullWithImpactBaseline(ctx, root, gitDir, cfg, plan, initialTree, "", "cannot probe Go toolchain inputs", false, timeout, deadline, invocations, options), true
+	// Custom commands, GOFLAGS, and multi-module runs are not eligible for
+	// the impact/LRU key. Preserve their flags while forcing actual full
+	// execution whenever native freshness can be established.
+	if len(invocations) > 1 || !reuse.FullGoCommand(plan.Argv) {
+		reason := "custom go test flags require full run"
+		if len(invocations) > 1 {
+			reason = "multi-module repository falls back to full suite"
 		}
-		return Result{}, false
+		return runFullWithImpactBaseline(ctx, root, gitDir, cfg, plan, initialTree, "", reason, false, timeout, deadline, fullFallbackInvocations(root, invocations, deadline), options), true
 	}
+	freshInvocations := uncachedImpactInvocations(invocations)
+	fingerprint, fpOK := impactFingerprint(root, cfg, freshInvocations, deadline)
+	if !fpOK {
+		return runFullWithImpactBaseline(ctx, root, gitDir, cfg, plan, initialTree, "", "cannot probe Go toolchain inputs", false, timeout, deadline, fullFallbackInvocations(root, invocations, deadline), options), true
+	}
+	invocations = freshInvocations
 	isCI := reuse.DisabledByCI(os.Environ())
 	cacheState := loadUnitCacheState(gitDir)
 
 	// 1. Multi-entry full-suite LRU hit across branch/tree switches.
-	if !options.Fresh && !isCI {
+	// A prior failure and explicitly always-run packages require execution,
+	// even when this exact tree already has a historical full proof.
+	if !options.Fresh && !isCI && len(cacheState.LastFailedUnits) == 0 &&
+		(!cfg.Impact.Enabled || len(cfg.Impact.AlwaysRun) == 0) {
 		if ts, hit := reuse.LookupFullPass(cacheState, initialTree, fingerprint); hit {
 			currentTree, treeOK := git.WorktreeTreeHash(root)
 			if !treeOK {
@@ -144,10 +154,6 @@ func runWithImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 		return runFullWithImpactBaseline(ctx, root, gitDir, cfg, plan, initialTree, fingerprint, reason, false, timeout, deadline, invocations, options), true
 	}
 
-	// Never drop custom flags (e.g. -race, -tags, -short, -run) or GOFLAGS during impact execution.
-	if !reuse.FullGoCommand(plan.Argv) || strings.TrimSpace(os.Getenv("GOFLAGS")) != "" {
-		return runFullWithImpactBaseline(ctx, root, gitDir, cfg, plan, initialTree, fingerprint, "custom go test flags require full run", false, timeout, deadline, invocations, options), true
-	}
 	if options.Fresh {
 		return runFullWithImpactBaseline(ctx, root, gitDir, cfg, plan, initialTree, fingerprint, "fresh run bypasses impact selection", true, timeout, deadline, invocations, options), true
 	}
