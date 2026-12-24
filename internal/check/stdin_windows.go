@@ -12,19 +12,26 @@ const winFileTypePipe = 3
 
 var procPeekNamedPipe = syscall.NewLazyDLL("kernel32.dll").NewProc("PeekNamedPipe")
 
-func readPipeUntil(fd uintptr, timeout time.Duration) []byte {
+func readPipeUntil(fd uintptr, timeout time.Duration) ([]byte, error) {
 	handle := syscall.Handle(fd)
 	fileType, err := syscall.GetFileType(handle)
-	if err != nil || fileType != winFileTypePipe {
-		return nil
+	if err != nil {
+		return nil, err
+	}
+	if fileType != winFileTypePipe {
+		return nil, syscall.EINVAL
 	}
 
 	deadline := time.Now().Add(max(timeout, 0))
 	buf := make([]byte, 4096)
 	var out []byte
 	for {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return nil, syscall.ETIMEDOUT
+		}
 		var avail uint32
-		r1, _, _ := procPeekNamedPipe.Call(
+		r1, _, peekErr := procPeekNamedPipe.Call(
 			fd, 0, 0, 0,
 			uintptr(unsafe.Pointer(&avail)),
 			0,
@@ -39,18 +46,23 @@ func readPipeUntil(fd uintptr, timeout time.Duration) []byte {
 			if readN > 0 {
 				out = append(out, buf[:readN]...)
 			}
-			if readErr != nil || readN == 0 {
-				break
+			if readErr == syscall.ERROR_BROKEN_PIPE {
+				return out, nil
+			}
+			if readErr != nil {
+				return nil, readErr
+			}
+			if readN == 0 {
+				return out, nil
 			}
 			continue
 		}
 		if !ok {
-			// ERROR_BROKEN_PIPE means EOF; any other peek failure also avoids blocking.
-			break
-		}
-		remaining := time.Until(deadline)
-		if remaining <= 0 {
-			break
+			// A broken pipe is EOF; every other failure means incomplete input.
+			if peekErr == syscall.ERROR_BROKEN_PIPE {
+				return out, nil
+			}
+			return nil, peekErr
 		}
 		poll := 10 * time.Millisecond
 		if remaining < poll {
@@ -58,5 +70,4 @@ func readPipeUntil(fd uintptr, timeout time.Duration) []byte {
 		}
 		time.Sleep(poll)
 	}
-	return out
 }

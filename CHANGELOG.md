@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Pre-push anti-leak scans now block on failed Git commit enumeration, message or diff reads, malformed or incomplete ref input, and a budget exhausted during the final read. Genuine empty input and ref deletion still pass; incomplete scans no longer report successful verification.
+
 ## v5.0.0 (2026-12-24)
 
 ### Breaking Changes
