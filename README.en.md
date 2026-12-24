@@ -90,7 +90,7 @@ This migrates the old command in project settings without changing other hooks o
 | Command | Key flags | Responsibility |
 |---|---|---|
 | `dfs-cli run [target]` | `target` must be an existing test file/dir/package inside the repo | Runs the locked array template (`shell=False`); a green run with 0 executed cases is a failure; on success writes a `<git-dir>/dfs-state.json` receipt |
-| `dfs-cli inspect` | `--toml` | Statically report test entrypoints and optionally print a reviewable full-command proposal; never run tests or write configuration |
+| `dfs-cli inspect` | `--toml\|--impact` | Statically report test entrypoints and optionally print a reviewable full-command proposal; never run tests or write configuration |
 | `dfs-cli check` | `--mode stop\|pre-commit\|ci\|pre-push`, `--only hygiene\|structure\|map-status\|leak`, `--emit-baseline`, `--ratchet-guard`, `--budget-s`, `--range` | Unified progressive gate; `pre-push` is an optional push-time anti-leak layer |
 | `dfs-cli handoff rotate` | `--target`, `--json` | Atomically rotates `.dfs/handoff.md` → `.dfs/handoff.prev.md` and writes a `head_sha`/`branch`-only frontmatter |
 | `dfs-cli handoff verify` | `--target` | Verifies existence, untracked + ignored state, and frontmatter parity with `HEAD`/branch (short SHA prefixes accepted) |
@@ -108,6 +108,8 @@ During long runs, `dfs-cli run` emits a heartbeat line to stderr every 10 second
 Run `dfs-cli inspect` for Go, pytest and Node root/nested candidates, reusable native capabilities and tool presence on PATH. With exactly one unambiguous root entrypoint, `dfs-cli inspect --toml` prints a proposal containing only the existing `[tests].command` schema to stdout. Review it before creating a config; never redirect into an existing `.dfs.toml` (the shell truncates it before the command executes).
 
 This is static read-only inspection: it does not execute runners, configuration scripts, package managers or tests, install dependencies, write receipts, or enable scopes/cache. Go uses the go.mod marker; Python uses pytest markers or explicit dependencies; Node proposes only known Jest/Vitest/node --test scripts with npm/pnpm/yarn entrypoints. Existing configuration, mixed/nested projects, custom scripts, conflicting lockfiles, unknown entries and nonempty PYTEST_ADDOPTS require review; `--toml` blocks rather than guesses. Presence is not proof of runnability or full verification. Existing `run --discover` is unchanged.
+
+For Go only, explicit `dfs-cli inspect --impact` reports shadow candidates from the last full receipt tree and current native import graph. It does not execute or reduce full verification. See [impact shadow plan](docs/impact-shadow.md).
 
 ### Opt-in scoped verification
 

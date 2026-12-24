@@ -10,14 +10,21 @@ import (
 
 func inspectCommand(explicitCwd string, args []string, stdout, stderr io.Writer) int {
 	toml := false
+	impact := false
 	for _, arg := range args {
 		switch arg {
 		case "-h", "--help":
-			fmt.Fprintln(stdout, "usage: dfs-cli [-C DIR] inspect [--toml]")
+			fmt.Fprintln(stdout, "usage: dfs-cli [-C DIR] inspect [--toml|--impact]")
 			fmt.Fprintln(stdout, "  inspect repository test runners; optionally print a reviewable full-command TOML proposal")
+			fmt.Fprintln(stdout, "  --impact  offline Go import graph candidates; full verification remains required")
 			return 0
+		case "--impact":
+			if impact || toml {
+				return usage(stderr, "--impact cannot be combined or repeated")
+			}
+			impact = true
 		case "--toml":
-			if toml {
+			if toml || impact {
 				return usage(stderr, "duplicate --toml")
 			}
 			toml = true
@@ -25,7 +32,12 @@ func inspectCommand(explicitCwd string, args []string, stdout, stderr io.Writer)
 			return usage(stderr, "unrecognized arguments: "+arg)
 		}
 	}
-	result := run.Inspect(run.Options{ExplicitCwd: explicitCwd})
+	var result run.InspectResult
+	if impact {
+		result = run.InspectImpact(run.Options{ExplicitCwd: explicitCwd})
+	} else {
+		result = run.Inspect(run.Options{ExplicitCwd: explicitCwd})
+	}
 	if result.ExitCode != 0 || (toml && result.TOML == "") {
 		output.Block(stderr, result.Reason, result.Action)
 		return 1

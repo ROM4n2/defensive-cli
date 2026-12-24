@@ -8,6 +8,8 @@
 
 ### Added
 
+- Go-only advisory `inspect --impact` computes native reverse-import candidates from the last full receipt tree, but keeps the full suite mandatory; no graph receipt, test execution, or automatic scoped selection.
+
 - Read-only `inspect [--toml]` reports static Go, pytest and Node runner candidates and reusable native capabilities. An unambiguous root entrypoint can yield a reviewable full-command TOML proposal; existing configuration, mixed/nested or unsupported projects require review. No tests, dependency installs, receipts, automatic scoped selection or writes.
 
 - Hygiene now reports nonblocking source-length advisories above 500 lines by default (configurable), retains the 1000-line hard BLOAT gate, and supports explicitly reviewed per-path/glob hard caps in `data/repo_hygiene.json`.
