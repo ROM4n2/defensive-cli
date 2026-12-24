@@ -8,11 +8,11 @@ import (
 	"unsafe"
 )
 
-func readPipeUntil(fd uintptr, timeout time.Duration) []byte {
+func readPipeUntil(fd uintptr, timeout time.Duration) ([]byte, error) {
 	var set syscall.FdSet
 	fdsBytes := unsafe.Slice((*byte)(unsafe.Pointer(&set)), unsafe.Sizeof(set))
 	if int(fd) < 0 || int(fd) >= len(fdsBytes)*8 {
-		return nil
+		return nil, syscall.EINVAL
 	}
 
 	deadline := time.Now().Add(max(timeout, 0))
@@ -20,8 +20,8 @@ func readPipeUntil(fd uintptr, timeout time.Duration) []byte {
 	var out []byte
 	for {
 		remaining := time.Until(deadline)
-		if remaining < 0 {
-			remaining = 0
+		if remaining <= 0 {
+			return nil, syscall.ETIMEDOUT
 		}
 		set = syscall.FdSet{}
 		fdsBytes[int(fd)/8] |= 1 << (uint(fd) % 8)
@@ -31,18 +31,23 @@ func readPipeUntil(fd uintptr, timeout time.Duration) []byte {
 			if selErr == syscall.EINTR && time.Until(deadline) > 0 {
 				continue
 			}
-			break
+			return nil, selErr
 		}
 		if nready <= 0 {
-			break
+			return nil, syscall.ETIMEDOUT
 		}
 		n, readErr := syscall.Read(int(fd), buf)
 		if n > 0 {
 			out = append(out, buf[:n]...)
 		}
-		if readErr != nil || n == 0 {
-			break
+		if readErr != nil {
+			if readErr == syscall.EINTR && time.Until(deadline) > 0 {
+				continue
+			}
+			return nil, readErr
+		}
+		if n == 0 {
+			return out, nil
 		}
 	}
-	return out
 }

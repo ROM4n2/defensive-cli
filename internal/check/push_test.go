@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/ROM4n2/defensive-cli/internal/config"
+	"github.com/ROM4n2/defensive-cli/internal/git"
 )
 
 func pushTestGit(t *testing.T, repo string, args ...string) string {
@@ -55,14 +56,20 @@ func TestReadStdinNonblockingOpenPipeReturnsWithoutEOF(t *testing.T) {
 	defer r.Close()
 	defer w.Close()
 
-	type result struct{ text string }
+	type result struct {
+		text string
+		err  error
+	}
 	done := make(chan result, 1)
 	start := time.Now()
-	go func() { done <- result{text: readStdinNonblocking(r, 80*time.Millisecond)} }()
+	go func() {
+		text, err := readStdinNonblocking(r, 80*time.Millisecond)
+		done <- result{text: text, err: err}
+	}()
 	select {
 	case got := <-done:
-		if got.text != "" {
-			t.Fatalf("expected empty string from idle pipe, got %q", got.text)
+		if got.text != "" || got.err == nil {
+			t.Fatalf("expected incomplete read from idle pipe, got %+v", got)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("readStdinNonblocking hung on open pipe without EOF")
@@ -81,7 +88,7 @@ func TestReadStdinNonblockingReadsPipeDataAndRegularFile(t *testing.T) {
 		_, _ = w.WriteString("hello stdin\n")
 		_ = w.Close()
 	}()
-	if got := readStdinNonblocking(r, time.Second); got != "hello stdin\n" {
+	if got, err := readStdinNonblocking(r, time.Second); got != "hello stdin\n" || err != nil {
 		t.Fatalf("pipe data mismatch: got %q", got)
 	}
 	_ = r.Close()
@@ -95,7 +102,7 @@ func TestReadStdinNonblockingReadsPipeDataAndRegularFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer f.Close()
-	if got := readStdinNonblocking(f, 50*time.Millisecond); got != "from file\nline2\n" {
+	if got, err := readStdinNonblocking(f, 50*time.Millisecond); got != "from file\nline2\n" || err != nil {
 		t.Fatalf("regular file stdin mismatch: got %q", got)
 	}
 }
@@ -117,14 +124,16 @@ func TestCommitsFromStdinRefsZeroSHAAndNewBranch(t *testing.T) {
 
 	zero := strings.Repeat("0", 40)
 	input := strings.Join([]string{
-		"garbage line",
 		"refs/heads/main " + strings.Repeat("0", 40) + " refs/heads/main " + sha0, // branch deletion skipped
 		"refs/heads/main " + shaA + " refs/heads/main " + sha0,
 		"refs/heads/feat " + shaB + " refs/heads/feat " + zero, // new branch -> --not --remotes
 		"refs/heads/dup " + shaA + " refs/heads/dup " + sha0,   // duplicate SHA deduped
 	}, "\n") + "\n"
 
-	got := commitsFromStdin(repo, input)
+	got, err := commitsFromStdin(repo, input, git.RevList)
+	if err != nil {
+		t.Fatal(err)
+	}
 	want := []string{shaA, shaB}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("commitsFromStdin = %v, want %v", got, want)
