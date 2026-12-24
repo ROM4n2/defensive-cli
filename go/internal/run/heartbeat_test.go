@@ -105,7 +105,7 @@ func main() {
 	if out, err := exec.Command("git", "-C", repo, "add", ".dfs.toml").CombinedOutput(); err != nil {
 		t.Fatalf("git add: %v\n%s", err, out)
 	}
-	if out, err := exec.Command("git", "-C", repo, "commit", "-m", "chore: add stdin acceptance probe").CombinedOutput(); err != nil {
+	if out, err := exec.Command("git", "-C", repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "chore: add stdin acceptance probe").CombinedOutput(); err != nil {
 		t.Fatalf("git commit: %v\n%s", err, out)
 	}
 
