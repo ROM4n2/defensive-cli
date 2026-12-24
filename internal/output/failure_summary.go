@@ -3,7 +3,6 @@ package output
 import (
 	"fmt"
 	"io"
-	"path/filepath"
 	"regexp"
 	"strings"
 )
@@ -119,5 +118,5 @@ func RunLogNotice(w io.Writer, path string, truncated bool, redacted int, writeE
 	if len(notes) > 0 {
 		suffix = "; " + strings.Join(notes, ", ")
 	}
-	NoteLine(w, fmt.Sprintf("full output saved: %s (read on demand; do not re-run%s)", filepath.ToSlash(path), suffix))
+	NoteLine(w, fmt.Sprintf("full output saved: %s (read on demand; do not re-run%s)", strings.ReplaceAll(path, "\\", "/"), suffix))
 }
