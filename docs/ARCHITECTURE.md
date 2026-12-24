@@ -14,13 +14,13 @@ Do not read the entire codebase upfront. Traverse strictly by layer of intent:
 | **L0** | [AGENTS.md](../AGENTS.md) | Always (entry invariants, binary exit codes, `[BLOCK]`/`[NEXT]`, routing table) |
 | **L1** | `docs/ARCHITECTURE.md` (this file) | Before adding/splitting files, defining interfaces, adding deps, or changing command orchestration |
 | **L2** | [docs/adr/README.md](adr/README.md) & relevant `docs/specs/*.md` | Before changing gate semantics, test scope, receipts, concurrency, hooks, or migration/cutover contracts |
-| **L3** | Target package + `go/tests/architecture/architecture_test.go` | Directly before editing code |
+| **L3** | Target package + `tests/architecture/architecture_test.go` | Directly before editing code |
 
 ---
 
 ## 2. Four-Layer One-Way Dependency Graph
 
-Enforced mechanically on both Linux and Windows by `go -C go test ./tests/architecture`:
+Enforced mechanically on both Linux and Windows by `go test ./tests/architecture`:
 
 ```text
   +----------------------------------------------------------+
@@ -54,7 +54,7 @@ Enforced mechanically on both Linux and Windows by `go -C go test ./tests/archit
 ```
 
 **Hard rules enforced by `architecture_test.go`**:
-1. Every new production package MUST be explicitly classified in `defaultRules()` (`go/tests/architecture/architecture_test.go`). Unclassified packages fail CI automatically.
+1. Every new production package MUST be explicitly classified in `defaultRules()` (`tests/architecture/architecture_test.go`). Unclassified packages fail CI automatically.
 2. Application packages (`run`, `check`, `install`, `handoff`) MUST NOT import each other directly or transitively via any shared package.
 3. Capability packages MUST NOT import Infrastructure (`git`, `process`, `storage`, `config`, `fsio`).
 4. Infrastructure packages MUST NOT import Capability, Application, or Interaction.
@@ -93,13 +93,13 @@ Measured on `origin/feat/go-migration` (`f5ec5df`, after #78/#79):
 
 | File | Current LOC | Status & Mandatory Split Rule |
 |---|---:|---|
-| `go/internal/check/audit.go` | 676 | **HOTSPOT (FREEZE GROWTH)** — Do NOT append new features (`pre-push`, CI parallel runner). Put `pre-push` in `check/push.go` and CI step scheduling in `check/ci_runner.go`. |
-| `go/internal/audit/hygiene/hygiene.go` | 617 | **HOTSPOT** — Split rule evaluation from config/ratchet parsing on next touch. |
-| `go/internal/cli/cli.go` | 597 | **HOTSPOT** — Keep command parsers in sibling files (`cli/check_cmd.go`, `cli/run_cmd.go`) when adding flags. |
-| `go/internal/audit/structure/analyze.go` | 552 | **WATCH** — Isolate new AST checks into sibling files. |
-| `go/internal/run/resume.go` | 528 | **WATCH** — Do not mix scheduling/scope logic here. |
-| `go/internal/run/run.go` | 478 | **WATCH** — Put `#39` scoped orchestration in `run/scope.go`, not inline in `run.go`. |
-| `go/internal/config/config.go` | 399 | **WATCH** — Put `[tests.scopes]` schema decoding in `config/scopes.go`. |
+| `internal/check/audit.go` | 596 | **HOTSPOT (FREEZE GROWTH)** — Put `pre-push` in `check/push.go` and CI step scheduling in `check/ci_runner.go`. |
+| `internal/audit/hygiene/hygiene.go` | 617 | **HOTSPOT** — Split rule evaluation from config/ratchet parsing on next touch. |
+| `internal/cli/cli.go` | 621 | **HOTSPOT** — Keep command parsers in sibling files (`cli/check_cmd.go`, `cli/run_cmd.go`) when adding flags. |
+| `internal/audit/structure/analyze.go` | 552 | **WATCH** — Isolate new AST checks into sibling files. |
+| `internal/run/resume.go` | 528 | **WATCH** — Do not mix scheduling/scope logic here. |
+| `internal/run/run.go` | 485 | **WATCH** — Keep scoped orchestration in `run/scope.go`, not inline in `run.go`. |
+| `internal/config/config.go` | 406 | **WATCH** — Keep `[tests.scopes]` schema decoding in `config/scopes.go`. |
 
 **Anti-God-File Policy**:
 1. **Hard review trigger**: Do not grow any single Go production file past **500 lines** without a concrete single-responsibility justification; **never** append a new feature to an existing file already >= 450 lines.
@@ -136,7 +136,7 @@ Follow this strict **Ladder of Reuse** before writing new code:
 ## 6. Verification Checklist for Structural Changes
 
 Before marking any Go architectural or feature change complete:
-- `go -C go vet ./...` (and `go -C go vet -tags pi_e2e ./tests/pi` when touching Pi paths)
-- `go -C go test -count=1 ./tests/architecture`
-- `go -C go test -count=1 ./...`
+- `go vet ./...` (and `go vet -tags pi_e2e ./...` when touching Pi paths)
+- `go test -count=1 ./tests/architecture`
+- `go test -count=1 ./...`
 - `dfs-cli check --mode ci` (and bare `dfs-cli run` to record the Stop receipt)

@@ -7,7 +7,7 @@
 Before editing Go code, adding files/packages, introducing dependencies, or changing public contracts, follow this route in order:
 1. **Structure & Boundaries (Mandatory)**: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — 4-layer dependency DAG, package ownership, anti-god-file split thresholds (do NOT append new features to files >= 450 LOC), extension interfaces, and Reuse-First ladder.
 2. **Decision Records**: [docs/adr/README.md](docs/adr/README.md) — specifically [ADR-0002](docs/adr/0002-go-architecture.md) (monolith layers) and [ADR-0005](docs/adr/0005-next-wave-scoped-testing-concurrency-and-reuse.md) (pre-push, `#39` scoped run, `#43` concurrency, modularization & reuse).
-3. **Mechanical Gate**: `go -C go test -count=1 ./tests/architecture` enforces layer rules and package classification on every change.
+3. **Mechanical Gate**: `go test -count=1 ./tests/architecture` enforces layer rules and package classification on every change.
 
 ## Design principles for every agent
 - Follow [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [ADR-0002](docs/adr/0002-go-architecture.md).
@@ -47,9 +47,10 @@ Before editing Go code, adding files/packages, introducing dependencies, or chan
   and usability claims with before/after evidence; label unmeasured benefits as hypotheses.
 
 ## Verification
-- `pytest -q` for the test suite.
-- `python -m dfs_cli check --mode ci` (with `PYTHONPATH=src` for an uninstalled checkout)
-  for the full hygiene / structure / repo-map / leak audit.
+- `go vet ./...` and `go vet -tags pi_e2e ./...`
+- `go test -count=1 ./tests/architecture`
+- `go test -count=1 ./...`
+- `dfs-cli check --mode ci` (built from `go build ./cmd/dfs-cli`) for the full hygiene / structure / repo-map / leak audit.
 - Keep shell scripts and Git hooks normalized to LF line endings, no BOM.
 
 ## Invariants
@@ -59,5 +60,4 @@ Before editing Go code, adding files/packages, introducing dependencies, or chan
 - No third-party runtime dependencies beyond the approved Go exceptions in
   [ADR-0003](docs/adr/0003-go-dependency-waiver.md) (`go-toml/v2` for `.dfs.toml`) and
   [ADR-0004](docs/adr/0004-python-parser-dependency-waiver.md) (Grove + `x/text` for Python structure audit).
-  Python config uses `tomllib`.
 - Never vendor gate scripts into a target repository; hooks call `dfs-cli` from `PATH`.
