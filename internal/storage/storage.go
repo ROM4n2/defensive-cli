@@ -17,21 +17,36 @@ import (
 const StateFileName = "dfs-state.json"
 const schemaVersion = "1"
 
+// ImpactSummary persists bounded provenance details for impact-selected receipts.
+type ImpactSummary struct {
+	Ran      int      `json:"ran"`
+	Reused   int      `json:"reused"`
+	Total    int      `json:"total"`
+	Units    []string `json:"units,omitempty"`
+	Triggers []string `json:"triggers,omitempty"`
+}
+
 type Record struct {
 	TreeHash      string
 	Target        string
 	VerifiedAt    string
 	FailCount     int
 	AcceptanceKey string
+	Source        string
+	BaselineTree  string
+	ImpactSummary *ImpactSummary
 }
 
 type wireRecord struct {
-	SchemaVersion string `json:"schema_version"`
-	TreeHash      string `json:"tree_hash"`
-	Target        string `json:"target"`
-	VerifiedAt    string `json:"verified_at"`
-	FailCount     int    `json:"fail_count"`
-	AcceptanceKey string `json:"acceptance_key"`
+	SchemaVersion string         `json:"schema_version"`
+	TreeHash      string         `json:"tree_hash"`
+	Target        string         `json:"target"`
+	VerifiedAt    string         `json:"verified_at"`
+	FailCount     int            `json:"fail_count"`
+	AcceptanceKey string         `json:"acceptance_key"`
+	Source        string         `json:"source,omitempty"`
+	BaselineTree  string         `json:"baseline_tree,omitempty"`
+	ImpactSummary *ImpactSummary `json:"impact_summary,omitempty"`
 }
 
 func StatePath(gitDir string) string {
@@ -67,7 +82,74 @@ func ReadState(path string) (Record, error) {
 		VerifiedAt:    pyString(object["verified_at"]),
 		AcceptanceKey: pyString(object["acceptance_key"]),
 		FailCount:     pyFailCount(object["fail_count"]),
+		Source:        pyString(object["source"]),
+		BaselineTree:  pyString(object["baseline_tree"]),
+		ImpactSummary: decodeImpactSummary(object["impact_summary"]),
 	}, nil
+}
+
+func decodeImpactSummary(value any) *ImpactSummary {
+	object, ok := value.(map[string]any)
+	if !ok {
+		return nil
+	}
+	ran, ok := strictNonNegativeInt(object["ran"])
+	if !ok {
+		return nil
+	}
+	reused, ok := strictNonNegativeInt(object["reused"])
+	if !ok {
+		return nil
+	}
+	total, ok := strictNonNegativeInt(object["total"])
+	if !ok {
+		return nil
+	}
+	units, ok := optionalStringSlice(object["units"])
+	if !ok {
+		return nil
+	}
+	triggers, ok := optionalStringSlice(object["triggers"])
+	if !ok {
+		return nil
+	}
+	return &ImpactSummary{
+		Ran:      ran,
+		Reused:   reused,
+		Total:    total,
+		Units:    units,
+		Triggers: triggers,
+	}
+}
+
+func strictNonNegativeInt(value any) (int, bool) {
+	number, ok := value.(float64)
+	if !ok || number < 0 || number != math.Trunc(number) || number > math.MaxInt32 {
+		return 0, false
+	}
+	return int(number), true
+}
+
+func optionalStringSlice(value any) ([]string, bool) {
+	if value == nil {
+		return nil, true
+	}
+	items, ok := value.([]any)
+	if !ok {
+		return nil, false
+	}
+	if len(items) == 0 {
+		return nil, true
+	}
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		text, ok := item.(string)
+		if !ok {
+			return nil, false
+		}
+		out = append(out, text)
+	}
+	return out, true
 }
 
 // pyString mirrors Python's `str(value or "")` for historical receipt fields.
@@ -124,6 +206,9 @@ func Save(path string, record Record) error {
 		VerifiedAt:    record.VerifiedAt,
 		FailCount:     record.FailCount,
 		AcceptanceKey: record.AcceptanceKey,
+		Source:        record.Source,
+		BaselineTree:  record.BaselineTree,
+		ImpactSummary: record.ImpactSummary,
 	}
 	var buffer bytes.Buffer
 	encoder := json.NewEncoder(&buffer)

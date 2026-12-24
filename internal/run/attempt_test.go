@@ -60,3 +60,27 @@ func TestAttemptRecoveryRetiresOnlyMatchingEvidence(t *testing.T) {
 		}
 	}
 }
+
+func TestAttemptRecoveryRetiresMatchingFullEntryInUnitCache(t *testing.T) {
+	dir := t.TempDir()
+	ucPath := storage.UnitCachePath(dir)
+	if err := storage.SaveUnitCache(ucPath, storage.UnitCacheRecord{
+		Schema: storage.UnitCacheSchema,
+		FullEntries: []storage.FullPassRecord{
+			{Tree: "matching", Fingerprint: "fp", VerifiedAt: "2026-12-24T00:00:00+00:00"},
+			{Tree: "other", Fingerprint: "fp", VerifiedAt: "2026-12-24T00:00:00+00:00"},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := storage.SaveAttempt(dir, storage.Attempt{Tree: "matching"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := recoverAttempt(dir); err != nil {
+		t.Fatal(err)
+	}
+	uc, ok := storage.LoadUnitCache(ucPath)
+	if !ok || len(uc.FullEntries) != 1 || uc.FullEntries[0].Tree != "other" {
+		t.Fatalf("expected only 'other' full entry retained, got ok=%v uc=%+v", ok, uc)
+	}
+}

@@ -77,6 +77,10 @@ type Result struct {
 	Reason             string
 	Action             string
 	Notice             string
+	ImpactFallback     bool
+	Source             string
+	BaselineTree       string
+	ImpactSummary      *receipt.ImpactSummary
 	Recovery           *Recovery
 	LogSpill           *LogSpill
 	preservePriorProof bool
@@ -272,10 +276,19 @@ func Run(options Options) (out Result) {
 	}
 	out = blocked("run: interrupted before receipt settlement.", "re-run `dfs-cli run`.")
 	defer func() { finishAttempt(gitDir, attempt, &out) }()
+	scopedFallback := ""
 	if result, handled, fallback := runScoped(ctx, options, root, cfg, initialTree, timeout, deadline); handled {
 		return result
 	} else if fallback != "" {
-		defer func() { out.Notice = fallback }()
+		scopedFallback = fallback
+	}
+	if !acceptance && options.Target == nil && plan.Label == "all" && engineName == "go" && (cfg.Impact.Enabled || cfg.Cache.Configured) {
+		if result, handled := runWithImpactAndCache(ctx, root, cfg, plan, initialTree, timeout, deadline, invocations, options); handled {
+			return result
+		}
+	}
+	if scopedFallback != "" {
+		defer func() { out.Notice = scopedFallback }()
 	}
 	invocationName := "dfs-cli run"
 	if plan.Label != "all" {

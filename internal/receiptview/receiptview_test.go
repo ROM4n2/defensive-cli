@@ -231,3 +231,46 @@ func TestShowConfigErrorDoesNotExposeRawInput(t *testing.T) {
 		t.Fatalf("raw config leaked in failure: %+v", result)
 	}
 }
+
+func TestShowRendersImpactProvenance(t *testing.T) {
+	repo := receiptRepo(t)
+	tree := receiptTree(t, repo)
+	base := strings.Repeat("b", 40)
+	receiptSave(t, repo, storage.Record{
+		TreeHash:     tree,
+		Target:       "impact:2/10",
+		VerifiedAt:   "2026-12-24T00:00:00+00:00",
+		Source:       "mixed",
+		BaselineTree: base,
+		ImpactSummary: &storage.ImpactSummary{
+			Ran:      2,
+			Reused:   8,
+			Total:    10,
+			Units:    []string{"internal/config", "internal/storage"},
+			Triggers: []string{"e2e-cli"},
+		},
+	})
+	textRes := Show(Options{ExplicitCwd: repo})
+	if textRes.ExitCode != 0 {
+		t.Fatalf("text exit=%d reason=%q", textRes.ExitCode, textRes.Reason)
+	}
+	for _, want := range []string{"impact (impact:2/10)", "source: mixed", "baseline tree: " + base[:10], "impact summary: ran=2 reused=8 total=10", "impact units: internal/config, internal/storage", "impact triggers: e2e-cli"} {
+		if !strings.Contains(textRes.Text, want) {
+			t.Errorf("text missing %q:\n%s", want, textRes.Text)
+		}
+	}
+	mdRes := Show(Options{ExplicitCwd: repo, Markdown: true})
+	if mdRes.ExitCode != 0 {
+		t.Fatalf("markdown exit=%d reason=%q", mdRes.ExitCode, mdRes.Reason)
+	}
+	for _, want := range []string{"impact (impact:2/10)", "source | mixed", base[:10], "ran=2 reused=8 total=10"} {
+		if !strings.Contains(mdRes.Text, want) {
+			t.Errorf("markdown missing %q:\n%s", want, mdRes.Text)
+		}
+	}
+	for _, forbidden := range []string{"internal/config", "e2e-cli"} {
+		if strings.Contains(mdRes.Text, forbidden) {
+			t.Errorf("markdown leaked %q:\n%s", forbidden, mdRes.Text)
+		}
+	}
+}

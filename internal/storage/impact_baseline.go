@@ -1,0 +1,106 @@
+package storage
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+
+	"github.com/ROM4n2/defensive-cli/internal/fsio"
+)
+
+const (
+	ImpactBaselineFileName = "dfs-impact-baseline.json"
+	ImpactBaselineSchema   = 1
+	MaxCacheFileBytes      = 2 * 1024 * 1024
+)
+
+// BaselineGraphNode mirrors one normalized Go package node persisted in <git-dir>/.
+type BaselineGraphNode struct {
+	ImportPath     string   `json:"import_path"`
+	Dir            string   `json:"dir"`
+	HasTests       bool     `json:"has_tests,omitempty"`
+	Imports        []string `json:"imports,omitempty"`
+	TestImports    []string `json:"test_imports,omitempty"`
+	XTestImports   []string `json:"xtest_imports,omitempty"`
+	Deps           []string `json:"deps,omitempty"`
+	CodeFiles      []string `json:"code_files,omitempty"`
+	TestFiles      []string `json:"test_files,omitempty"`
+	CgoFiles       []string `json:"cgo_files,omitempty"`
+	IgnoredGoFiles []string `json:"ignored_go_files,omitempty"`
+	InvalidGoFiles []string `json:"invalid_go_files,omitempty"`
+}
+
+// ImpactBaselineRecord persists the verified full-suite tree hash, fingerprint,
+// and Go dependency graph snapshot strictly under <git-dir>/.
+type ImpactBaselineRecord struct {
+	Schema      int                          `json:"schema"`
+	Tree        string                       `json:"tree"`
+	Fingerprint string                       `json:"fingerprint"`
+	VerifiedAt  string                       `json:"verified_at"`
+	Nodes       map[string]BaselineGraphNode `json:"nodes"`
+}
+
+func ImpactBaselinePath(gitDir string) string {
+	return filepath.Join(gitDir, ImpactBaselineFileName)
+}
+
+func readBoundedRegularFile(path string, maxBytes int64) ([]byte, bool) {
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > maxBytes {
+		return nil, false
+	}
+	body, err := os.ReadFile(path)
+	if err != nil || int64(len(body)) > maxBytes {
+		return nil, false
+	}
+	return body, true
+}
+
+func writeBoundedAtomic(path string, payload any, maxBytes int64) error {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(payload); err != nil {
+		return err
+	}
+	if int64(buf.Len()) > maxBytes {
+		return fmt.Errorf("%s exceeds %d byte cache limit (%d bytes)", filepath.Base(path), maxBytes, buf.Len())
+	}
+	return fsio.AtomicReplace(path, buf.Bytes())
+}
+
+func discardFile(path string) error {
+	err := os.Remove(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	return err
+}
+
+func LoadImpactBaseline(path string) (ImpactBaselineRecord, bool) {
+	body, ok := readBoundedRegularFile(path, MaxCacheFileBytes)
+	if !ok {
+		return ImpactBaselineRecord{}, false
+	}
+	var record ImpactBaselineRecord
+	if err := json.Unmarshal(body, &record); err != nil {
+		return ImpactBaselineRecord{}, false
+	}
+	if record.Schema != ImpactBaselineSchema || record.Tree == "" || len(record.Nodes) == 0 {
+		return ImpactBaselineRecord{}, false
+	}
+	return record, true
+}
+
+func SaveImpactBaseline(path string, record ImpactBaselineRecord) error {
+	if record.Schema == 0 {
+		record.Schema = ImpactBaselineSchema
+	}
+	return writeBoundedAtomic(path, record, MaxCacheFileBytes)
+}
+
+func DiscardImpactBaseline(path string) error {
+	return discardFile(path)
+}

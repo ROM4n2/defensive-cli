@@ -93,34 +93,52 @@ func impactNote(result InspectResult, reason string) InspectResult {
 }
 
 func probeImpactPackages(root string) ([]testplan.GoImpactPackage, string) {
+	packages, reason, _ := probeImpactPackagesCtx(context.Background(), root)
+	return packages, reason
+}
+
+func probeImpactPackagesCtx(ctx context.Context, root string) ([]testplan.GoImpactPackage, string, bool) {
+	if ctx != nil && ctx.Err() != nil {
+		return nil, "canceled before Go list probe", true
+	}
 	tmp, err := os.MkdirTemp("", "dfs-go-impact-")
 	if err != nil {
-		return nil, "cannot create scratch module"
+		return nil, "cannot create scratch module", false
 	}
 	defer os.RemoveAll(tmp)
 	if !config.PrepareGoImpactModule(root, tmp) {
-		return nil, "unsupported module/configuration; graph probe skipped"
+		return nil, "unsupported module/configuration; graph probe skipped", false
 	}
-	fields := "Dir,ImportPath,Name,ForTest,Module,Imports,TestImports,XTestImports,GoFiles,CgoFiles,TestGoFiles,XTestGoFiles,Error,DepsErrors"
-	env := overrideEnv(os.Environ(), map[string]string{
+	fields := "Dir,ImportPath,Name,ForTest,Module,Imports,TestImports,XTestImports,Deps,GoFiles,CgoFiles,TestGoFiles,XTestGoFiles,EmbedFiles,TestEmbedFiles,XTestEmbedFiles,IgnoredGoFiles,InvalidGoFiles,Error,DepsErrors"
+	overrides := map[string]string{
 		"GOTOOLCHAIN": "local", "GOPROXY": "off", "GOSUMDB": "off", "GOVCS": "*:off", "GONOPROXY": "none",
-		"GOENV": "off", "GOWORK": "off", "GOFLAGS": "", "CGO_ENABLED": "0",
-	})
-	proc, err := process.Run(context.Background(), process.Request{
+		"GOENV": "off", "GOWORK": "off", "GOFLAGS": "",
+	}
+	if cgo := strings.TrimSpace(os.Getenv("CGO_ENABLED")); cgo != "" {
+		overrides["CGO_ENABLED"] = cgo
+	}
+	env := overrideEnv(os.Environ(), overrides)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	proc, err := process.Run(ctx, process.Request{
 		Argv: []string{"go", "list", "-deps", "-test", "-json=" + fields, "-mod=readonly", "-modfile=" + filepath.Join(tmp, "go.mod"), "./..."},
 		Dir:  root, Env: env, Timeout: impactProbeTimeout, MaxCaptureBytes: impactProbeLimit,
 	})
 	if err != nil {
-		return nil, "Go tool unavailable or could not start"
+		return nil, "Go tool unavailable or could not start", ctx.Err() != nil
+	}
+	if proc.Outcome == process.OutcomeCanceled {
+		return nil, "Go list canceled", true
 	}
 	if proc.CaptureTruncated {
-		return nil, "Go list exceeded bounded output"
+		return nil, "Go list exceeded bounded output", false
 	}
 	if proc.Outcome != process.OutcomeCompleted || proc.CleanupError != nil {
-		return nil, "Go list timed out or did not cleanly stop"
+		return nil, "Go list timed out or did not cleanly stop", false
 	}
 	if proc.ExitCode != 0 {
-		return nil, "offline Go list failed (dependency/toolchain unavailable or invalid project)"
+		return nil, "offline Go list failed (dependency/toolchain unavailable or invalid project)", false
 	}
 	decoder := json.NewDecoder(strings.NewReader(proc.Stdout))
 	packages := []testplan.GoImpactPackage{}
@@ -131,9 +149,9 @@ func probeImpactPackages(root string) ([]testplan.GoImpactPackage, string) {
 			break
 		}
 		if err != nil || pkg.ImportPath == "" || len(packages) >= 20000 {
-			return nil, "Go list graph incomplete or exceeds package limit"
+			return nil, "Go list graph incomplete or exceeds package limit", false
 		}
 		packages = append(packages, pkg)
 	}
-	return packages, ""
+	return packages, "", false
 }

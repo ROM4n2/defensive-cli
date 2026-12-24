@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -221,5 +222,48 @@ command = ["pytest", "-q"]
 	acceptance := RequireAcceptance(Options{ExplicitCwd: invalid})
 	if acceptance.ExitCode != 1 || !strings.Contains(acceptance.Reason, "not valid TOML") {
 		t.Fatalf("invalid config acceptance = %+v", acceptance)
+	}
+}
+
+func TestStopPreservesProvenanceOnFailCountIncrement(t *testing.T) {
+	repo := initCheckRepo(t, "[tests]\ncommand = [\"go\", \"test\", \"./...\"]\n")
+	gitDir, ok := git.Dir(repo)
+	if !ok {
+		t.Fatal("git dir failed")
+	}
+	summary := &storage.ImpactSummary{
+		Ran:      3,
+		Reused:   5,
+		Total:    8,
+		Units:    []string{"internal/config"},
+		Triggers: []string{"e2e-cli"},
+	}
+	initial := storage.Record{
+		TreeHash:      strings.Repeat("a", 40),
+		Target:        "impact:3/8",
+		VerifiedAt:    "2026-12-24T00:00:00+00:00",
+		FailCount:     0,
+		AcceptanceKey: "acc-key",
+		Source:        "mixed",
+		BaselineTree:  strings.Repeat("b", 40),
+		ImpactSummary: summary,
+	}
+	statePath := storage.StatePath(gitDir)
+	if err := storage.Save(statePath, initial); err != nil {
+		t.Fatal(err)
+	}
+	writeRepoFile(t, repo, "dirty.go", "package dirty\n")
+	blocked := Stop(Options{ExplicitCwd: repo})
+	if blocked.Allowed || blocked.ExitCode != 1 {
+		t.Fatalf("expected stop block, got %+v", blocked)
+	}
+	after, err := storage.ReadState(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := initial
+	want.FailCount = 1
+	if !reflect.DeepEqual(after, want) {
+		t.Fatalf("stop dropped provenance:\n got: %+v\nwant: %+v", after, want)
 	}
 }

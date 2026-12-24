@@ -108,6 +108,21 @@ func Verified(w io.Writer, scope, treeHash string) {
 	fmt.Fprintf(w, "verified: %s @ tree %s\n", scope, ShortHash(treeHash))
 }
 
+func VerifiedWithProvenance(w io.Writer, scope, treeHash, source, baseline string, reused int) {
+	if source == "" {
+		Verified(w, scope, treeHash)
+		return
+	}
+	extra := "source=" + source
+	if baseline != "" && strings.HasPrefix(scope, "impact:") {
+		extra += ", baseline=" + ShortHash(baseline)
+	}
+	if reused > 0 {
+		extra += fmt.Sprintf(", reused=%d", reused)
+	}
+	fmt.Fprintf(w, "verified: %s @ tree %s (%s)\n", scope, ShortHash(treeHash), extra)
+}
+
 func VerifiedRepository(w io.Writer, scope, treeHash string) {
 	fmt.Fprintf(w, "verified (repository): %s @ tree %s\n", scope, ShortHash(treeHash))
 }
@@ -119,6 +134,21 @@ func Targeted(w io.Writer, scope, treeHash string) {
 
 func Reused(w io.Writer, scope, treeHash string) {
 	fmt.Fprintf(w, "reused: %s @ tree %s (not rerun)\n", scope, ShortHash(treeHash))
+}
+
+func ReusedWithProvenance(w io.Writer, scope, treeHash, source, baseline string, reused int) {
+	if source == "" {
+		Reused(w, scope, treeHash)
+		return
+	}
+	extra := "not rerun; source=" + source
+	if baseline != "" && strings.HasPrefix(scope, "impact:") {
+		extra += ", baseline=" + ShortHash(baseline)
+	}
+	if reused > 0 {
+		extra += fmt.Sprintf(", reused=%d", reused)
+	}
+	fmt.Fprintf(w, "reused: %s @ tree %s (%s)\n", scope, ShortHash(treeHash), extra)
 }
 
 func ShardSummary(ids []string) string {

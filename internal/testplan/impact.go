@@ -1,6 +1,7 @@
 package testplan
 
 import (
+	"fmt"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -10,15 +11,228 @@ import (
 type GoImpactPackage struct {
 	ImportPath, Dir, Name, ForTest               string
 	Module                                       *GoImpactModule
-	Imports, TestImports, XTestImports           []string
+	Imports, TestImports, XTestImports, Deps     []string
 	GoFiles, CgoFiles, TestGoFiles, XTestGoFiles []string
+	EmbedFiles, TestEmbedFiles, XTestEmbedFiles  []string
+	IgnoredGoFiles, InvalidGoFiles               []string
 	Error                                        any
 	DepsErrors                                   []any
 }
 type GoImpactModule struct{ Main bool }
 
+// GoGraphNode is a normalized, repo-relative snapshot of one main-module Go package.
+type GoGraphNode struct {
+	ImportPath     string
+	Dir            string
+	HasTests       bool
+	Imports        []string
+	TestImports    []string
+	XTestImports   []string
+	Deps           []string
+	CodeFiles      []string
+	TestFiles      []string
+	CgoFiles       []string
+	IgnoredGoFiles []string
+	InvalidGoFiles []string
+}
+
+// GoGraphSnapshot holds the normalized dependency graph keyed by ImportPath.
+type GoGraphSnapshot struct {
+	Nodes map[string]GoGraphNode
+}
+
 func graphPackage(path string) string {
 	return strings.SplitN(path, " [", 2)[0]
+}
+
+func sortedUnique(items []string) []string {
+	if len(items) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(items))
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		if item == "" || seen[item] {
+			continue
+		}
+		seen[item] = true
+		out = append(out, item)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func relFiles(local string, files []string) []string {
+	out := make([]string, 0, len(files))
+	for _, file := range files {
+		if file == "" || filepath.Base(file) != file {
+			continue
+		}
+		out = append(out, normalizeChange(filepath.ToSlash(filepath.Join(local, file))))
+	}
+	return out
+}
+
+func relEmbedFiles(local string, files []string) []string {
+	out := make([]string, 0, len(files))
+	for _, file := range files {
+		if file == "" || filepath.IsAbs(file) {
+			continue
+		}
+		slash := filepath.ToSlash(file)
+		escaped := false
+		for _, seg := range strings.Split(slash, "/") {
+			if seg == ".." {
+				escaped = true
+				break
+			}
+		}
+		if escaped {
+			continue
+		}
+		out = append(out, normalizeChange(filepath.ToSlash(filepath.Join(local, filepath.FromSlash(slash)))))
+	}
+	return out
+}
+
+// BuildGoGraphSnapshot converts a go list -deps -test -json stream into a normalized
+// snapshot of main-module packages. Any package/deps error or overlapping file
+// ownership fails closed with an explicit reason.
+func BuildGoGraphSnapshot(root string, packages []GoImpactPackage) (GoGraphSnapshot, string, bool) {
+	nodes := make(map[string]*GoGraphNode)
+	ensureNode := func(importPath string) *GoGraphNode {
+		node := nodes[importPath]
+		if node == nil {
+			node = &GoGraphNode{ImportPath: importPath}
+			nodes[importPath] = node
+		}
+		return node
+	}
+	owners := make(map[string]string)
+	registerFiles := func(owner string, files []string) (string, bool) {
+		for _, file := range files {
+			if prev, ok := owners[file]; ok && prev != owner {
+				return fmt.Sprintf("overlapping file ownership for %s (%s vs %s)", file, prev, owner), false
+			}
+			owners[file] = owner
+		}
+		return "", true
+	}
+
+	for _, pkg := range packages {
+		if pkg.Error != nil {
+			return GoGraphSnapshot{}, fmt.Sprintf("package error in %s", graphPackage(pkg.ImportPath)), false
+		}
+		if len(pkg.DepsErrors) != 0 {
+			return GoGraphSnapshot{}, fmt.Sprintf("deps error in %s", graphPackage(pkg.ImportPath)), false
+		}
+		if pkg.Module == nil || !pkg.Module.Main {
+			continue
+		}
+		local, err := filepath.Rel(root, pkg.Dir)
+		if err != nil || local == ".." || strings.HasPrefix(local, ".."+string(filepath.Separator)) {
+			continue
+		}
+		localSlash := normalizeChange(filepath.ToSlash(local))
+		rawName := graphPackage(pkg.ImportPath)
+		if rawName == "" {
+			continue
+		}
+		// Synthetic *.test main binary carries Deps for pkg's test binary.
+		if pkg.ForTest == "" && pkg.Name == "main" && strings.HasSuffix(rawName, ".test") {
+			target := strings.TrimSuffix(rawName, ".test")
+			node := ensureNode(target)
+			for _, dep := range pkg.Deps {
+				node.TestImports = append(node.TestImports, graphPackage(dep))
+			}
+			continue
+		}
+		// Compiled-for-test variant of another package: only attribute deps to ForTest.
+		if pkg.ForTest != "" && rawName != pkg.ForTest && rawName != pkg.ForTest+"_test" {
+			target := ensureNode(pkg.ForTest)
+			for _, imp := range pkg.Imports {
+				target.TestImports = append(target.TestImports, graphPackage(imp))
+			}
+			for _, dep := range pkg.Deps {
+				target.TestImports = append(target.TestImports, graphPackage(dep))
+			}
+			continue
+		}
+		target := rawName
+		isXTest := false
+		if pkg.ForTest != "" && rawName == pkg.ForTest+"_test" {
+			target = pkg.ForTest
+			isXTest = true
+		}
+		node := ensureNode(target)
+		if node.Dir == "" {
+			node.Dir = localSlash
+		}
+		if len(pkg.TestGoFiles) > 0 || len(pkg.XTestGoFiles) > 0 {
+			node.HasTests = true
+		}
+		codeFiles := append(relFiles(localSlash, pkg.GoFiles), relEmbedFiles(localSlash, pkg.EmbedFiles)...)
+		testFiles := append(relFiles(localSlash, pkg.TestGoFiles), relFiles(localSlash, pkg.XTestGoFiles)...)
+		testFiles = append(testFiles, relEmbedFiles(localSlash, pkg.TestEmbedFiles)...)
+		testFiles = append(testFiles, relEmbedFiles(localSlash, pkg.XTestEmbedFiles)...)
+		cgoFiles := relFiles(localSlash, pkg.CgoFiles)
+		ignoredFiles := relFiles(localSlash, pkg.IgnoredGoFiles)
+		invalidFiles := relFiles(localSlash, pkg.InvalidGoFiles)
+		if reason, ok := registerFiles(target, codeFiles); !ok {
+			return GoGraphSnapshot{}, reason, false
+		}
+		if reason, ok := registerFiles(target, testFiles); !ok {
+			return GoGraphSnapshot{}, reason, false
+		}
+		node.CodeFiles = append(node.CodeFiles, codeFiles...)
+		node.TestFiles = append(node.TestFiles, testFiles...)
+		node.CgoFiles = append(node.CgoFiles, cgoFiles...)
+		node.IgnoredGoFiles = append(node.IgnoredGoFiles, ignoredFiles...)
+		node.InvalidGoFiles = append(node.InvalidGoFiles, invalidFiles...)
+
+		if isXTest {
+			for _, imp := range pkg.Imports {
+				node.XTestImports = append(node.XTestImports, graphPackage(imp))
+			}
+			for _, dep := range pkg.Deps {
+				node.TestImports = append(node.TestImports, graphPackage(dep))
+			}
+		} else {
+			for _, imp := range pkg.Imports {
+				node.Imports = append(node.Imports, graphPackage(imp))
+			}
+			for _, dep := range pkg.Deps {
+				node.Deps = append(node.Deps, graphPackage(dep))
+			}
+		}
+		for _, imp := range pkg.TestImports {
+			node.TestImports = append(node.TestImports, graphPackage(imp))
+		}
+		for _, imp := range pkg.XTestImports {
+			node.XTestImports = append(node.XTestImports, graphPackage(imp))
+		}
+	}
+
+	final := make(map[string]GoGraphNode, len(nodes))
+	for id, node := range nodes {
+		if node.Dir == "" {
+			continue
+		}
+		node.Imports = sortedUnique(node.Imports)
+		node.TestImports = sortedUnique(node.TestImports)
+		node.XTestImports = sortedUnique(node.XTestImports)
+		node.Deps = sortedUnique(node.Deps)
+		node.CodeFiles = sortedUnique(node.CodeFiles)
+		node.TestFiles = sortedUnique(node.TestFiles)
+		node.CgoFiles = sortedUnique(node.CgoFiles)
+		node.IgnoredGoFiles = sortedUnique(node.IgnoredGoFiles)
+		node.InvalidGoFiles = sortedUnique(node.InvalidGoFiles)
+		final[id] = *node
+	}
+	if len(final) == 0 {
+		return GoGraphSnapshot{}, "empty main-module package graph", false
+	}
+	return GoGraphSnapshot{Nodes: final}, "", true
 }
 
 // GoImpactCandidates estimates the reverse import closure of known current

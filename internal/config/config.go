@@ -61,6 +61,8 @@ var allowedSectionKeys = map[string][]string{
 		"run_timeout_s",
 		"reuse_full",
 		"scopes",
+		"impact",
+		"cache",
 	},
 	"gate": {
 		"protected_paths",
@@ -129,6 +131,8 @@ type Config struct {
 	RunTimeoutS         int
 	ReuseFull           bool
 	Scopes              ScopeConfig
+	Impact              ImpactConfig
+	Cache               CacheConfig
 }
 
 func Defaults(root string, command []string) Config {
@@ -211,6 +215,14 @@ func Load(root string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	impact, err := decodeImpact(tests)
+	if err != nil {
+		return Config{}, err
+	}
+	cache, err := decodeCache(tests)
+	if err != nil {
+		return Config{}, err
+	}
 
 	protected, protectedPresent, err := asStringList(gate, "protected_paths", "gate.protected_paths")
 	if err != nil {
@@ -264,6 +276,8 @@ func Load(root string) (Config, error) {
 		RunTimeoutS:         runTimeout,
 		ReuseFull:           reuseFull,
 		Scopes:              scopes,
+		Impact:              impact,
+		Cache:               cache,
 	}
 	if len(fast) > 0 {
 		cfg.FastCommand = append([]string(nil), fast...)

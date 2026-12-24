@@ -199,17 +199,29 @@ func runCommand(explicitCwd string, args []string, stdout, stderr io.Writer) int
 		}
 	}
 	if result.Notice != "" {
-		output.NoteLine(stdout, "scoped fallback to full suite: "+result.Notice)
+		prefix := "scoped fallback to full suite: "
+		if result.ImpactFallback {
+			prefix = "impact fallback to full suite: "
+		}
+		output.NoteLine(stdout, prefix+result.Notice)
 	}
 	switch result.Kind {
 	case run.KindVerified:
-		output.Verified(stdout, result.Scope, result.TreeHash)
+		reused := 0
+		if result.ImpactSummary != nil {
+			reused = result.ImpactSummary.Reused
+		}
+		output.VerifiedWithProvenance(stdout, result.Scope, result.TreeHash, result.Source, result.BaselineTree, reused)
 	case run.KindVerifiedRepository:
 		output.VerifiedRepository(stdout, result.Scope, result.TreeHash)
 	case run.KindTargeted:
 		output.Targeted(stdout, result.Scope, result.TreeHash)
 	case run.KindReused:
-		output.Reused(stdout, result.Scope, result.TreeHash)
+		reused := 0
+		if result.ImpactSummary != nil {
+			reused = result.ImpactSummary.Reused
+		}
+		output.ReusedWithProvenance(stdout, result.Scope, result.TreeHash, result.Source, result.BaselineTree, reused)
 	case run.KindBlocked:
 		output.Block(stderr, result.Reason, result.Action)
 	}

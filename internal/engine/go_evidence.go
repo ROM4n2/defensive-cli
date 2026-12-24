@@ -74,36 +74,42 @@ type GoEvidence struct {
 	Valid  bool
 }
 
-// NativeGoEvidence counts completed Test/Example pass events in packages that
-// themselves passed. Package-level "ok", skips, benchmarks and arbitrary Output
-// strings are not test evidence. Cached native successes replay their native
-// events; their package output still reports "(cached)".
-func NativeGoEvidence(stdout string) GoEvidence {
-	type pkgEvidence struct {
+// GoPackageEvidence summarizes native go test -json events for one package.
+type GoPackageEvidence struct {
+	Passed int
+	OK     bool
+	Failed bool
+	Cached bool
+}
+
+func parseGoPackageEvents(stdout string) (map[string]GoPackageEvidence, bool) {
+	type pkgState struct {
 		running map[string]bool
 		passed  int
 		done    bool
 		ok      bool
+		failed  bool
+		cached  bool
 	}
-	packages := map[string]*pkgEvidence{}
+	packages := map[string]*pkgState{}
 	for _, line := range splitLines(stdout) {
 		if strings.TrimSpace(line) == "" {
 			continue
 		}
 		event, ok := decodeGoEvent(line)
 		if !ok {
-			return GoEvidence{}
+			return nil, false
 		}
 		if event.Package == "" {
 			// Go emits build-output/build-fail events with an ImportPath.
 			if event.Action != "build-output" {
-				return GoEvidence{}
+				return nil, false
 			}
 			continue
 		}
 		p := packages[event.Package]
 		if p == nil {
-			p = &pkgEvidence{running: map[string]bool{}}
+			p = &pkgState{running: map[string]bool{}}
 			packages[event.Package] = p
 		}
 		if event.Test != "" {
@@ -120,25 +126,62 @@ func NativeGoEvidence(stdout string) GoEvidence {
 			}
 		} else {
 			switch event.Action {
+			case "output":
+				if (strings.HasPrefix(event.Output, "ok ") || strings.HasPrefix(event.Output, "ok\t")) && strings.Contains(event.Output, "(cached)") {
+					p.cached = true
+				}
 			case "pass":
 				p.done, p.ok = true, true
 			case "skip":
 				p.done, p.ok = true, false
 			case "fail":
-				return GoEvidence{}
+				p.done, p.ok, p.failed = true, false, true
 			}
 		}
 	}
-	passed := 0
-	for _, p := range packages {
+	if len(packages) == 0 {
+		return nil, false
+	}
+	result := make(map[string]GoPackageEvidence, len(packages))
+	for name, p := range packages {
 		if !p.done || len(p.running) > 0 {
-			return GoEvidence{}
+			return nil, false
 		}
-		if p.ok {
-			passed += p.passed
+		result[name] = GoPackageEvidence{
+			Passed: p.passed,
+			OK:     p.ok,
+			Failed: p.failed,
+			Cached: p.cached,
 		}
 	}
-	return GoEvidence{Passed: passed, Valid: len(packages) > 0}
+	return result, true
+}
+
+// NativeGoPackageEvidence reports per-package pass, zero-test, cached and fail
+// outcomes from a complete native go test -json event stream.
+func NativeGoPackageEvidence(stdout string) (map[string]GoPackageEvidence, bool) {
+	return parseGoPackageEvents(stdout)
+}
+
+// NativeGoEvidence counts completed Test/Example pass events in packages that
+// themselves passed. Package-level "ok", skips, benchmarks and arbitrary Output
+// strings are not test evidence. Cached native successes replay their native
+// events; their package output still reports "(cached)".
+func NativeGoEvidence(stdout string) GoEvidence {
+	packages, ok := parseGoPackageEvents(stdout)
+	if !ok {
+		return GoEvidence{}
+	}
+	passed := 0
+	for _, p := range packages {
+		if p.Failed {
+			return GoEvidence{}
+		}
+		if p.OK {
+			passed += p.Passed
+		}
+	}
+	return GoEvidence{Passed: passed, Valid: true}
 }
 
 // GoDisplayOutput reconstructs useful native text without streaming JSON or

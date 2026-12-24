@@ -14,8 +14,10 @@ package receipt
 
 import (
 	"encoding/hex"
+	"fmt"
 	"html"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -31,6 +33,7 @@ const (
 	ScopeFull
 	ScopeScoped
 	ScopeAcceptance
+	ScopeImpact
 )
 
 // ViewStatus is the receipt's standing against the current worktree.
@@ -49,6 +52,9 @@ type ViewSource int
 
 const (
 	SourceUnknown ViewSource = iota
+	SourceExecuted
+	SourceReused
+	SourceMixed
 )
 
 // ViewInput is the complete set of facts a caller has read about a
@@ -86,6 +92,10 @@ type ViewInput struct {
 	HasLastPass        bool
 	LastPassTree       string
 	LastPassVerifiedAt string
+
+	Source        string
+	BaselineTree  string
+	ImpactSummary *ImpactSummary
 }
 
 // View is the classified, renderable form of a receipt.
@@ -112,6 +122,8 @@ type View struct {
 	AcceptanceVerified bool
 	StopEvidence       string
 	AcceptanceNote     string
+	BaselineTree       string
+	ImpactSummary      *ImpactSummary
 }
 
 func shortHash(value string) string {
@@ -176,6 +188,7 @@ func sanitizeCommand(argv []string) string {
 }
 
 var scopeLabelRE = regexp.MustCompile(`^[a-zA-Z0-9_.-]+(,[a-zA-Z0-9_.-]+)*$`)
+var impactLabelRE = regexp.MustCompile(`^(\d+)/(\d+)$`)
 
 func scopeOf(target string) (ViewScope, string) {
 	switch {
@@ -189,11 +202,60 @@ func scopeOf(target string) (ViewScope, string) {
 			return ScopeScoped, "scoped:unknown"
 		}
 		return ScopeScoped, "scoped:" + sanitizeLabel(name)
+	case strings.HasPrefix(target, "impact:"):
+		label := strings.TrimPrefix(target, "impact:")
+		match := impactLabelRE.FindStringSubmatch(label)
+		if match == nil {
+			return ScopeImpact, "impact:unknown"
+		}
+		ran, ranErr := strconv.Atoi(match[1])
+		total, totalErr := strconv.Atoi(match[2])
+		if ranErr != nil || totalErr != nil || ran < 0 || total < 0 || ran > total {
+			return ScopeImpact, "impact:unknown"
+		}
+		return ScopeImpact, "impact:" + strconv.Itoa(ran) + "/" + strconv.Itoa(total)
 	case target == "":
 		return ScopeUnknown, "unknown"
 	default:
 		return ScopeUnknown, "unknown"
 	}
+}
+
+func sourceOf(value string) ViewSource {
+	switch value {
+	case ProvenanceExecuted:
+		return SourceExecuted
+	case ProvenanceReused:
+		return SourceReused
+	case ProvenanceMixed:
+		return SourceMixed
+	default:
+		return SourceUnknown
+	}
+}
+
+func sanitizeImpactSummary(summary *ImpactSummary) *ImpactSummary {
+	if summary == nil {
+		return nil
+	}
+	out := &ImpactSummary{
+		Ran:    summary.Ran,
+		Reused: summary.Reused,
+		Total:  summary.Total,
+	}
+	if len(summary.Units) > 0 {
+		out.Units = make([]string, len(summary.Units))
+		for i, unit := range summary.Units {
+			out.Units[i] = sanitizeLabel(unit)
+		}
+	}
+	if len(summary.Triggers) > 0 {
+		out.Triggers = make([]string, len(summary.Triggers))
+		for i, trigger := range summary.Triggers {
+			out.Triggers[i] = sanitizeLabel(trigger)
+		}
+	}
+	return out
 }
 
 // Describe classifies a receipt against the current worktree. It never
@@ -206,6 +268,8 @@ func Describe(in ViewInput) View {
 		CurrentTree:   shortHash(in.CurrentTree),
 		VerifiedAt:    safeTimestamp(in.VerifiedAt),
 		ConfigCommand: sanitizeCommand(in.ConfigCommand),
+		BaselineTree:  shortHash(in.BaselineTree),
+		ImpactSummary: sanitizeImpactSummary(in.ImpactSummary),
 	}
 	if !in.HasReceipt || in.TreeHash == "" {
 		view.Scope, view.ScopeLabel = ScopeUnknown, "unknown"
@@ -217,9 +281,9 @@ func Describe(in ViewInput) View {
 		return view
 	}
 	view.Scope, view.ScopeLabel = scopeOf(in.Target)
+	view.Source = sourceOf(in.Source)
 	if !in.CurrentTreeKnown || view.CurrentTree == "" || view.CurrentTree == "unknown" || view.TreeHash == "unknown" {
 		view.Status = StatusUnknown
-		view.Source = SourceUnknown
 		view.Command = "unknown"
 		view.StopEvidence = "unknown — current or recorded tree hash is unavailable or invalid"
 		view.AcceptanceNote = "unknown — current or recorded tree hash is unavailable or invalid"
@@ -237,7 +301,6 @@ func Describe(in ViewInput) View {
 			in.LastPassVerifiedAt == in.VerifiedAt
 		view.StopEvidence = "matches the current tree — this is receipt evidence only, not a Stop pass"
 	case StatusExpired:
-		view.Source = SourceUnknown
 		view.StopEvidence = "expired — the worktree changed after this receipt was recorded; run bare `dfs-cli run` to re-verify"
 	}
 	if view.Scope == ScopeAcceptance && in.AcceptanceKeyMatches {
@@ -262,6 +325,8 @@ func (v View) scopeText() string {
 		return "full (all)"
 	case ScopeScoped:
 		return "scoped (" + v.ScopeLabel + ") — partial, not the full suite"
+	case ScopeImpact:
+		return "impact (" + v.ScopeLabel + ") — partial, not the full suite"
 	case ScopeAcceptance:
 		return "independent acceptance (acceptance)"
 	default:
@@ -283,6 +348,14 @@ func (v View) statusText() string {
 }
 
 func (v View) sourceText() string {
+	switch v.Source {
+	case SourceExecuted:
+		return "executed — tests ran directly for this receipt"
+	case SourceReused:
+		return "reused — satisfied from matching verified cache"
+	case SourceMixed:
+		return "mixed — affected units executed; unchanged units reused from baseline"
+	}
 	if v.CacheRecordMatches {
 		return "unknown — matching last-pass metadata; execution and reuse cannot be distinguished"
 	}
@@ -302,9 +375,22 @@ func (v View) RenderText() string {
 	if v.TreeHash != "" {
 		b.WriteString("receipt tree: " + v.TreeHash + "\n")
 	}
+	if v.BaselineTree != "" {
+		b.WriteString("baseline tree: " + v.BaselineTree + "\n")
+	}
 	b.WriteString("status: " + v.statusText() + "\n")
 	b.WriteString("verified at: " + v.VerifiedAt + "\n")
 	b.WriteString("source: " + v.sourceText() + "\n")
+	if v.ImpactSummary != nil {
+		s := v.ImpactSummary
+		fmt.Fprintf(&b, "impact summary: ran=%d reused=%d total=%d\n", s.Ran, s.Reused, s.Total)
+		if len(s.Units) > 0 {
+			b.WriteString("impact units: " + strings.Join(s.Units, ", ") + "\n")
+		}
+		if len(s.Triggers) > 0 {
+			b.WriteString("impact triggers: " + strings.Join(s.Triggers, ", ") + "\n")
+		}
+	}
 	if v.CommandKnown {
 		b.WriteString("command: " + v.Command + " (verified by acceptance key)\n")
 	} else {
@@ -348,9 +434,19 @@ func (v View) RenderMarkdown() string {
 	if v.TreeHash != "" {
 		row("receipt tree", v.TreeHash)
 	}
+	if v.BaselineTree != "" {
+		row("baseline tree", v.BaselineTree)
+	}
 	row("status", v.statusText())
 	row("verified at", v.VerifiedAt)
 	row("source", v.sourceText())
+	if v.ImpactSummary != nil {
+		s := v.ImpactSummary
+		row("impact summary", fmt.Sprintf("ran=%d reused=%d total=%d", s.Ran, s.Reused, s.Total))
+		if len(s.Units) > 0 || len(s.Triggers) > 0 {
+			row("impact details", fmt.Sprintf("%d unit(s), %d trigger(s) (names omitted)", len(s.Units), len(s.Triggers)))
+		}
+	}
 	if v.CommandKnown {
 		row("command", "verified by acceptance key (arguments omitted)")
 	} else {
