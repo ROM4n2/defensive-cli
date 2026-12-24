@@ -170,7 +170,7 @@ def clis(oracle_python: pathlib.Path, go_binary: pathlib.Path) -> dict[str, list
 
 @pytest.fixture
 def call(clis: dict[str, list[str]], tmp_path: pathlib.Path):
-    env = {k: v for k, v in _strip_pythonpath(_isolated_git_env()).items() if k.upper() not in ("CI", "GITHUB_ACTIONS", "TF_BUILD", "BUILD_BUILDID")}
+    env = _strip_pythonpath(_isolated_git_env())
     # Pin core.quotePath=false as a user-level Git setting for both CLIs so Unicode
     # paths exercise product logic rather than ambient global config differences.
     gitconfig = _write(tmp_path / ".test-gitconfig", "[core]\n\tquotePath = false\n")
@@ -178,11 +178,12 @@ def call(clis: dict[str, list[str]], tmp_path: pathlib.Path):
     env["PATH"] = str(_pytest_bin_dir()) + os.pathsep + env.get("PATH", "")
     env["PYTHONDONTWRITEBYTECODE"] = "1"
 
-    def _call(kind: str, args: list[str], *, cwd: pathlib.Path | None = None):
+    def _call(kind: str, args: list[str], *, cwd: pathlib.Path | None = None, unset: tuple[str, ...] = ()):
+        skipped = {name.upper() for name in unset}
         proc = subprocess.run(
             [*clis[kind], *args],
             cwd=str(cwd or tmp_path),
-            env=env,
+            env={k: v for k, v in env.items() if k.upper() not in skipped},
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -956,8 +957,9 @@ def test_scoped_receipt_is_accepted_by_go_and_oracle_stop(call, tmp_path: pathli
     exclude = git_dir(repo) / "info" / "exclude"
     exclude.write_text(exclude.read_text(encoding="utf-8") + "/.dfs.toml\n", encoding="utf-8", newline="\n")
     _write(repo / ".dfs.toml", '[tests]\ncommand = ["git", "--version"]\n[tests.scopes]\n[[tests.scopes.rules]]\nname = "frontend"\npaths = ["frontend/**"]\ncommand = ["git", "--version"]\n')
+    base = _run(repo, "go", call); assert base[0] == 0 and "verified: all" in base[1], base
     _write(repo / "frontend" / "app.py", "VALUE = 2\n")
-    rc, out, err = _run(repo, "go", call)
+    rc, out, err = call("go", ["-C", str(repo), "run"], unset=("CI", "GITHUB_ACTIONS", "TF_BUILD", "BUILD_BUILDID"))
     tree = worktree_tree_hash(repo)
     state = read_state(repo)
     assert rc == 0 and f"verified: scoped:frontend @ tree {tree[:10]}" in out and (state["schema_version"], state["target"], state["tree_hash"]) == ("1", "scoped:frontend", tree), (out, err)

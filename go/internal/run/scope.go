@@ -13,6 +13,7 @@ import (
 	"github.com/ROM4n2/defensive-cli/go/internal/process"
 	"github.com/ROM4n2/defensive-cli/go/internal/receipt"
 	"github.com/ROM4n2/defensive-cli/go/internal/reuse"
+	"github.com/ROM4n2/defensive-cli/go/internal/storage"
 	"github.com/ROM4n2/defensive-cli/go/internal/testplan"
 )
 
@@ -29,16 +30,44 @@ func scopeRulesFromConfig(rules []config.ScopeRule) []testplan.ScopeRule {
 	return converted
 }
 
+func scopeBaselineReason(previous storage.Record) string {
+	if previous.TreeHash == "" {
+		return "no verified receipt to scope from"
+	}
+	if previous.Target != "all" && !strings.HasPrefix(previous.Target, "scoped:") {
+		return fmt.Sprintf("previous receipt target %q is not all or scoped", previous.Target)
+	}
+	return ""
+}
+
 // runScoped handles opt-in scoped runs. It returns handled=false whenever scopes
-// are inactive or must fail closed to the existing full-suite path.
-func runScoped(ctx context.Context, options Options, root string, cfg config.Config, initialTree string, timeout time.Duration, deadline time.Time) (Result, bool) {
-	if !cfg.Scopes.Configured || options.Acceptance || options.Target != nil || options.Fresh || len(cfg.FastCommand) > 0 {
-		return Result{}, false
+// are inactive or must fail closed to the existing full-suite path, along with a
+// one-line fallback reason for the interaction layer.
+func runScoped(ctx context.Context, options Options, root string, cfg config.Config, initialTree string, timeout time.Duration, deadline time.Time) (Result, bool, string) {
+	if !cfg.Scopes.Configured {
+		return Result{}, false, ""
+	}
+	if options.Acceptance || options.Target != nil || len(cfg.FastCommand) > 0 {
+		return Result{}, false, ""
+	}
+	if options.Fresh {
+		return Result{}, false, "fresh run bypasses scoped selection"
 	}
 	if reuse.DisabledByCI(os.Environ()) {
-		return Result{}, false
+		return Result{}, false, "CI environment disables scoped selection"
 	}
-	paths, ok := git.ChangedPathsWithRenames(root)
+	gitDir, ok := git.Dir(root)
+	if !ok {
+		return Result{}, false, "cannot resolve the git directory for the scoped baseline"
+	}
+	previous := storage.Load(storage.StatePath(gitDir))
+	if reason := scopeBaselineReason(previous); reason != "" {
+		return Result{}, false, reason
+	}
+	paths, ok := git.DiffTreePaths(root, previous.TreeHash, initialTree)
+	if !ok {
+		return Result{}, false, "cannot diff the previous receipt tree against the worktree"
+	}
 	decision := testplan.SelectScopes(testplan.ScopeInput{
 		Configured:   true,
 		AllowNoTests: cfg.Scopes.AllowNoTests,
@@ -46,10 +75,14 @@ func runScoped(ctx context.Context, options Options, root string, cfg config.Con
 		SharedPaths:  append([]string(nil), cfg.Scopes.SharedPaths...),
 		Rules:        scopeRulesFromConfig(cfg.Scopes.Rules),
 		Changes:      paths,
-		ChangeOK:     ok,
+		ChangeOK:     true,
 	})
 	if !decision.Active || decision.Fallback {
-		return Result{}, false
+		reason := decision.FallbackReason
+		if reason == "" {
+			reason = "scoped selection is inactive"
+		}
+		return Result{}, false, reason
 	}
 
 	invocations := make([]invocation, 0, len(decision.Required))
@@ -63,7 +96,7 @@ func runScoped(ctx context.Context, options Options, root string, cfg config.Con
 	if len(invocations) > 0 {
 		results, failure := executeInvocations(ctx, root, invocations, timeout, deadline, options)
 		if failure != nil {
-			return *failure, true
+			return *failure, true, ""
 		}
 		var exitCode int
 		var failedScope string
@@ -76,7 +109,7 @@ func runScoped(ctx context.Context, options Options, root string, cfg config.Con
 					combined,
 					fmt.Sprintf("run: zero test cases executed — %s.", emptyReason),
 					"point the scoped command at real tests; an empty run is not a pass.",
-				), true
+				), true, ""
 			}
 		}
 		if exitCode != 0 {
@@ -84,7 +117,7 @@ func runScoped(ctx context.Context, options Options, root string, cfg config.Con
 			if failedScope != "" {
 				reason = fmt.Sprintf("run: scoped suite '%s' exited %d.", failedScope, exitCode)
 			}
-			return blockedWithTail(combined, reason, "fix the failure above, then re-run `dfs-cli run`."), true
+			return blockedWithTail(combined, reason, "fix the failure above, then re-run `dfs-cli run`."), true, ""
 		}
 	}
 
@@ -94,7 +127,7 @@ func runScoped(ctx context.Context, options Options, root string, cfg config.Con
 			combined,
 			"run: cannot compute the worktree tree hash.",
 			"check that `git add -A` / `git write-tree` work in this repo.",
-		), true
+		), true, ""
 	}
 	verdict := receipt.Decide(0, "", false, initialTree, finalTree)
 	switch verdict.Kind {
@@ -103,17 +136,17 @@ func runScoped(ctx context.Context, options Options, root string, cfg config.Con
 			combined,
 			"run: worktree changed while tests were running; no new receipt was issued.",
 			"stop concurrent edits or tracked output writes, then re-run `dfs-cli run`.",
-		), true
+		), true, ""
 	case receipt.VerdictRecordPass:
 		target := decision.Label
 		if _, failure := recordPass(root, initialTree, target, "", combined, nowUTC()); failure != nil {
-			return *failure, true
+			return *failure, true, ""
 		}
 		return Result{
 			ExitCode: 0, Kind: KindVerified, Tail: combined, Scope: target, TreeHash: initialTree,
-		}, true
+		}, true, ""
 	default:
-		return blockedWithTail(combined, "run: unexpected receipt verdict.", "re-run `dfs-cli run`."), true
+		return blockedWithTail(combined, "run: unexpected receipt verdict.", "re-run `dfs-cli run`."), true, ""
 	}
 }
 

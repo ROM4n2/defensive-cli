@@ -43,6 +43,13 @@ func scopedGit(t *testing.T, repo string, args ...string) {
 	}
 }
 
+func scopedCommitPaths(t *testing.T, repo string, paths ...string) {
+	t.Helper()
+	scopedGit(t, repo, append([]string{"add"}, paths...)...)
+	scopedGit(t, repo, "-c", "user.name=Scoped Test", "-c", "user.email=scoped@example.invalid",
+		"-c", "commit.gpgsign=false", "commit", "-q", "-m", "update scoped paths")
+}
+
 func prepareScopedRepo(t *testing.T, tomlBody string, files map[string]string) string {
 	t.Helper()
 	repo := initTestRepo(t)
@@ -79,13 +86,54 @@ func scopedRecordedArgvs(t *testing.T, path string) [][]string {
 	return recorded
 }
 
-func scopedReceipt(t *testing.T, repo string) storage.Record {
+func scopedResetLog(t *testing.T, path string) {
+	t.Helper()
+	if err := os.WriteFile(path, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func scopedReceiptPath(t *testing.T, repo string) string {
 	t.Helper()
 	gitDir, ok := git.Dir(repo)
 	if !ok {
 		t.Fatal("cannot resolve git dir")
 	}
-	return storage.Load(filepath.Join(gitDir, storage.StateFileName))
+	return filepath.Join(gitDir, storage.StateFileName)
+}
+
+func scopedReceipt(t *testing.T, repo string) storage.Record {
+	t.Helper()
+	return storage.Load(scopedReceiptPath(t, repo))
+}
+
+func scopedStateBytes(t *testing.T, repo string) []byte {
+	t.Helper()
+	body, err := os.ReadFile(scopedReceiptPath(t, repo))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return body
+}
+
+func scopedSaveReceipt(t *testing.T, repo string, record storage.Record) {
+	t.Helper()
+	if err := storage.Save(scopedReceiptPath(t, repo), record); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func scopedBaselineAll(t *testing.T, repo string) storage.Record {
+	t.Helper()
+	result := Run(Options{ExplicitCwd: repo})
+	if result.Kind != KindVerified || result.ExitCode != 0 || result.Scope != "all" {
+		t.Fatalf("baseline full run = %+v, want verified/all", result)
+	}
+	record := scopedReceipt(t, repo)
+	if record.Target != "all" || record.TreeHash == "" {
+		t.Fatalf("baseline receipt = %+v", record)
+	}
+	return record
 }
 
 func scopedTOML(stub, body string) string {
@@ -114,6 +162,33 @@ func scopedRulesTOML(stub string) string {
 	return scopedTOML(stub, fmt.Sprintf(scopedRulesBody, tomlArray(stub, "--frontend"), tomlArray(stub, "--backend")))
 }
 
+func TestScopedRunRequiresVerifiedReceiptBaseline(t *testing.T) {
+	clearScopedCIEnv(t)
+	stub := buildEngineStub(t)
+	argvLog := filepath.Join(t.TempDir(), "argv.log")
+	t.Setenv("DFS_ENGINE_STUB_ARGV_LOG", argvLog)
+	t.Setenv("DFS_ENGINE_STUB_ARGV", "")
+
+	repo := prepareScopedRepo(t, scopedRulesTOML(stub), map[string]string{
+		"frontend/app.ts": "export const a = 1\n",
+	})
+	scopedWrite(t, repo, "frontend/app.ts", "export const a = 2\n")
+
+	result := Run(Options{ExplicitCwd: repo})
+	if result.Kind != KindVerified || result.Scope != "all" {
+		t.Fatalf("no-receipt run = %+v, want verified/all", result)
+	}
+	if !strings.Contains(result.Notice, "no verified receipt") {
+		t.Fatalf("fallback notice = %q", result.Notice)
+	}
+	if got := scopedRecordedArgvs(t, argvLog); !reflect.DeepEqual(got, [][]string{{"--full"}}) {
+		t.Fatalf("argv = %v, want full", got)
+	}
+	if state := scopedReceipt(t, repo); state.Target != "all" {
+		t.Fatalf("receipt = %+v", state)
+	}
+}
+
 func TestScopedRunExecutesOnlyMatchingSuiteAndRecordsHonestReceipt(t *testing.T) {
 	clearScopedCIEnv(t)
 	stub := buildEngineStub(t)
@@ -125,11 +200,16 @@ func TestScopedRunExecutesOnlyMatchingSuiteAndRecordsHonestReceipt(t *testing.T)
 		"frontend/app.ts": "export const a = 1\n",
 		"backend/app.go":  "package backend\n",
 	})
+	scopedBaselineAll(t, repo)
+	scopedResetLog(t, argvLog)
 	scopedWrite(t, repo, "frontend/app.ts", "export const a = 2\n")
 
 	result := Run(Options{ExplicitCwd: repo})
 	if result.Kind != KindVerified || result.ExitCode != 0 || result.Scope != "scoped:frontend" {
 		t.Fatalf("scoped run = %+v, want verified/scoped:frontend", result)
+	}
+	if result.Notice != "" {
+		t.Fatalf("scoped run must not report fallback: %q", result.Notice)
 	}
 	if got := scopedRecordedArgvs(t, argvLog); !reflect.DeepEqual(got, [][]string{{"--frontend"}}) {
 		t.Fatalf("recorded argv = %v, want only frontend", got)
@@ -139,18 +219,18 @@ func TestScopedRunExecutesOnlyMatchingSuiteAndRecordsHonestReceipt(t *testing.T)
 		t.Fatalf("scoped receipt = %+v, result tree=%s", state, result.TreeHash)
 	}
 
-	// A clean tree is not scoped confirmation: it falls back to the full suite.
-	if err := os.WriteFile(argvLog, nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	scopedGit(t, repo, "-c", "user.name=Scoped Test", "-c", "user.email=scoped@example.invalid",
-		"-c", "commit.gpgsign=false", "commit", "-q", "-am", "commit frontend change")
+	// Committing the same content keeps the tree identical to the receipt: full fallback.
+	scopedResetLog(t, argvLog)
+	scopedCommitPaths(t, repo, "frontend/app.ts")
 	clean := Run(Options{ExplicitCwd: repo})
 	if clean.Kind != KindVerified || clean.Scope != "all" {
-		t.Fatalf("clean tree run = %+v, want verified/all", clean)
+		t.Fatalf("unchanged tree run = %+v, want verified/all", clean)
+	}
+	if !strings.Contains(clean.Notice, "no changed paths") {
+		t.Fatalf("unchanged fallback notice = %q", clean.Notice)
 	}
 	if got := scopedRecordedArgvs(t, argvLog); !reflect.DeepEqual(got, [][]string{{"--full"}}) {
-		t.Fatalf("clean tree argv = %v, want full", got)
+		t.Fatalf("unchanged argv = %v, want full", got)
 	}
 }
 
@@ -176,6 +256,8 @@ command = %s
 		"frontend/app.ts": "export const a = 1\n",
 		"docs/guide.md":   "# Guide\n",
 	})
+	scopedBaselineAll(t, repo)
+	scopedResetLog(t, argvLog)
 	scopedWrite(t, repo, "docs/guide.md", "# Updated guide\n")
 	scopedWrite(t, repo, "frontend/app.ts", "export const a = 2\n")
 
@@ -212,6 +294,8 @@ command = %s
 		"docs/guide.md":  "# Guide\n",
 		"backend/app.go": "package backend\n",
 	})
+	scopedBaselineAll(t, repo)
+	scopedResetLog(t, argvLog)
 	scopedWrite(t, repo, "docs/guide.md", "# Updated guide\n")
 
 	result := Run(Options{ExplicitCwd: repo})
@@ -233,6 +317,9 @@ command = %s
 	if fallback.Kind != KindVerified || fallback.Scope != "all" {
 		t.Fatalf("uncovered fallback = %+v", fallback)
 	}
+	if !strings.Contains(fallback.Notice, "unmatched changed path: extra.go") {
+		t.Fatalf("uncovered fallback notice = %q", fallback.Notice)
+	}
 	if got := scopedRecordedArgvs(t, argvLog); !reflect.DeepEqual(got, [][]string{{"--full"}}) {
 		t.Fatalf("fallback argv = %v, want full", got)
 	}
@@ -253,11 +340,16 @@ func TestScopedRunFailsClosedOnSharedAndConfirmationErrors(t *testing.T) {
 		repo := prepareScopedRepo(t, tomlBody, map[string]string{
 			"frontend/app.ts": "export const a = 1\n",
 		})
+		scopedBaselineAll(t, repo)
+		scopedResetLog(t, argvLog)
 		scopedWrite(t, repo, "frontend/app.ts", "export const a = 2\n")
 		scopedWrite(t, repo, ".dfs.toml", tomlBody+"\n# touched shared config\n")
 		result := Run(Options{ExplicitCwd: repo})
 		if result.Kind != KindVerified || result.Scope != "all" {
 			t.Fatalf("shared config fallback = %+v", result)
+		}
+		if !strings.Contains(result.Notice, "shared path changed: .dfs.toml") {
+			t.Fatalf("shared config notice = %q", result.Notice)
 		}
 		if got := scopedRecordedArgvs(t, argvLog); !reflect.DeepEqual(got, [][]string{{"--full"}}) {
 			t.Fatalf("shared config argv = %v", got)
@@ -270,11 +362,16 @@ func TestScopedRunFailsClosedOnSharedAndConfirmationErrors(t *testing.T) {
 		repo := prepareScopedRepo(t, scopedRulesTOML(stub), map[string]string{
 			"frontend/app.ts": "export const a = 1\n",
 		})
+		scopedBaselineAll(t, repo)
+		scopedResetLog(t, argvLog)
 		scopedWrite(t, repo, "frontend/app.ts", "export const a = 2\n")
 		scopedWrite(t, repo, "tools/script.sh", "#!/bin/sh\n")
 		result := Run(Options{ExplicitCwd: repo})
 		if result.Kind != KindVerified || result.Scope != "all" {
 			t.Fatalf("unmatched fallback = %+v", result)
+		}
+		if !strings.Contains(result.Notice, "unmatched changed path: tools/script.sh") {
+			t.Fatalf("unmatched notice = %q", result.Notice)
 		}
 	})
 
@@ -287,6 +384,9 @@ func TestScopedRunFailsClosedOnSharedAndConfirmationErrors(t *testing.T) {
 		result := Run(Options{ExplicitCwd: repo})
 		if result.Kind != KindVerified || result.Scope != "all" {
 			t.Fatalf("missing HEAD fallback = %+v", result)
+		}
+		if !strings.Contains(result.Notice, "no verified receipt") {
+			t.Fatalf("missing HEAD notice = %q", result.Notice)
 		}
 		if got := scopedRecordedArgvs(t, argvLog); !reflect.DeepEqual(got, [][]string{{"--full"}}) {
 			t.Fatalf("missing HEAD argv = %v", got)
@@ -317,6 +417,8 @@ acceptance_command = %s
 		repo := prepareScopedRepo(t, tomlBody, map[string]string{
 			"frontend/app.ts": "export const a = 1\n",
 		})
+		scopedBaselineAll(t, repo)
+		scopedResetLog(t, argvLog)
 		scopedWrite(t, repo, "frontend/app.ts", "export const a = 2\n")
 		return repo
 	}
@@ -327,6 +429,9 @@ acceptance_command = %s
 		result := Run(Options{ExplicitCwd: repo, Fresh: true})
 		if result.Kind != KindVerified || result.Scope != "all" {
 			t.Fatalf("fresh run = %+v", result)
+		}
+		if !strings.Contains(result.Notice, "fresh") {
+			t.Fatalf("fresh notice = %q", result.Notice)
 		}
 		if got := scopedRecordedArgvs(t, argvLog); !reflect.DeepEqual(got, [][]string{{"--full"}}) {
 			t.Fatalf("fresh argv = %v", got)
@@ -340,7 +445,7 @@ acceptance_command = %s
 		argvLog := filepath.Join(t.TempDir(), "argv.log")
 		repo := newRepo(t, argvLog)
 		result := Run(Options{ExplicitCwd: repo, Acceptance: true})
-		if result.Kind != KindVerifiedRepository || result.Scope != "acceptance" {
+		if result.Kind != KindVerifiedRepository || result.Scope != "acceptance" || result.Notice != "" {
 			t.Fatalf("acceptance run = %+v", result)
 		}
 		if got := scopedRecordedArgvs(t, argvLog); !reflect.DeepEqual(got, [][]string{{"--acceptance"}}) {
@@ -356,7 +461,7 @@ acceptance_command = %s
 		repo := newRepo(t, argvLog)
 		target := "frontend/app.ts"
 		result := Run(Options{ExplicitCwd: repo, Target: &target})
-		if result.Kind != KindTargeted || result.Scope != "frontend/app.ts" {
+		if result.Kind != KindTargeted || result.Scope != "frontend/app.ts" || result.Notice != "" {
 			t.Fatalf("targeted run = %+v", result)
 		}
 		got := scopedRecordedArgvs(t, argvLog)
@@ -374,6 +479,9 @@ acceptance_command = %s
 			if result.Kind != KindVerified || result.Scope != "all" {
 				t.Fatalf("%s run = %+v", envVar, result)
 			}
+			if !strings.Contains(result.Notice, "CI") {
+				t.Fatalf("%s notice = %q", envVar, result.Notice)
+			}
 			if got := scopedRecordedArgvs(t, argvLog); !reflect.DeepEqual(got, [][]string{{"--full"}}) {
 				t.Fatalf("%s argv = %v", envVar, got)
 			}
@@ -381,7 +489,7 @@ acceptance_command = %s
 	}
 }
 
-func TestScopedRunZeroTestsBlocksWithoutReceipt(t *testing.T) {
+func TestScopedRunZeroTestsBlocksAndPreservesBaselineReceipt(t *testing.T) {
 	clearScopedCIEnv(t)
 	stub := buildEngineStub(t)
 	body, err := os.ReadFile(stub)
@@ -397,7 +505,6 @@ func TestScopedRunZeroTestsBlocksWithoutReceipt(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("DFS_ENGINE_STUB_ARGV", "")
-	t.Setenv("DFS_ENGINE_STUB_OUTPUT", "no tests ran in 0.01s\n")
 
 	tomlBody := scopedTOML(stub, fmt.Sprintf(`
 [[tests.scopes.rules]]
@@ -408,6 +515,9 @@ command = %s
 	repo := prepareScopedRepo(t, tomlBody, map[string]string{
 		"frontend/app.ts": "export const a = 1\n",
 	})
+	scopedBaselineAll(t, repo)
+	before := scopedStateBytes(t, repo)
+	t.Setenv("DFS_ENGINE_STUB_OUTPUT", "no tests ran in 0.01s\n")
 	scopedWrite(t, repo, "frontend/app.ts", "export const a = 2\n")
 
 	result := Run(Options{ExplicitCwd: repo})
@@ -417,20 +527,24 @@ command = %s
 	if !strings.Contains(result.Action, "an empty run is not a pass") {
 		t.Fatalf("zero-test action = %q", result.Action)
 	}
-	assertNoReceipt(t, repo)
+	if string(scopedStateBytes(t, repo)) != string(before) {
+		t.Fatal("failed scoped run must not overwrite the baseline receipt")
+	}
 }
 
-func TestScopedRunMidRunMutationBlocksWithoutReceipt(t *testing.T) {
+func TestScopedRunMidRunMutationBlocksAndPreservesBaselineReceipt(t *testing.T) {
 	clearScopedCIEnv(t)
 	stub := buildEngineStub(t)
-	counter := filepath.Join(t.TempDir(), "counter.txt")
 	t.Setenv("DFS_ENGINE_STUB_ARGV", "")
-	t.Setenv("DFS_ENGINE_STUB_COUNTER", counter)
-	t.Setenv("DFS_ENGINE_STUB_SLEEP", "1s")
 
 	repo := prepareScopedRepo(t, scopedRulesTOML(stub), map[string]string{
 		"frontend/app.ts": "export const a = 1\n",
 	})
+	scopedBaselineAll(t, repo)
+	before := scopedStateBytes(t, repo)
+	counter := filepath.Join(t.TempDir(), "counter.txt")
+	t.Setenv("DFS_ENGINE_STUB_COUNTER", counter)
+	t.Setenv("DFS_ENGINE_STUB_SLEEP", "1s")
 	scopedWrite(t, repo, "frontend/app.ts", "export const a = 2\n")
 
 	done := make(chan Result, 1)
@@ -457,7 +571,9 @@ func TestScopedRunMidRunMutationBlocksWithoutReceipt(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("scoped run did not return after mid-run mutation")
 	}
-	assertNoReceipt(t, repo)
+	if string(scopedStateBytes(t, repo)) != string(before) {
+		t.Fatal("mid-run mutation must not overwrite the baseline receipt")
+	}
 }
 
 func TestScopedRunIgnoresExcludedHostTaskArtifacts(t *testing.T) {
@@ -485,6 +601,8 @@ func TestScopedRunIgnoresExcludedHostTaskArtifacts(t *testing.T) {
 	if err := excludeInfo.Close(); err != nil {
 		t.Fatal(err)
 	}
+	scopedBaselineAll(t, repo)
+	scopedResetLog(t, argvLog)
 	scopedWrite(t, repo, ".pi/tasks/session-1/task.output", "host task log\n")
 	scopedWrite(t, repo, "frontend/app.ts", "export const a = 2\n")
 
@@ -497,20 +615,170 @@ func TestScopedRunIgnoresExcludedHostTaskArtifacts(t *testing.T) {
 	}
 }
 
-func TestScopedRunCommandFailureBlocksWithoutReceipt(t *testing.T) {
+func TestScopedRunCommandFailureBlocksAndPreservesBaselineReceipt(t *testing.T) {
 	clearScopedCIEnv(t)
 	stub := buildEngineStub(t)
 	t.Setenv("DFS_ENGINE_STUB_ARGV", "")
-	t.Setenv("DFS_ENGINE_STUB_EXIT", "2")
 
 	repo := prepareScopedRepo(t, scopedRulesTOML(stub), map[string]string{
 		"frontend/app.ts": "export const a = 1\n",
 	})
+	scopedBaselineAll(t, repo)
+	before := scopedStateBytes(t, repo)
+	t.Setenv("DFS_ENGINE_STUB_EXIT", "2")
 	scopedWrite(t, repo, "frontend/app.ts", "export const a = 2\n")
 
 	result := Run(Options{ExplicitCwd: repo})
 	if result.Kind != KindBlocked || !strings.Contains(result.Reason, "scoped suite 'frontend' exited 2") {
 		t.Fatalf("failing scoped run = %+v", result)
 	}
-	assertNoReceipt(t, repo)
+	if string(scopedStateBytes(t, repo)) != string(before) {
+		t.Fatal("failed scoped run must not overwrite the baseline receipt")
+	}
+}
+
+func TestScopedRunRegressionCommittedUntestedCoreThenDocsFallsBack(t *testing.T) {
+	clearScopedCIEnv(t)
+	stub := buildEngineStub(t)
+	argvLog := filepath.Join(t.TempDir(), "argv.log")
+	t.Setenv("DFS_ENGINE_STUB_ARGV_LOG", argvLog)
+	t.Setenv("DFS_ENGINE_STUB_ARGV", "")
+
+	repo := prepareScopedRepo(t, scopedTOML(stub, fmt.Sprintf(`
+allow_no_tests = true
+no_test_paths = ["docs/**", "README.md"]
+
+[[tests.scopes.rules]]
+name = "backend"
+paths = ["backend/**"]
+command = %s
+`, tomlArray(stub, "--backend"))), map[string]string{
+		"README.md":      "# Repo\n",
+		"docs/guide.md":  "# Guide\n",
+		"backend/app.go": "package backend\n",
+	})
+	scopedBaselineAll(t, repo)
+	scopedWrite(t, repo, "core/lib.go", "package core\n")
+	scopedCommitPaths(t, repo, "core/lib.go")
+	scopedWrite(t, repo, "docs/guide.md", "# Updated guide\n")
+	scopedResetLog(t, argvLog)
+
+	result := Run(Options{ExplicitCwd: repo})
+	if result.Kind != KindVerified || result.Scope != "all" {
+		t.Fatalf("committed untested core must fall back to all: %+v", result)
+	}
+	if !strings.Contains(result.Notice, "unmatched changed path: core/lib.go") {
+		t.Fatalf("fallback notice = %q", result.Notice)
+	}
+	if got := scopedRecordedArgvs(t, argvLog); !reflect.DeepEqual(got, [][]string{{"--full"}}) {
+		t.Fatalf("fallback argv = %v, want full", got)
+	}
+	if state := scopedReceipt(t, repo); state.Target != "all" {
+		t.Fatalf("fallback receipt = %+v", state)
+	}
+}
+
+func TestScopedRunRegressionInvalidReceiptBaselinesFallBack(t *testing.T) {
+	clearScopedCIEnv(t)
+	stub := buildEngineStub(t)
+	t.Setenv("DFS_ENGINE_STUB_ARGV", "")
+
+	for _, target := range []string{"frontend/app.ts", "acceptance", "fast", "./..."} {
+		t.Run("other-target-"+target, func(t *testing.T) {
+			argvLog := filepath.Join(t.TempDir(), "argv.log")
+			t.Setenv("DFS_ENGINE_STUB_ARGV_LOG", argvLog)
+			repo := prepareScopedRepo(t, scopedRulesTOML(stub), map[string]string{
+				"frontend/app.ts": "export const a = 1\n",
+			})
+			scopedWrite(t, repo, "frontend/app.ts", "export const a = 2\n")
+			tree, ok := git.WorktreeTreeHash(repo)
+			if !ok {
+				t.Fatal("cannot compute tree hash")
+			}
+			scopedSaveReceipt(t, repo, storage.Record{
+				TreeHash: tree, Target: target, VerifiedAt: "2026-12-24T00:00:00+00:00",
+			})
+
+			result := Run(Options{ExplicitCwd: repo})
+			if result.Kind != KindVerified || result.Scope != "all" {
+				t.Fatalf("incompatible receipt target must fall back: %+v", result)
+			}
+			if !strings.Contains(result.Notice, "previous receipt target") {
+				t.Fatalf("notice = %q", result.Notice)
+			}
+			if got := scopedRecordedArgvs(t, argvLog); !reflect.DeepEqual(got, [][]string{{"--full"}}) {
+				t.Fatalf("argv = %v, want full", got)
+			}
+		})
+	}
+
+	t.Run("forged-tree", func(t *testing.T) {
+		argvLog := filepath.Join(t.TempDir(), "argv.log")
+		t.Setenv("DFS_ENGINE_STUB_ARGV_LOG", argvLog)
+		repo := prepareScopedRepo(t, scopedRulesTOML(stub), map[string]string{
+			"frontend/app.ts": "export const a = 1\n",
+		})
+		scopedWrite(t, repo, "frontend/app.ts", "export const a = 2\n")
+		scopedSaveReceipt(t, repo, storage.Record{
+			TreeHash: strings.Repeat("a", 40), Target: "all", VerifiedAt: "2026-12-24T00:00:00+00:00",
+		})
+
+		result := Run(Options{ExplicitCwd: repo})
+		if result.Kind != KindVerified || result.Scope != "all" {
+			t.Fatalf("forged tree must fall back: %+v", result)
+		}
+		if !strings.Contains(result.Notice, "cannot diff the previous receipt tree") {
+			t.Fatalf("notice = %q", result.Notice)
+		}
+		if got := scopedRecordedArgvs(t, argvLog); !reflect.DeepEqual(got, [][]string{{"--full"}}) {
+			t.Fatalf("argv = %v, want full", got)
+		}
+	})
+}
+
+func TestScopedRunScopedToScopedChain(t *testing.T) {
+	clearScopedCIEnv(t)
+	stub := buildEngineStub(t)
+	argvLog := filepath.Join(t.TempDir(), "argv.log")
+	t.Setenv("DFS_ENGINE_STUB_ARGV_LOG", argvLog)
+	t.Setenv("DFS_ENGINE_STUB_ARGV", "")
+
+	repo := prepareScopedRepo(t, scopedRulesTOML(stub), map[string]string{
+		"frontend/app.ts": "export const a = 1\n",
+		"backend/app.go":  "package backend\n",
+	})
+	scopedBaselineAll(t, repo)
+
+	scopedResetLog(t, argvLog)
+	scopedWrite(t, repo, "frontend/app.ts", "export const a = 2\n")
+	first := Run(Options{ExplicitCwd: repo})
+	if first.Kind != KindVerified || first.Scope != "scoped:frontend" {
+		t.Fatalf("first scoped run = %+v", first)
+	}
+	if got := scopedRecordedArgvs(t, argvLog); !reflect.DeepEqual(got, [][]string{{"--frontend"}}) {
+		t.Fatalf("first argv = %v", got)
+	}
+
+	scopedResetLog(t, argvLog)
+	scopedWrite(t, repo, "backend/app.go", "package backend\n\nfunc Value() int { return 1 }\n")
+	second := Run(Options{ExplicitCwd: repo})
+	if second.Kind != KindVerified || second.Scope != "scoped:backend" {
+		t.Fatalf("second scoped run = %+v", second)
+	}
+	if got := scopedRecordedArgvs(t, argvLog); !reflect.DeepEqual(got, [][]string{{"--backend"}}) {
+		t.Fatalf("second argv = %v", got)
+	}
+
+	scopedResetLog(t, argvLog)
+	scopedWrite(t, repo, "frontend/app.ts", "export const a = 3\n")
+	third := Run(Options{ExplicitCwd: repo})
+	if third.Kind != KindVerified || third.Scope != "scoped:frontend" {
+		t.Fatalf("third scoped run = %+v", third)
+	}
+	if got := scopedRecordedArgvs(t, argvLog); !reflect.DeepEqual(got, [][]string{{"--frontend"}}) {
+		t.Fatalf("third argv = %v", got)
+	}
+	if state := scopedReceipt(t, repo); state.Target != "scoped:frontend" || state.TreeHash != third.TreeHash {
+		t.Fatalf("chained receipt = %+v", state)
+	}
 }
