@@ -4,8 +4,8 @@
 
 **面向 AI 编码代理的轻量渐进式门禁 —— 一扇几乎不消耗模型注意力的隐形安检门**
 
-[![Version](https://img.shields.io/badge/version-v4.5.0-blue?style=flat-square)](https://github.com/ROM4n2/defensive-cli/releases/tag/v4.5.0)
-[![Python](https://img.shields.io/badge/python-3.11%2B%20%7C%20Zero%20External%20Deps-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
+[![Version](https://img.shields.io/badge/version-v5.0.0-blue?style=flat-square)](https://github.com/ROM4n2/defensive-cli/releases/tag/v5.0.0)
+[![Go](https://img.shields.io/badge/go-1.26%2B%20%7C%20Single%20Binary-00ADD8?style=flat-square&logo=go&logoColor=white)](https://go.dev/)
 [![License](https://img.shields.io/badge/license-MIT-green?style=flat-square)](https://opensource.org/licenses/MIT)
 [![Companion](https://img.shields.io/badge/companion-defensive--skills-6e40c9?style=flat-square)](https://github.com/ROM4n2/defensive-skills)
 
@@ -28,7 +28,7 @@
 | **二元退出码** | 全线 `0` 放行 / `1` 阻断，没有需要背诵的退出码表 |
 | **阻断必带现场指令** | 每次阻断输出 `[BLOCK]`（失败原因）+ `[NEXT]`（下一步该执行什么）；达到重试上限时下达停机指令 |
 | **零配置可用** | 无 `.dfs.toml` 时按仓库特征探测引擎（`pytest -q` / `go test ./...` / `npm test`） |
-| **零外部运行时依赖** | 仅 Python 3.11+ 标准库（`tomllib`、`ast`、`subprocess`） |
+| **单二进制零运行时依赖** | Go 编译的原生单文件（Windows x64 / Linux x64），无需安装 Python |
 | **运行态不污染工作区** | 回执写入 `<git-dir>/dfs-state.json`，天然支持多 `git worktree` 并行 |
 | **只读树哈希** | 临时 `GIT_INDEX_FILE` + `git add -A` + `git write-tree`，绝不触碰用户暂存区 |
 
@@ -47,8 +47,12 @@
 ## 快速上手
 
 ```bash
-# 安装（零外部运行时依赖）
-uv tool install git+https://github.com/ROM4n2/defensive-cli
+# 方式 1：从 GitHub Release 下载预编译二进制并校验 SHA256SUMS，放入 PATH（命令名仍为 dfs-cli）
+#   - Linux x64:   dfs-cli-linux-amd64   -> ~/.local/bin/dfs-cli (chmod +x)
+#   - Windows x64: dfs-cli-windows-amd64.exe -> PATH 目录并重命名为 dfs-cli.exe
+#
+# 方式 2：从源码构建（Go 1.26+）
+go install github.com/ROM4n2/defensive-cli/cmd/dfs-cli@v5.0.0
 
 # 挂载 overlay pre-commit 钩子，并打印 Agent Stop 钩子配置
 dfs-cli install
@@ -66,7 +70,9 @@ dfs-cli check --mode pre-commit
 dfs-cli check --mode ci
 ```
 
-`install` **不会**向目标仓库复制任何 Python 脚本：钩子直接调用环境中的 `dfs-cli`。升级 CLI 后，在曾接入旧 Stop 钩子的仓库重跑 `dfs-cli install --agent claude`，即可迁移原有命令；其他钩子和全局设置不变。
+**从 Python v4.5.0 升级 / 回退**：卸载或停用旧 Python `dfs-cli` 并把 v5.0.0 二进制放入 `PATH`；常规 `.dfs.toml`、钩子与 `schema_version = "1"` 回执直接互通。如需回退 `v4.5.0`，冻结 Release 仍常驻可下载；若仓库启用了 `[tests.scopes]`，回退前须先从 `.dfs.toml` 移除该表并提交（`v4.5.0` 会拒绝未知键）。
+
+`install` **不会**向目标仓库复制任何脚本：钩子直接调用 `PATH` 中的 `dfs-cli`。升级 CLI 后，在曾接入旧 Stop 钩子的仓库重跑 `dfs-cli install --agent claude`，即可迁移原有命令；其他钩子和全局设置不变。
 
 **Pi Coding Agent（已验证 1.10.0）**：在仓库执行 `dfs-cli install --agent pi`，在已信任的 Pi 项目重启或 `/reload`。安装只写项目的 `.pi/extensions/dfs-cli.ts` 和本仓库 Git 配置；不改 `~/.pi`，不覆盖同名自定义扩展。扩展文件默认通过 Git 的本地 exclude 忽略。Pi 的 PATH 必须能运行 `dfs-cli`（Windows 使用 `uv tool install` 生成的 `dfs-cli.exe`，不经过 shell 执行 `.cmd`）。
 

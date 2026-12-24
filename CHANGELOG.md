@@ -1,5 +1,30 @@
 # Changelog
 
+## v5.0.0 (2026-12-24)
+
+### Breaking Changes
+
+- **Single Go binary replaces the Python CLI.** `dfs-cli` is now distributed as native Go binaries for Windows x64 (`dfs-cli-windows-amd64.exe`) and Linux x64 (`dfs-cli-linux-amd64`) with `SHA256SUMS` on GitHub Releases. The Go module lives at the repository root (`go.mod`).
+- **Python CLI retired.** Removed `src/`, Python `tests/`, `pyproject.toml`, and `uv.lock`; CI and Release workflows now run on the Go toolchain only. `evals/` (L1/L2) is preserved. Users' Python, Go, and Node project test runtimes continue to be supported as external test engines without requiring Python for `dfs-cli` itself.
+
+### Added
+
+- **Go `check --mode pre-push`:** ported the full pre-push anti-leak scan (batched commit messages, zero-context diffs, parent-tree move exemption, non-blocking stdin pipe handling on Windows/Unix, `--range`, fail-closed `--budget-s`), clearing the final Go `CoverageGaps` entry.
+- **Opt-in fail-closed scoped test selection (`[tests.scopes]`):** declare path-to-command rules (and optional `allow_no_tests = true` + `no_test_paths`) in `.dfs.toml`. Changes are diffed from the previous `all`/`scoped:*` receipt tree via `git diff --name-only -z --no-renames`; any unmatched, shared/root, invalid-baseline, `--fresh`, `--acceptance`, or CI case falls back to the full suite with a `[NOTE]` reason. Passing scoped runs record honest `scoped:<names>` / `scoped:docs-only` receipts.
+- **Bounded CI concurrency:** `check --mode ci` runs its four read-only audit steps with 2-worker bounded parallelism and deterministic slot-ordered output.
+- **Explicit Pi Stop verdict protocol (`dfs-stop/1`):** `--pi-hook` emits structured four-state verdicts (`pass`, `retry`, `blocked`, `unavailable`) so empty/malformed guard outputs never silently pass.
+- **Architecture governance:** added `docs/ARCHITECTURE.md` and ADR-0005 documenting the 4-layer DAG, anti-god-file thresholds, and reuse-first ladder.
+
+### Fixed
+
+- Tracked-but-ignored files are now included in worktree tree-hash snapshots (reading the real index read-only into a throwaway snapshot index).
+- Deterministic `manualDeadline` test triggers eliminate Windows 200ms startup timeout races in `internal/run` and `internal/process`.
+
+### Rollback to v4.5.0
+
+- Frozen Python `v4.5.0` remains available on GitHub Releases as the rollback target. Standard `.dfs.toml` files, hooks, and schema-v1 receipts are bidirectional.
+- **Important:** repositories that enable `[tests.scopes]` must remove that table (and commit `.dfs.toml`) before rolling back, because `v4.5.0` rejects unknown keys under `[tests]`.
+
 ## v4.5.0 (2026-12-21)
 
 ### Added
