@@ -17,7 +17,6 @@ import (
 	"github.com/ROM4n2/defensive-cli/internal/process"
 	"github.com/ROM4n2/defensive-cli/internal/receipt"
 	"github.com/ROM4n2/defensive-cli/internal/reuse"
-	"github.com/ROM4n2/defensive-cli/internal/storage"
 	"github.com/ROM4n2/defensive-cli/internal/testplan"
 )
 
@@ -68,16 +67,17 @@ type ProgressEvent struct {
 }
 
 type Result struct {
-	ExitCode int
-	Kind     Kind
-	Tail     string
-	Scope    string
-	TreeHash string
-	Reason   string
-	Action   string
-	Notice   string
-	Recovery *Recovery
-	LogSpill *LogSpill
+	ExitCode           int
+	Kind               Kind
+	Tail               string
+	Scope              string
+	TreeHash           string
+	Reason             string
+	Action             string
+	Notice             string
+	Recovery           *Recovery
+	LogSpill           *LogSpill
+	preservePriorProof bool
 }
 
 func blocked(reason, action string) Result {
@@ -237,6 +237,11 @@ func Run(options Options) (out Result) {
 		invocations = []invocation{{Argv: plan.Argv}}
 	}
 
+	gitDir, lock, failure := lockRunReceipt(root)
+	if failure != nil {
+		return *failure
+	}
+	defer lock.Close()
 	initialTree, ok := git.WorktreeTreeHash(root)
 	if !ok {
 		return blocked(
@@ -257,6 +262,13 @@ func Run(options Options) (out Result) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	resumeEligible := reuse.ResumeEligible(cfg.Resume, acceptance, options.Target, engineName, plan.Label, len(cfg.FastCommand) > 0)
+	attempt, failure := beginAttempt(gitDir, initialTree, plan.Argv, acceptance)
+	if failure != nil {
+		return *failure
+	}
+	out = blocked("run: interrupted before receipt settlement.", "re-run `dfs-cli run`.")
+	defer func() { finishAttempt(gitDir, attempt, &out) }()
 	if result, handled, fallback := runScoped(ctx, options, root, cfg, initialTree, timeout, deadline); handled {
 		return result
 	} else if fallback != "" {
@@ -272,7 +284,10 @@ func Run(options Options) (out Result) {
 			return result
 		}
 	}
-	if reuse.ResumeEligible(cfg.Resume, acceptance, options.Target, engineName, plan.Label, len(cfg.FastCommand) > 0) {
+	if resumeEligible {
+		if failure := markResumeAttempt(gitDir, &attempt); failure != nil {
+			return *failure
+		}
 		return runWithResume(ctx, root, plan, initialTree, timeout, deadline, engineName, effectiveCommand, changes, options)
 	}
 	results, failure := executeInvocations(ctx, root, invocations, timeout, deadline, options)
@@ -317,7 +332,7 @@ func Run(options Options) (out Result) {
 	verdict := receipt.Decide(0, "", targeted, initialTree, finalTree)
 	switch verdict.Kind {
 	case receipt.VerdictTreeChanged:
-		return blockedWithTail(
+		return changedTreeResult(
 			combined,
 			"run: worktree changed while tests were running; no new receipt was issued.",
 			fmt.Sprintf("stop concurrent edits or tracked output writes, then re-run `%s`.", invocationName),
@@ -405,30 +420,6 @@ func executeInvocations(ctx context.Context, root string, invocations []invocati
 		results = append(results, proc)
 	}
 	return results, nil
-}
-
-func recordPass(root, tree, target, accepted, tail, verifiedAt string) (storage.Record, *Result) {
-	gitDir, ok := git.Dir(root)
-	if !ok {
-		result := blockedWithTail(tail, "run: cannot resolve the git directory.", "run this from inside a Git repository.")
-		return storage.Record{}, &result
-	}
-	statePath := storage.StatePath(gitDir)
-	previous := storage.Load(statePath)
-	proof := receipt.NewPass(tree, target, verifiedAt, accepted, previous.AcceptanceKey)
-	record := storage.Record{
-		TreeHash: proof.TreeHash, Target: proof.Target, VerifiedAt: proof.VerifiedAt,
-		FailCount: proof.FailCount, AcceptanceKey: proof.AcceptanceKey,
-	}
-	if saveErr := storage.Save(statePath, record); saveErr != nil {
-		result := blockedWithTail(
-			tail,
-			"run: could not save the receipt — "+saveErr.Error(),
-			"check permissions on the Git directory, then re-run `dfs-cli run`.",
-		)
-		return storage.Record{}, &result
-	}
-	return record, nil
 }
 
 func timeoutBlocked(combined string, timeout time.Duration, cleanupErr error) Result {

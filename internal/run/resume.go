@@ -484,7 +484,7 @@ func runWithResume(ctx context.Context, root string, plan testplan.Plan, initial
 		if extra := progress.degradedReason(); extra != "" {
 			reason += extra
 		}
-		result := blockedWithTail(
+		result := changedTreeResult(
 			combined, reason,
 			fmt.Sprintf("stop concurrent edits or tracked output writes, then re-run `%s`.", invocationName),
 		)

@@ -429,15 +429,28 @@ func TestRunResumeLegacyConsumeFailureBlocksBeforeRunning(t *testing.T) {
 	unlock := lockProgressDir(t, repo, progressPath)
 	defer unlock()
 	result, events := runResumeEvents(t, repo)
-	if result.Kind != KindBlocked || !strings.HasPrefix(result.Reason, "run: could not rewrite legacy resume progress — ") ||
+	// On Unix the entire Git directory is read-only: the new receipt
+	// transaction must fail before even discovery. Windows locks only the
+	// progress file, so the original legacy-consume boundary is exercised.
+	wantStarts := 1
+	if runtime.GOOS != "windows" {
+		wantStarts = 0
+		if result.Kind != KindBlocked || !strings.HasPrefix(result.Reason, "run: receipt transaction unavailable — ") {
+			t.Fatalf("read-only Git directory must block before execution: %+v", result)
+		}
+	} else if result.Kind != KindBlocked || !strings.HasPrefix(result.Reason, "run: could not rewrite legacy resume progress — ") ||
 		result.Action != "check permissions on the Git directory, then re-run `dfs-cli run`." {
 		t.Fatalf("consume failure result = %+v", result)
 	}
 	if hasEvent(events, ProgressShardPassed, "") {
 		t.Fatalf("consume failure must not run shards: %+v", events)
 	}
-	if got := countLines(t, counter); got != 1 {
-		t.Fatalf("starts = %d, want collection only", got)
+	if wantStarts == 0 {
+		if _, err := os.Stat(counter); !os.IsNotExist(err) {
+			t.Fatalf("engine started before receipt transaction: %v", err)
+		}
+	} else if got := countLines(t, counter); got != wantStarts {
+		t.Fatalf("starts = %d, want %d", got, wantStarts)
 	}
 	assertNoReceipt(t, repo)
 	unlock()
@@ -455,8 +468,8 @@ func TestRunResumeLegacyConsumeFailureBlocksBeforeRunning(t *testing.T) {
 		t.Fatalf("legacy progress must be consumed after unlock: %v", err)
 	}
 	assertNoReceipt(t, repo)
-	if got := countLines(t, counter); got != 4 {
-		t.Fatalf("starts = %d, want collect once + collect/a/b", got)
+	if got := countLines(t, counter); got != wantStarts+3 {
+		t.Fatalf("starts = %d, want %d (retry collect/a/b)", got, wantStarts+3)
 	}
 }
 

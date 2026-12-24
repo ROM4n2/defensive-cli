@@ -80,14 +80,6 @@ func runWithLocalReuse(ctx context.Context, root string, cfg config.Config, plan
 		}
 	}
 	cacheUsable := storage.DiscardLastPass(cachePath)
-	if err := invalidatePass(root, initialTree); err != nil {
-		result := blockedWithTail(
-			"",
-			"run: could not save the receipt — "+err.Error(),
-			"check permissions on the Git directory, then re-run `dfs-cli run`.",
-		)
-		return result, true
-	}
 	results, failure := executeInvocations(ctx, root, freshInvocations, timeout, deadline, options)
 	if failure != nil {
 		return *failure, true
@@ -120,7 +112,7 @@ func runWithLocalReuse(ctx context.Context, root string, cfg config.Config, plan
 		return result, true
 	}
 	if finalTree != initialTree {
-		result := blockedWithTail(
+		result := changedTreeResult(
 			combined,
 			"run: worktree changed while tests were running; no new receipt was issued.",
 			"stop concurrent edits or tracked output writes, then re-run `dfs-cli run`.",
@@ -144,21 +136,6 @@ func runWithLocalReuse(ctx context.Context, root string, cfg config.Config, plan
 		}
 	}
 	return Result{ExitCode: 0, Kind: KindVerified, Tail: combined, Scope: "all", TreeHash: initialTree}, true
-}
-
-func invalidatePass(root, treeHash string) error {
-	gitDir, ok := git.Dir(root)
-	if !ok {
-		return nil
-	}
-	statePath := storage.StatePath(gitDir)
-	previous := storage.Load(statePath)
-	if previous.TreeHash != treeHash {
-		return nil
-	}
-	return storage.Save(statePath, storage.Record{
-		FailCount: previous.FailCount, AcceptanceKey: previous.AcceptanceKey,
-	})
 }
 
 func overrideEnv(env []string, overrides map[string]string) []string {
