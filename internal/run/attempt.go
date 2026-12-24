@@ -49,27 +49,8 @@ func invalidateAttempt(gitDir string, attempt storage.Attempt) error {
 		}
 	}
 	if attempt.AcceptanceKey == "" {
-		unitCachePath := storage.UnitCachePath(gitDir)
-		if _, statErr := os.Lstat(unitCachePath); statErr == nil {
-			uc, ok := storage.LoadUnitCache(unitCachePath)
-			if !ok {
-				if err := discardUnknownFile(unitCachePath); err != nil {
-					return err
-				}
-			} else if len(uc.FullEntries) > 0 {
-				kept := make([]storage.FullPassRecord, 0, len(uc.FullEntries))
-				for _, entry := range uc.FullEntries {
-					if entry.Tree != attempt.Tree {
-						kept = append(kept, entry)
-					}
-				}
-				if len(kept) != len(uc.FullEntries) {
-					uc.FullEntries = kept
-					if err := storage.SaveUnitCache(unitCachePath, uc); err != nil {
-						return err
-					}
-				}
-			}
+		if err := invalidateAttemptImpactEvidence(gitDir, attempt.Tree); err != nil {
+			return err
 		}
 	}
 	return storage.ClearAttempt(gitDir)
