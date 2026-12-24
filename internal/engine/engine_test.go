@@ -39,8 +39,8 @@ func TestPositiveCountEvidence(t *testing.T) {
 		{"pytest", "2 skipped in 0.01s", 0},
 		{"pytest", "no tests ran in 0.01s", 0},
 		{"pytest", "", 0},
-		{"go", "ok  pkg 0.01s", 1},
-		{"go", "ok  pkg 0.01s\n?   pkg2 [no test files]", 1},
+		{"go", "ok  pkg 0.01s", 0},
+		{"go", "ok  pkg 0.01s\n?   pkg2 [no test files]", 0},
 		{"go", "ok  pkg 0.01s\nFAIL\tpkg2", 0},
 		{"go", "?   pkg [no test files]", 0},
 		{"go", "FAIL\tpkg [build failed]", 0},
@@ -61,6 +61,7 @@ func TestEmptyRunReasonHeuristics(t *testing.T) {
 		want   string
 	}{
 		{"pytest", "no tests ran in 0.01s", "pytest collected nothing"},
+		{"pytest", "3 tests collected in 0.01s", "pytest collected nothing"},
 		{"pytest", "1 passed in 0.02s", ""},
 		{"pytest", "0 passed in 0.01s", "pytest reported 0 passed"},
 		{"pytest", "2 skipped in 0.01s", "every collected test was skipped/deselected"},
@@ -122,5 +123,14 @@ func TestSpawnEnvPytestSrcLayoutAndDedupe(t *testing.T) {
 	env = SpawnEnv(root, []string{"go", "test", "./..."}, base)
 	if got := envValue(env, "PYTHONDONTWRITEBYTECODE"); got != "0" {
 		t.Fatalf("non-pytest env must be unchanged, got %q", got)
+	}
+}
+
+func TestPytestExplicitCollectionOnly(t *testing.T) {
+	if !PytestCollectOnly([]string{"python", "-m", "pytest", "-qq", "--collect-only"}) ||
+		!PytestCollectOnly([]string{"pytest", "--co"}) ||
+		PytestCollectOnly([]string{"pytest", "--", "--co"}) ||
+		PytestCollectOnly([]string{"custom", "--collect-only"}) {
+		t.Fatal("collection-only classification changed")
 	}
 }

@@ -13,9 +13,10 @@ import (
 )
 
 var (
-	passedPattern   = regexp.MustCompile(`(\d+) passed`)
-	skippedPattern  = regexp.MustCompile(`(\d+) (?:skipped|deselected|xfailed)`)
-	zeroPassingNode = regexp.MustCompile(`(?m)^0 passing`)
+	passedPattern        = regexp.MustCompile(`(\d+) passed`)
+	skippedPattern       = regexp.MustCompile(`(\d+) (?:skipped|deselected|xfailed)`)
+	zeroPassingNode      = regexp.MustCompile(`(?m)^\s*0 passing\b`)
+	collectedOnlyPattern = regexp.MustCompile(`(?m)^\s*\d+ tests? collected(?: in [^\r\n]+)?\s*$`)
 )
 
 func For(command []string) string {
@@ -41,8 +42,8 @@ func For(command []string) string {
 const NoPositiveEvidenceReason = "no positive test evidence"
 
 // PositiveCount returns how many test passes one shard's output proves.
-// Pytest requires a "N passed" count above zero; non-verbose Go records 1 when
-// at least one package reported ok. Empty output is not positive evidence.
+// Pytest requires a "N passed" count above zero; native Go requires completed
+// Test/Example pass events, never package-only ok. Empty output is not positive evidence.
 func PositiveCount(engineName, output string) int {
 	switch engineName {
 	case "pytest":
@@ -56,25 +57,32 @@ func PositiveCount(engineName, output string) int {
 		}
 		return count
 	case "go":
-		hasOK := false
-		for _, line := range splitLines(output) {
-			if strings.HasPrefix(line, "FAIL") {
-				return 0
-			}
-			if strings.HasPrefix(line, "ok ") {
-				hasOK = true
-			}
-		}
-		if hasOK {
-			return 1
-		}
+		return NativeGoEvidence(output).Passed
 	}
 	return 0
 }
 
+// PytestCollectOnly reports an explicit discovery-only request. Its native
+// output can omit the collection summary under repeated quiet flags.
+func PytestCollectOnly(argv []string) bool {
+	if For(argv) != "pytest" {
+		return false
+	}
+	for _, arg := range argv[1:] {
+		if arg == "--" {
+			break
+		}
+		switch arg {
+		case "--collect-only", "--collectonly", "--co":
+			return true
+		}
+	}
+	return false
+}
+
 func EmptyRunReason(engineName, output string) string {
 	if engineName == "pytest" {
-		if strings.Contains(output, "no tests ran") {
+		if strings.Contains(output, "no tests ran") || (collectedOnlyPattern.MatchString(output) && PositiveCount("pytest", output) == 0) {
 			return "pytest collected nothing"
 		}
 		if match := passedPattern.FindStringSubmatch(output); match != nil {
@@ -106,7 +114,7 @@ func EmptyRunReason(engineName, output string) string {
 		return ""
 	}
 	if engineName == "node" {
-		if strings.Contains(output, "no test specified") || zeroPassingNode.MatchString(output) {
+		if strings.Contains(output, "no test specified") || zeroPassingNode.MatchString(nodeReporterANSI.ReplaceAllString(output, "")) || nodeExplicitZero(output) {
 			return "node test runner reported 0 passing"
 		}
 		return ""

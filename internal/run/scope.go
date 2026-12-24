@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/ROM4n2/defensive-cli/internal/config"
-	"github.com/ROM4n2/defensive-cli/internal/engine"
 	"github.com/ROM4n2/defensive-cli/internal/git"
 	"github.com/ROM4n2/defensive-cli/internal/process"
 	"github.com/ROM4n2/defensive-cli/internal/receipt"
@@ -102,8 +101,8 @@ func runScoped(ctx context.Context, options Options, root string, cfg config.Con
 		var failedScope string
 		var failedArgv []string
 		combined, exitCode, failedScope, failedArgv = aggregateScopedResults(results, invocations)
-		for index, proc := range results {
-			emptyReason := engine.EmptyRunReason(engine.For(invocations[index].Argv), proc.Stdout+proc.Stderr)
+		for _, proc := range results {
+			emptyReason := runEvidence([]process.Result{proc})
 			if emptyReason != "" {
 				return blockedWithTail(
 					combined,
@@ -156,7 +155,7 @@ func aggregateScopedResults(results []process.Result, invocations []invocation) 
 		if results[0].ExitCode != 0 {
 			failedScope = invocations[0].Label
 		}
-		return results[0].Stdout + results[0].Stderr, results[0].ExitCode, failedScope, invocations[0].Argv
+		return resultOutput(results[0]), results[0].ExitCode, failedScope, invocations[0].Argv
 	}
 	var combined strings.Builder
 	exitCode := 0
@@ -168,7 +167,7 @@ func aggregateScopedResults(results []process.Result, invocations []invocation) 
 			label = "."
 		}
 		combined.WriteString("== scope " + label + " ==\n")
-		combined.WriteString(proc.Stdout)
+		combined.WriteString(displayStdout(proc))
 		combined.WriteString(proc.Stderr)
 		if proc.ExitCode != 0 && exitCode == 0 {
 			exitCode = proc.ExitCode

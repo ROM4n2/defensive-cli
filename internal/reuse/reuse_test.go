@@ -39,7 +39,7 @@ func TestResumeEligibleMatrix(t *testing.T) {
 func TestSelectShardsMatchesTreeCommandAndOrder(t *testing.T) {
 	shards := []string{"pkg/a", "pkg/b", "pkg/c"}
 	progress := Progress{
-		SchemaVersion: ProgressSchemaVersion,
+		SchemaVersion: ProgressSchema([]string{"go", "test", "./..."}),
 		TreeHash:      "tree-1",
 		Command:       []string{"go", "test", "./..."},
 		Completed:     []string{"pkg/c", "pkg/a", "pkg/a", "stale"},
@@ -56,9 +56,9 @@ func TestSelectShardsMatchesTreeCommandAndOrder(t *testing.T) {
 	}
 
 	invalid := []Progress{
-		{SchemaVersion: "2", TreeHash: "tree-1", Command: []string{"go", "test", "./..."}, Completed: []string{"pkg/a"}},
-		{SchemaVersion: ProgressSchemaVersion, TreeHash: "tree-2", Command: []string{"go", "test", "./..."}, Completed: []string{"pkg/a"}},
-		{SchemaVersion: ProgressSchemaVersion, TreeHash: "tree-1", Command: []string{"go", "test", "."}, Completed: []string{"pkg/a"}},
+		{SchemaVersion: "1", TreeHash: "tree-1", Command: []string{"go", "test", "./..."}, Completed: []string{"pkg/a"}},
+		{SchemaVersion: ProgressSchema([]string{"go", "test", "./..."}), TreeHash: "tree-2", Command: []string{"go", "test", "./..."}, Completed: []string{"pkg/a"}},
+		{SchemaVersion: ProgressSchema([]string{"go", "test", "./..."}), TreeHash: "tree-1", Command: []string{"go", "test", "."}, Completed: []string{"pkg/a"}},
 	}
 	for index, item := range invalid {
 		done, todo, ok := SelectShards(item, "tree-1", []string{"go", "test", "./..."}, shards)
@@ -71,7 +71,7 @@ func TestSelectShardsMatchesTreeCommandAndOrder(t *testing.T) {
 func TestSelectResumeClassifiesTrustedLegacyAndPending(t *testing.T) {
 	shards := []string{"pkg/a", "pkg/b", "pkg/c", "pkg/d"}
 	progress := Progress{
-		SchemaVersion: ProgressSchemaVersion,
+		SchemaVersion: ProgressSchema([]string{"go", "test", "./..."}),
 		TreeHash:      "tree-1",
 		Command:       []string{"go", "test", "./..."},
 		Completed:     []string{"pkg/c", "pkg/a", "pkg/b", "stale"},
@@ -88,7 +88,7 @@ func TestSelectResumeClassifiesTrustedLegacyAndPending(t *testing.T) {
 	}
 
 	legacy := Progress{
-		SchemaVersion: ProgressSchemaVersion,
+		SchemaVersion: ProgressSchema([]string{"go", "test", "./..."}),
 		TreeHash:      "tree-1",
 		Command:       []string{"go", "test", "./..."},
 		Completed:     []string{"pkg/a"},
@@ -101,9 +101,9 @@ func TestSelectResumeClassifiesTrustedLegacyAndPending(t *testing.T) {
 	}
 
 	for _, item := range []Progress{
-		{SchemaVersion: "2", TreeHash: "tree-1", Command: []string{"go", "test", "./..."}, Completed: []string{"pkg/a"}, Evidence: map[string]int{"pkg/a": 1}},
-		{SchemaVersion: ProgressSchemaVersion, TreeHash: "tree-2", Command: []string{"go", "test", "./..."}, Completed: []string{"pkg/a"}, Evidence: map[string]int{"pkg/a": 1}},
-		{SchemaVersion: ProgressSchemaVersion, TreeHash: "tree-1", Command: []string{"go", "test", "."}, Completed: []string{"pkg/a"}, Evidence: map[string]int{"pkg/a": 1}},
+		{SchemaVersion: "1", TreeHash: "tree-1", Command: []string{"go", "test", "./..."}, Completed: []string{"pkg/a"}, Evidence: map[string]int{"pkg/a": 1}},
+		{SchemaVersion: ProgressSchema([]string{"go", "test", "./..."}), TreeHash: "tree-2", Command: []string{"go", "test", "./..."}, Completed: []string{"pkg/a"}, Evidence: map[string]int{"pkg/a": 1}},
+		{SchemaVersion: ProgressSchema([]string{"go", "test", "./..."}), TreeHash: "tree-1", Command: []string{"go", "test", "."}, Completed: []string{"pkg/a"}, Evidence: map[string]int{"pkg/a": 1}},
 	} {
 		done, old, todo, ok := SelectResume(item, "tree-1", []string{"go", "test", "./..."}, shards)
 		if ok || len(done) != 0 || len(old) != 0 || !reflect.DeepEqual(todo, shards) {
@@ -195,27 +195,7 @@ func TestGoReuseEligibility(t *testing.T) {
 	}
 }
 
-func TestPositiveGoPassAndCIEnv(t *testing.T) {
-	for _, output := range []string{
-		"--- PASS: TestExample (0.00s)\nok example.com/x 0.01s\n",
-		"=== RUN   TestX\n--- PASS: TestX (0.00s)\n--- PASS: ExampleY (0.00s)\n",
-		"prefix\n--- PASS: TestLine\n",
-		"--- PASS: TestExample (0.00s)\r\n",
-	} {
-		if !PositiveGoPass(output) {
-			t.Errorf("PositiveGoPass(%q) = false", output)
-		}
-	}
-	for _, output := range []string{
-		"ok  example.com/x [no tests to run]\n",
-		"ok  example.com/x 0.01s\n",
-		"--- FAIL: TestExample (0.00s)\n",
-		"--- PASS: BenchmarkExample (0.00s)\n",
-	} {
-		if PositiveGoPass(output) {
-			t.Errorf("PositiveGoPass(%q) = true", output)
-		}
-	}
+func TestReuseDisabledByCIEnv(t *testing.T) {
 	if DisabledByCI(nil) {
 		t.Fatal("empty env must allow reuse")
 	}

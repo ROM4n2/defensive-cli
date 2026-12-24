@@ -46,7 +46,7 @@ func withHeartbeat(request process.Request, options Options, argv []string) proc
 		return request
 	}
 	request.Heartbeat = progressInterval
-	request.Preview = options.previewPolicy.preview()
+	request.Preview = options.previewPolicy.preview(argv)
 	request.OnHeartbeat = func(heartbeat process.Heartbeat) {
 		options.OnProgress(ProgressEvent{
 			Kind: ProgressHeartbeat, Argv: append([]string(nil), heartbeat.Argv...),
@@ -337,8 +337,9 @@ func runWithResume(ctx context.Context, root string, plan testplan.Plan, initial
 			}
 			requestTimeout = remaining
 		}
-		env := engine.SpawnEnv(root, item.Argv, os.Environ())
-		proc, startErr := process.Run(ctx, withHeartbeat(process.Request{Argv: item.Argv, Dir: root, Env: env, Timeout: requestTimeout}, options, item.Argv))
+		argv := engine.TestCommand(item.Argv)
+		env := engine.SpawnEnv(root, argv, os.Environ())
+		proc, startErr := process.Run(ctx, withHeartbeat(process.Request{Argv: argv, Dir: root, Env: env, Timeout: requestTimeout}, options, argv))
 		if startErr != nil {
 			result := startFailure(startErr)
 			progress.verifySaved()
@@ -384,7 +385,7 @@ func runWithResume(ctx context.Context, root string, plan testplan.Plan, initial
 		}
 		results = append(results, shardResult{Shard: item, Proc: proc})
 		if proc.ExitCode == 0 {
-			count := engine.PositiveCount(engineName, proc.Stdout+proc.Stderr)
+			count := shardPositiveEvidence(engineName, proc)
 			if count > 0 {
 				progress.recordPassed(item.ID, count)
 				emitProgress(options, ProgressEvent{
@@ -426,12 +427,7 @@ func runWithResume(ctx context.Context, root string, plan testplan.Plan, initial
 			failedShards = append(failedShards, item.Shard.ID)
 		}
 	}
-	emptyReason := engine.EmptyRunReason(engineName, combined)
-	if progress.positiveEvidence() > 0 {
-		emptyReason = ""
-	} else if emptyReason == "" && exitCode == 0 {
-		emptyReason = engine.NoPositiveEvidenceReason
-	}
+	emptyReason := resumeEmptyReason(engineName, combined, results, progress.positiveEvidence(), exitCode)
 	if emptyReason != "" {
 		progress.verifySaved()
 		action := "point the target at real tests; an empty run is not a pass."
@@ -540,7 +536,7 @@ func combineShardResultsWithCode(results []shardResult) (string, int) {
 	for _, item := range ordered {
 		header := fmt.Sprintf("== %s ==\n", item.Shard.Header)
 		stdout.WriteString(header)
-		stdout.WriteString(item.Proc.Stdout)
+		stdout.WriteString(displayStdout(item.Proc))
 		if item.Proc.Stderr != "" {
 			stderr.WriteString(header)
 			stderr.WriteString(item.Proc.Stderr)

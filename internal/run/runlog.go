@@ -6,6 +6,7 @@ import (
 
 	"github.com/ROM4n2/defensive-cli/internal/audit/leak"
 	"github.com/ROM4n2/defensive-cli/internal/config"
+	"github.com/ROM4n2/defensive-cli/internal/engine"
 	"github.com/ROM4n2/defensive-cli/internal/git"
 	"github.com/ROM4n2/defensive-cli/internal/storage"
 )
@@ -44,12 +45,21 @@ func newOutputPolicy(cfg config.Config) outputPolicy {
 	return outputPolicy{extra: extra, invalid: err != nil}
 }
 
-func (p outputPolicy) preview() func(int, string) string {
+func (p outputPolicy) preview(argv []string) func(int, string) string {
 	if p.invalid {
 		return func(int, string) string { return "[NOTE] output withheld: invalid [leak] extra_patterns" }
 	}
 	streams := [2]*leak.Preview{leak.NewPreview(p.extra), leak.NewPreview(p.extra)}
-	return func(stream int, chunk string) string { return streams[stream].Write(chunk) }
+	if !engine.IsGoTest(argv) {
+		return func(stream int, chunk string) string { return streams[stream].Write(chunk) }
+	}
+	native := &goPreview{}
+	return func(stream int, chunk string) string {
+		if stream == 0 {
+			return native.write(chunk, streams[stream].Write)
+		}
+		return streams[stream].Write(chunk)
+	}
 }
 
 // finishRunOutput redacts all final engine output before rendering or saving.
