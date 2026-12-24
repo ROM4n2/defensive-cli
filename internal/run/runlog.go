@@ -33,21 +33,32 @@ func exceedsInlineBudget(tail string) bool {
 	return strings.Count(trimmed, "\n")+1 > runLogSpillLines
 }
 
-// maybeSpillRunLog saves oversized blocked/timeout output to <git-dir>/dfs-last-run.log
-// after secret redaction. Write failures never override the original run outcome.
+// maybeSpillRunLog redacts final failure output before rendering or saving it.
+// The spill decision uses the original captured size; failure verdicts are unchanged.
 func maybeSpillRunLog(root string, cfg config.Config, result *Result) {
 	if result == nil || result.Kind != KindBlocked || result.Tail == "" {
 		return
 	}
-	if !exceedsInlineBudget(result.Tail) {
+	spill := exceedsInlineBudget(result.Tail)
+	extra, err := leak.CompileExtraPatterns(cfg.LeakExtraPatterns)
+	if err != nil {
+		// Do not echo the invalid pattern (it may itself contain sensitive
+		// text) or fall back to an incomplete redaction policy.
+		result.Tail = "[NOTE] failure output withheld: invalid [leak] extra_patterns; fix .dfs.toml."
+		if spill {
+			result.LogSpill = &LogSpill{WriteError: "invalid [leak] extra_patterns"}
+		}
+		return
+	}
+	safe, redacted := leak.RedactSecrets(result.Tail, extra)
+	result.Tail = safe
+	if !spill {
 		return
 	}
 	gitDir, ok := git.Dir(root)
 	if !ok {
 		return
 	}
-	extra, _ := leak.CompileExtraPatterns(cfg.LeakExtraPatterns)
-	safe, redacted := leak.RedactSecrets(result.Tail, extra)
 	path := storage.RunLogPath(gitDir)
 	truncated, err := storage.SaveRunLog(path, safe)
 	if err != nil {
