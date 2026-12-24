@@ -167,6 +167,23 @@ extra_patterns = ["INTERNAL-[0-9]{4}"]       # 追加到密钥扫描的自定义
 卫生/结构门禁的**债务基线**仍保存在可被审查的 JSON 中（`data/repo_hygiene.json`、`data/repo_structure.json`），
 由 `dfs-cli check --emit-baseline`（结构用 `--emit-baseline --only structure`）自动测量写入，`--ratchet-guard` 只允许基线下降。
 
+源码行数门禁使用同一个 `data/repo_hygiene.json`（不需要时可不创建）：默认超过 500 行仅提醒，
+超过 1000 行才触发 `[BLOAT]`。可将 `warn_source_lines` 改为 300 等正整数，并对确有理由的类型声明等
+文件配置正整数硬上限，例如：
+
+```json
+{
+  "warn_source_lines": 500,
+  "max_source_lines_patterns": {"*.d.ts": 2000, "web/types.ts": 1500}
+}
+```
+
+使用仓库相对路径和 `/`；完整路径精确匹配优先，其余匹配的 glob 取最严上限（按路径段匹配，`**` 不递归）。
+未匹配仍使用全局 `max_source_lines`（默认 1000），不会自动豁免生成文件。
+提醒不阻断、不计入 ratchet，最多展示 10 个路径；原有 LARGE、MODULE_BUDGET 等规则不变。
+配置变更应单独审查。已跟踪文件暂未暂存时可运行 `dfs-cli check --mode ci --only hygiene`；
+暂存后运行 `dfs-cli check --mode pre-commit --only hygiene`，不用等到 git commit。
+
 PR 可以另外启用**按问题对比**的 Python 门禁：
 
 ```sh

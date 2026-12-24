@@ -172,6 +172,26 @@ Debt baselines for the hygiene/structure gates stay in reviewable JSON (`data/re
 `data/repo_structure.json`), measured by `dfs-cli check --emit-baseline`
 (`--emit-baseline --only structure` for the AST gate); `--ratchet-guard` only allows them to shrink.
 
+Source file line limits use the same optional `data/repo_hygiene.json`: more than 500 lines
+produces an advisory, and more than 1000 lines triggers the hard `[BLOAT]` gate by default.
+Set `warn_source_lines` to a positive integer (e.g. 300) and explicitly review higher or lower
+hard limits for paths such as declaration files:
+
+```json
+{
+  "warn_source_lines": 500,
+  "max_source_lines_patterns": {"*.d.ts": 2000, "web/types.ts": 1500}
+}
+```
+
+Use repository-relative paths with `/`. A full exact path wins; otherwise the strictest matching
+glob wins (matches path segments; `**` is not recursive). Unmatched files use the global
+`max_source_lines` (1000 by default); no generated files are exempt automatically.
+Advisories do not block or count toward the ratchet and show at most ten file paths; LARGE,
+MODULE_BUDGET and other rules are unchanged. Review configuration changes separately.
+For unstaged edits to tracked files, run `dfs-cli check --mode ci --only hygiene`; after staging,
+run `dfs-cli check --mode pre-commit --only hygiene` without waiting for the commit hook.
+
 A PR can opt into a **finding-by-finding** Python structure gate:
 
 ```sh
