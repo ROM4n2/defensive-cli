@@ -27,10 +27,28 @@ func pushTestRepo(t *testing.T) string {
 	t.Helper()
 	repo := t.TempDir()
 	pushTestGit(t, repo, "init", "-q", "-b", "main")
-	pushTestGit(t, repo, "config", "user.name", "Push Test")
-	pushTestGit(t, repo, "config", "user.email", "push@example.invalid")
-	pushTestGit(t, repo, "config", "commit.gpgsign", "false")
-	pushTestGit(t, repo, "config", "core.autocrlf", "false")
+	// Git's config command is not under test. Seed these fixed local settings
+	// in one append while preserving all platform-specific git init settings.
+	f, err := os.OpenFile(filepath.Join(repo, ".git", "config"), os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, writeErr := f.WriteString(`
+[user]
+	name = Push Test
+	email = push@example.invalid
+[commit]
+	gpgsign = false
+[core]
+	autocrlf = false
+`)
+	closeErr := f.Close()
+	if writeErr != nil {
+		t.Fatal(writeErr)
+	}
+	if closeErr != nil {
+		t.Fatal(closeErr)
+	}
 	return repo
 }
 
