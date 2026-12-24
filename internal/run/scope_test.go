@@ -256,8 +256,7 @@ command = %s
 		"frontend/app.ts": "export const a = 1\n",
 		"docs/guide.md":   "# Guide\n",
 	})
-	scopedBaselineAll(t, repo)
-	scopedResetLog(t, argvLog)
+	seedScopedAllReceipt(t, repo)
 	scopedWrite(t, repo, "docs/guide.md", "# Updated guide\n")
 	scopedWrite(t, repo, "frontend/app.ts", "export const a = 2\n")
 
@@ -294,8 +293,7 @@ command = %s
 		"docs/guide.md":  "# Guide\n",
 		"backend/app.go": "package backend\n",
 	})
-	scopedBaselineAll(t, repo)
-	scopedResetLog(t, argvLog)
+	seedScopedAllReceipt(t, repo)
 	scopedWrite(t, repo, "docs/guide.md", "# Updated guide\n")
 
 	result := Run(Options{ExplicitCwd: repo})
@@ -340,8 +338,7 @@ func TestScopedRunFailsClosedOnSharedAndConfirmationErrors(t *testing.T) {
 		repo := prepareScopedRepo(t, tomlBody, map[string]string{
 			"frontend/app.ts": "export const a = 1\n",
 		})
-		scopedBaselineAll(t, repo)
-		scopedResetLog(t, argvLog)
+		seedScopedAllReceipt(t, repo)
 		scopedWrite(t, repo, "frontend/app.ts", "export const a = 2\n")
 		scopedWrite(t, repo, ".dfs.toml", tomlBody+"\n# touched shared config\n")
 		result := Run(Options{ExplicitCwd: repo})
@@ -362,8 +359,7 @@ func TestScopedRunFailsClosedOnSharedAndConfirmationErrors(t *testing.T) {
 		repo := prepareScopedRepo(t, scopedRulesTOML(stub), map[string]string{
 			"frontend/app.ts": "export const a = 1\n",
 		})
-		scopedBaselineAll(t, repo)
-		scopedResetLog(t, argvLog)
+		seedScopedAllReceipt(t, repo)
 		scopedWrite(t, repo, "frontend/app.ts", "export const a = 2\n")
 		scopedWrite(t, repo, "tools/script.sh", "#!/bin/sh\n")
 		result := Run(Options{ExplicitCwd: repo})
@@ -417,8 +413,7 @@ acceptance_command = %s
 		repo := prepareScopedRepo(t, tomlBody, map[string]string{
 			"frontend/app.ts": "export const a = 1\n",
 		})
-		scopedBaselineAll(t, repo)
-		scopedResetLog(t, argvLog)
+		seedScopedAllReceipt(t, repo)
 		scopedWrite(t, repo, "frontend/app.ts", "export const a = 2\n")
 		return repo
 	}
@@ -515,7 +510,7 @@ command = %s
 	repo := prepareScopedRepo(t, tomlBody, map[string]string{
 		"frontend/app.ts": "export const a = 1\n",
 	})
-	scopedBaselineAll(t, repo)
+	seedScopedAllReceipt(t, repo)
 	before := scopedStateBytes(t, repo)
 	t.Setenv("DFS_ENGINE_STUB_OUTPUT", "no tests ran in 0.01s\n")
 	scopedWrite(t, repo, "frontend/app.ts", "export const a = 2\n")
@@ -540,7 +535,7 @@ func TestScopedRunMidRunMutationBlocksAndPreservesBaselineReceipt(t *testing.T) 
 	repo := prepareScopedRepo(t, scopedRulesTOML(stub), map[string]string{
 		"frontend/app.ts": "export const a = 1\n",
 	})
-	scopedBaselineAll(t, repo)
+	seedScopedAllReceipt(t, repo)
 	before := scopedStateBytes(t, repo)
 	counter := filepath.Join(t.TempDir(), "counter.txt")
 	t.Setenv("DFS_ENGINE_STUB_COUNTER", counter)
@@ -601,8 +596,7 @@ func TestScopedRunIgnoresExcludedHostTaskArtifacts(t *testing.T) {
 	if err := excludeInfo.Close(); err != nil {
 		t.Fatal(err)
 	}
-	scopedBaselineAll(t, repo)
-	scopedResetLog(t, argvLog)
+	seedScopedAllReceipt(t, repo)
 	scopedWrite(t, repo, ".pi/tasks/session-1/task.output", "host task log\n")
 	scopedWrite(t, repo, "frontend/app.ts", "export const a = 2\n")
 
@@ -623,7 +617,7 @@ func TestScopedRunCommandFailureBlocksAndPreservesBaselineReceipt(t *testing.T) 
 	repo := prepareScopedRepo(t, scopedRulesTOML(stub), map[string]string{
 		"frontend/app.ts": "export const a = 1\n",
 	})
-	scopedBaselineAll(t, repo)
+	seedScopedAllReceipt(t, repo)
 	before := scopedStateBytes(t, repo)
 	t.Setenv("DFS_ENGINE_STUB_EXIT", "2")
 	scopedWrite(t, repo, "frontend/app.ts", "export const a = 2\n")
