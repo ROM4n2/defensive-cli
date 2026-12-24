@@ -144,3 +144,4 @@ jobs:
           [IO.File]::WriteAllText("$repo\app.txt", "v3-dirty`n")
           & $exe -C $repo check --mode stop
           if ($LASTEXITCODE -ne 1) { throw "expected dirty stop exit 1, got $LASTEXITCODE" }
+          exit 0
