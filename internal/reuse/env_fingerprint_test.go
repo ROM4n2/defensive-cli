@@ -2,10 +2,11 @@ package reuse
 
 import (
 	"reflect"
+	"sort"
 	"testing"
 )
 
-func TestNormalizeEnvDefaultStripsOnlyAuditedNoise(t *testing.T) {
+func TestNormalizeEnvDefaultRetainsEveryEntry(t *testing.T) {
 	env := []string{
 		"PWD=/tmp/a",
 		"OLDPWD=/tmp/b",
@@ -27,16 +28,19 @@ func TestNormalizeEnvDefaultStripsOnlyAuditedNoise(t *testing.T) {
 		"CI=1",
 	}
 	got := NormalizeEnv(env, nil)
-	want := []string{"CGO_ENABLED=0", "CI=1", "DFS_CUSTOM=yes", "GOOS=linux", "MY_TEST_SWITCH=1"}
+	want := append([]string(nil), env...)
+	sort.Strings(want)
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("NormalizeEnv default:\n got: %v\nwant: %v", got, want)
 	}
 
-	// Windows case-insensitive noise matching.
-	winEnv := []string{"wt_session=xyz", "ShLvl=5", "MY_TEST_SWITCH=1"}
+	// Windows also preserves drive-directory entries and session variables.
+	winEnv := []string{"wt_session=xyz", "ShLvl=5", "MY_TEST_SWITCH=1", "=C:=C:\\repo"}
+	wantWin := append([]string(nil), winEnv...)
+	sort.Strings(wantWin)
 	gotWin := normalizeEnvForOS(winEnv, nil, false, true)
-	if !reflect.DeepEqual(gotWin, []string{"MY_TEST_SWITCH=1"}) {
-		t.Fatalf("windows noise strip failed: %v", gotWin)
+	if !reflect.DeepEqual(gotWin, wantWin) {
+		t.Fatalf("windows default must retain all entries: %v", gotWin)
 	}
 }
 
@@ -87,7 +91,7 @@ func TestNormalizeEnvAllowlistForcesMandatoryKeys(t *testing.T) {
 	}
 }
 
-func TestFingerprintWithAllowlistNoiseVsSwitch(t *testing.T) {
+func TestFingerprintWithAllowlistExplicitNoiseOptIn(t *testing.T) {
 	cands := []Candidate{{Argv: []string{"go", "test", "./..."}, Label: "default"}}
 	base := []string{"WT_SESSION=1", "SHLVL=1", "MY_TEST_SWITCH=0"}
 	noisy := []string{"WT_SESSION=2", "SHLVL=9", "MY_TEST_SWITCH=0"}
@@ -96,10 +100,43 @@ func TestFingerprintWithAllowlistNoiseVsSwitch(t *testing.T) {
 	fpBase := FingerprintWithAllowlist(cands, "go1.27", base, nil, false)
 	fpNoisy := FingerprintWithAllowlist(cands, "go1.27", noisy, nil, false)
 	fpSwitched := FingerprintWithAllowlist(cands, "go1.27", switched, nil, false)
+	if fpBase == "" || fpBase == fpNoisy || fpBase == fpSwitched {
+		t.Fatalf("default fingerprints must distinguish every environment change")
+	}
+	allowlist := []string{"MY_TEST_SWITCH"}
+	fpBase = FingerprintWithAllowlist(cands, "go1.27", base, allowlist, true)
+	fpNoisy = FingerprintWithAllowlist(cands, "go1.27", noisy, allowlist, true)
+	fpSwitched = FingerprintWithAllowlist(cands, "go1.27", switched, allowlist, true)
 	if fpBase == "" || fpBase != fpNoisy {
-		t.Fatalf("terminal noise must not bust fingerprint: base=%s noisy=%s", fpBase, fpNoisy)
+		t.Fatalf("explicit allowlist should permit omission of reviewed noise")
 	}
 	if fpBase == fpSwitched {
-		t.Fatalf("undeclared test env switch must bust fingerprint: %s", fpBase)
+		t.Fatalf("declared test env switch must bust fingerprint")
+	}
+}
+
+func TestFingerprintWithAllowlistRejectsLegacyPolicyKeys(t *testing.T) {
+	cands := []Candidate{{Argv: []string{"go", "test", "./..."}, Label: "default"}}
+	env := []string{"TERM=xterm", "MY_TEST_SWITCH=0"}
+	legacy := Fingerprint(cands, "tool", []string{"MY_TEST_SWITCH=0"})
+	legacyNoNoise := Fingerprint(cands, "tool", env)
+	for _, tc := range []struct {
+		name string
+		keys []string
+		set  bool
+	}{
+		{"full", nil, false},
+		{"allowlist", []string{"MY_TEST_SWITCH"}, true},
+	} {
+		got := FingerprintWithAllowlist(cands, "tool", env, tc.keys, tc.set)
+		if got == "" || got == legacy || got == legacyNoNoise {
+			t.Errorf("%s reused a legacy fingerprint", tc.name)
+		}
+	}
+	// Even when all present keys overlap, distinct policies must not share evidence.
+	full := FingerprintWithAllowlist(cands, "tool", env, nil, false)
+	explicit := FingerprintWithAllowlist(cands, "tool", env, []string{"TERM", "MY_TEST_SWITCH"}, true)
+	if full == explicit {
+		t.Fatalf("full and explicit policies must have distinct fingerprints")
 	}
 }

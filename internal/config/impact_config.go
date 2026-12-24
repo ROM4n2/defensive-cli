@@ -30,7 +30,7 @@ type ImpactConfig struct {
 	Triggers         []ImpactTrigger
 }
 
-// CacheConfig is the optional [tests.cache] contract; zero value means default denylist mode.
+// CacheConfig is the optional [tests.cache] contract; omitted env_keys means full environment identity.
 type CacheConfig struct {
 	Configured     bool
 	EnvKeys        []string

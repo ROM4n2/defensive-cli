@@ -168,7 +168,7 @@ func TestImpactRunFullCacheAcrossTerminalNoiseAndEnvSwitchInvalidation(t *testin
 	t.Setenv("MY_TEST_SWITCH", "")
 	t.Setenv("WT_SESSION", "session-1")
 	t.Setenv("SHLVL", "1")
-	repo := initImpactRunRepo(t, impactTestTOML)
+	repo := initImpactRunRepo(t, impactTestTOML+"\nenv_keys = [\"MY_TEST_SWITCH\"]\n")
 	gd := impactGitDir(t, repo)
 
 	base := Run(Options{ExplicitCwd: repo})
@@ -176,7 +176,7 @@ func TestImpactRunFullCacheAcrossTerminalNoiseAndEnvSwitchInvalidation(t *testin
 		t.Fatalf("baseline failed: %+v", base)
 	}
 
-	// Terminal noise change must still HIT multi-entry FullEntries cache.
+	// The repository explicitly reviewed its test env keys, so terminal noise can be omitted.
 	t.Setenv("WT_SESSION", "session-2")
 	t.Setenv("SHLVL", "9")
 	hit := Run(Options{ExplicitCwd: repo})
@@ -184,7 +184,7 @@ func TestImpactRunFullCacheAcrossTerminalNoiseAndEnvSwitchInvalidation(t *testin
 		t.Fatalf("expected reused full hit across terminal noise, got %+v", hit)
 	}
 
-	// Undeclared test switch (#103) must MISS cache, fail, revoke receipt + FullEntries, and record LastFailedUnits.
+	// Declared test switch (#103) must MISS cache, fail, revoke receipt + FullEntries, and record LastFailedUnits.
 	t.Setenv("MY_TEST_SWITCH", "fail")
 	failed := Run(Options{ExplicitCwd: repo})
 	if failed.ExitCode == 0 || failed.Kind != KindBlocked {
