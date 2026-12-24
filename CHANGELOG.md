@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Failure diagnostics and spilled logs now redact entire recognized PEM private-key blocks before truncation or display. Invalid custom leak patterns withhold captured failure output instead of persisting incompletely redacted logs; failure verdicts remain unchanged.
+
 ## v5.0.1 (2026-12-24)
 
 ### Receipt export

@@ -15,6 +15,8 @@ type secretPattern struct {
 	label string
 }
 
+var pemPrivateKeyBegin = regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----`)
+
 // Order is the response order of the Python gate.
 var secretPatterns = []secretPattern{
 	{regexp.MustCompile(`sk-[A-Za-z0-9]{20,}`), "OpenAI/Anthropic key"},
@@ -24,7 +26,7 @@ var secretPatterns = []secretPattern{
 	{regexp.MustCompile(`AIza[A-Za-z0-9_-]{30,}`), "Google API Key"},
 	{regexp.MustCompile(`xox[baprs]-[A-Za-z0-9-]{10,}`), "Slack token"},
 	{regexp.MustCompile(`eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}`), "JWT"},
-	{regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----`), "PEM private key"},
+	{pemPrivateKeyBegin, "PEM private key"},
 }
 
 var (
@@ -61,16 +63,16 @@ var sensitiveNamePatterns = []string{
 }
 
 var privateExact = map[string]bool{
-	".dfs":                   true,
-	".worktrees":             true,
+	".dfs":                    true,
+	".worktrees":              true,
 	".vault-exec-ledger.json": true, // dfs-leak-ignore
 }
 
 var privatePrefixes = []string{".dfs/", ".worktrees/", "WORKMEMORY/"} // dfs-leak-ignore
 
 type Allowlist struct {
-	PathGlobs    []string
-	LineRegexes  []*regexp.Regexp
+	PathGlobs   []string
+	LineRegexes []*regexp.Regexp
 }
 
 func DefaultAllowlist() Allowlist {

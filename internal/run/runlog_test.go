@@ -27,18 +27,24 @@ func TestRunLogSpillRulesAndRedaction(t *testing.T) {
 
 	t.Run("small failure does not spill", func(t *testing.T) {
 		repo, _ := preparePytestStubRepo(t, stub, "")
-		t.Setenv("DFS_ENGINE_STUB_OUTPUT", "short failure\n")
+		t.Setenv("DFS_ENGINE_STUB_OUTPUT", "short failure\n"+"sk-"+strings.Repeat("Z", 28)+"\n")
 		t.Setenv("DFS_ENGINE_STUB_EXIT", "1")
 		res := Run(Options{ExplicitCwd: repo})
 		if res.Kind != KindBlocked || res.LogSpill != nil {
 			t.Fatalf("small failure = %+v, want blocked with no spill", res)
+		}
+		if !strings.Contains(res.Tail, "[REDACTED:") || strings.Contains(res.Tail, strings.Repeat("Z", 28)) {
+			t.Fatal("small failure output was not redacted")
 		}
 	})
 
 	t.Run("large failure spills and redacts secrets", func(t *testing.T) {
 		repo, _ := preparePytestStubRepo(t, stub, "")
 		secret := "sk-" + strings.Repeat("Z", 28)
-		t.Setenv("DFS_ENGINE_STUB_OUTPUT", "token="+secret+"\n"+strings.Repeat("noise line\n", 55)+"FAIL\n")
+		begin := "-----" + "BEGIN RSA PRIVATE KEY-----"
+		end := "-----" + "END RSA PRIVATE KEY-----"
+		keyBody := "synthetic-private-key-body"
+		t.Setenv("DFS_ENGINE_STUB_OUTPUT", "--- FAIL: TestAuth\ntoken="+secret+"\n"+begin+"\n"+keyBody+"\n"+end+"\n"+strings.Repeat("noise line\n", 55)+"FAIL\n")
 		t.Setenv("DFS_ENGINE_STUB_EXIT", "1")
 		res := Run(Options{ExplicitCwd: repo})
 		if res.Kind != KindBlocked || res.ExitCode != 1 || res.LogSpill == nil || res.LogSpill.WriteError != "" {
@@ -51,8 +57,13 @@ func TestRunLogSpillRulesAndRedaction(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read spilled log: %v", err)
 		}
-		if strings.Contains(string(body), secret) || !strings.Contains(string(body), "[REDACTED:") {
-			t.Fatalf("secret not redacted in spilled log: %s", body)
+		for _, value := range []string{secret, keyBody, begin, end} {
+			if strings.Contains(string(body), value) || strings.Contains(res.Tail, value) {
+				t.Fatal("secret remained in the inline or persisted failure output")
+			}
+		}
+		if !strings.Contains(string(body), "[REDACTED:") || !strings.Contains(res.Tail, "--- FAIL: TestAuth") {
+			t.Fatal("redaction removed useful diagnostics")
 		}
 		assertNoReceipt(t, repo)
 	})
@@ -76,4 +87,34 @@ func TestRunLogSpillRulesAndRedaction(t *testing.T) {
 			t.Fatalf("expected WriteError without Path, got %+v", res.LogSpill)
 		}
 	})
+}
+
+func TestFailureOutputInvalidRedactionConfigDoesNotPersist(t *testing.T) {
+	stub := buildEngineStub(t)
+	repo, _ := preparePytestStubRepo(t, stub, "")
+	cfg := filepath.Join(repo, ".dfs.toml")
+	f, err := os.OpenFile(cfg, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString("\n[leak]\nextra_patterns = [\"CORP-[0-9]+\", \"[\"]\n"); err != nil {
+		f.Close()
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DFS_ENGINE_STUB_OUTPUT", "CORP-1234\n"+strings.Repeat("noise\n", 55)+"FAIL\n")
+	t.Setenv("DFS_ENGINE_STUB_EXIT", "2")
+	res := Run(Options{ExplicitCwd: repo})
+	if res.Kind != KindBlocked || res.ExitCode != 1 || !strings.Contains(res.Reason, "exited 2") {
+		t.Fatalf("failure verdict lost: kind=%v code=%d reason=%s", res.Kind, res.ExitCode, res.Reason)
+	}
+	if strings.Contains(res.Tail, "CORP-1234") || res.LogSpill == nil || res.LogSpill.Path != "" || res.LogSpill.WriteError == "" {
+		t.Fatal("invalid custom regex did not fail closed for failure output")
+	}
+	if _, err := os.Stat(storage.RunLogPath(filepath.Join(repo, ".git"))); !os.IsNotExist(err) {
+		t.Fatal("invalid redaction config persisted a log")
+	}
+	assertNoReceipt(t, repo)
 }
