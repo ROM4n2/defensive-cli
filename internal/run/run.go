@@ -299,7 +299,7 @@ func Run(options Options) (out Result) {
 	}
 
 	combined, exitCode, failedModules := aggregateResults(results, invocations)
-	emptyReason := engine.EmptyRunReason(engineName, combined)
+	emptyReason := runEvidence(results)
 	if emptyReason != "" {
 		action := "point the target at real tests; an empty run is not a pass."
 		if acceptance {
@@ -380,10 +380,11 @@ func executeInvocations(ctx context.Context, root string, invocations []invocati
 			}
 			requestTimeout = remaining
 		}
-		env := engine.SpawnEnv(root, inv.Argv, os.Environ())
+		argv := engine.TestCommand(inv.Argv)
+		env := engine.SpawnEnv(root, argv, os.Environ())
 		request := withHeartbeat(process.Request{
-			Argv: inv.Argv, Dir: root, Env: env, Timeout: requestTimeout,
-		}, options, inv.Argv)
+			Argv: argv, Dir: root, Env: env, Timeout: requestTimeout,
+		}, options, argv)
 		proc, startErr := process.Run(ctx, request)
 		if startErr != nil {
 			var typed *process.StartError
@@ -445,7 +446,7 @@ func combineResults(results []process.Result, invocations []invocation) string {
 		return ""
 	}
 	if len(invocations) == 1 && len(results) == 1 {
-		return results[0].Stdout + results[0].Stderr
+		return resultOutput(results[0])
 	}
 	var stdout strings.Builder
 	var stderr strings.Builder
@@ -456,7 +457,7 @@ func combineResults(results []process.Result, invocations []invocation) string {
 		}
 		header := fmt.Sprintf("== go module %s ==\n", label)
 		stdout.WriteString(header)
-		stdout.WriteString(proc.Stdout)
+		stdout.WriteString(displayStdout(proc))
 		if proc.Stderr != "" {
 			stderr.WriteString(header)
 			stderr.WriteString(proc.Stderr)
@@ -467,7 +468,7 @@ func combineResults(results []process.Result, invocations []invocation) string {
 
 func aggregateResults(results []process.Result, invocations []invocation) (string, int, []string) {
 	if len(results) == 1 && len(invocations) == 1 {
-		return results[0].Stdout + results[0].Stderr, results[0].ExitCode, nil
+		return resultOutput(results[0]), results[0].ExitCode, nil
 	}
 	passing := make([]int, 0, len(results))
 	failing := make([]int, 0)
@@ -499,7 +500,7 @@ func aggregateResults(results []process.Result, invocations []invocation) (strin
 		}
 		header := fmt.Sprintf("== go module %s ==\n", label)
 		stdout.WriteString(header)
-		stdout.WriteString(proc.Stdout)
+		stdout.WriteString(displayStdout(proc))
 		if proc.Stderr != "" {
 			stderr.WriteString(header)
 			stderr.WriteString(proc.Stderr)

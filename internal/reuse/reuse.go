@@ -6,12 +6,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"regexp"
 	"runtime"
 	"slices"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/ROM4n2/defensive-cli/internal/engine"
 )
 
 const (
@@ -55,9 +56,18 @@ func ResumeEligible(resume, acceptance bool, target *string, engineName, label s
 
 // SelectShards returns completed shards (in shard order) and pending shards.
 // Progress whose schema, tree or effective command differs is ignored.
+// ProgressSchema selects the native evidence contract. Old Go package-level
+// success counts cannot prove a test pass; Python evidence is unchanged.
+func ProgressSchema(command []string) string {
+	if engine.IsGoTest(command) {
+		return "2"
+	}
+	return ProgressSchemaVersion
+}
+
 func SelectShards(progress Progress, treeHash string, command, shards []string) (completed, pending []string, matched bool) {
 	pending = append([]string(nil), shards...)
-	if progress.SchemaVersion != ProgressSchemaVersion || progress.TreeHash != treeHash || !slices.Equal(progress.Command, command) {
+	if progress.SchemaVersion != ProgressSchema(command) || progress.TreeHash != treeHash || !slices.Equal(progress.Command, command) {
 		return nil, pending, false
 	}
 	doneSet := make(map[string]bool, len(progress.Completed))
@@ -137,13 +147,6 @@ func FreshGoCommand(argv []string) []string {
 // GoReuseEligible reports whether full Go suite reuse applies.
 func GoReuseEligible(reuseFull, resume bool, engineName string, argv []string, hasRootGoMod bool) bool {
 	return reuseFull && !resume && engineName == "go" && FullGoCommand(argv) && hasRootGoMod
-}
-
-var goPassPattern = regexp.MustCompile(`(?m)^--- PASS: (?:Test|Example)`)
-
-// PositiveGoPass reports whether verbose Go output proves at least one test passed.
-func PositiveGoPass(output string) bool {
-	return goPassPattern.MatchString(output)
 }
 
 // DisabledByCI reports whether the environment disables local full-suite reuse.

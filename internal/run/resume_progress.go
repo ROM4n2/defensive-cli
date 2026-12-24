@@ -131,7 +131,7 @@ func (p *resumeProgress) consumeLegacy() error {
 		return nil
 	}
 	record := storage.ProgressRecord{
-		SchemaVersion: reuse.ProgressSchemaVersion, TreeHash: p.treeHash,
+		SchemaVersion: reuse.ProgressSchema(p.command), TreeHash: p.treeHash,
 		Command: cloneIDs(p.command), Completed: cloneIDs(p.trusted), Evidence: cloneEvidence(p.evidence),
 	}
 	if err := p.store.Save(p.path, record); err != nil {
@@ -173,7 +173,7 @@ func (p *resumeProgress) recordPassed(id string, count int) {
 		return
 	}
 	record := storage.ProgressRecord{
-		SchemaVersion: reuse.ProgressSchemaVersion, TreeHash: p.treeHash,
+		SchemaVersion: reuse.ProgressSchema(p.command), TreeHash: p.treeHash,
 		Command: cloneIDs(p.command), Completed: cloneIDs(p.completed), Evidence: cloneEvidence(p.evidence),
 	}
 	if err := p.store.Save(p.path, record); err != nil {

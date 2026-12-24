@@ -9,6 +9,8 @@
 
 - Failure diagnostics and spilled logs now redact entire recognized PEM private-key blocks before truncation or display. Invalid custom leak patterns withhold captured failure output instead of persisting incompletely redacted logs; failure verdicts remain unchanged.
 
+- Native Go and Node test runs no longer sign receipts on package-only/zero/fully skipped evidence. Go uses native JSON test events without rerunning the suite; native Node requires a spec or TAP positive count, and explicit Jest/Vitest/Mocha zero summaries remain blocked. Old Go resume progress and local full-pass cache keys are rechecked under the stronger evidence contract. Existing explicit opaque checks keep their configured command semantics.
+
 ## v5.0.1 (2026-12-24)
 
 ### Receipt export

@@ -37,7 +37,7 @@ func runWithLocalReuse(ctx context.Context, root string, cfg config.Config, plan
 	freshInvocations := make([]invocation, 0, len(invocations))
 	candidates := make([]reuse.Candidate, 0, len(invocations))
 	for _, inv := range invocations {
-		argv := reuse.FreshGoCommand(inv.Argv)
+		argv := engine.TestCommand(reuse.FreshGoCommand(inv.Argv))
 		freshInvocations = append(freshInvocations, invocation{Argv: argv, Label: inv.Label})
 		candidates = append(candidates, reuse.Candidate{Argv: argv, Label: inv.Label})
 	}
@@ -85,7 +85,7 @@ func runWithLocalReuse(ctx context.Context, root string, cfg config.Config, plan
 		return *failure, true
 	}
 	combined, exitCode, failedModules := aggregateResults(results, freshInvocations)
-	emptyReason := engine.EmptyRunReason("go", combined)
+	emptyReason := runEvidence(results)
 	if emptyReason != "" {
 		result := blockedWithTail(
 			combined,
@@ -129,7 +129,7 @@ func runWithLocalReuse(ctx context.Context, root string, cfg config.Config, plan
 			postEnd = deadline
 		}
 		postTools, postOK := probeGoInputs(root, freshInvocations, postEnd)
-		if postOK && reuse.Fingerprint(candidates, postTools, os.Environ()) == fingerprint && reuse.PositiveGoPass(combined) {
+		if postOK && reuse.Fingerprint(candidates, postTools, os.Environ()) == fingerprint {
 			_ = storage.SaveLastPass(cachePath, storage.LastPassRecord{
 				Schema: reuse.LastPassSchema, Tree: initialTree, Fingerprint: fingerprint, VerifiedAt: record.VerifiedAt,
 			})
