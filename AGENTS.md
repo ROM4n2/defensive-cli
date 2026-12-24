@@ -3,11 +3,27 @@
 `dfs-cli` is a lightweight progressive gate for AI coding agents. Keep the interface small:
 `run`, `check`, `handoff`, `install`.
 
+## Architecture Reading Route (Progressive Disclosure — Read Before Editing)
+Before editing Go code, adding files/packages, introducing dependencies, or changing public contracts, follow this route in order:
+1. **Structure & Boundaries (Mandatory)**: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — 4-layer dependency DAG, package ownership, anti-god-file split thresholds (do NOT append new features to files >= 450 LOC), extension interfaces, and Reuse-First ladder.
+2. **Decision Records**: [docs/adr/README.md](docs/adr/README.md) — specifically [ADR-0002](docs/adr/0002-go-architecture.md) (monolith layers) and [ADR-0005](docs/adr/0005-next-wave-scoped-testing-concurrency-and-reuse.md) (pre-push, `#39` scoped run, `#43` concurrency, modularization & reuse).
+3. **Mechanical Gate**: `go -C go test -count=1 ./tests/architecture` enforces layer rules and package classification on every change.
+
 ## Design principles for every agent
-- Before changing Go code, read [ADR-0002](docs/adr/0002-go-architecture.md).
+- Follow [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [ADR-0002](docs/adr/0002-go-architecture.md).
   Keep command workflows independent and enforce dependency boundaries with Go tests.
-  New packages must have a clear owner. Get an architectural decision before changing
-  dependency directions; never weaken a test to admit an unreviewed exception.
+  New packages must have a clear owner and be classified in `architecture_test.go`. Get an
+  architectural decision before changing dependency directions; never weaken a test to admit
+  an unreviewed exception.
+- **Anti-God-File & Small Extension Interfaces**: Split files by reason to change instead of
+  appending new features into large files (e.g., `check/audit.go`, `cli/cli.go`, `run/run.go`).
+  Reserve small, consumer-side interfaces at real variation/test boundaries; never create
+  catch-all `utils`/`common` packages or speculative frameworks.
+- **Reuse First (No Reinventing the Wheel)**: Follow the Ladder of Reuse in
+  [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): native tools (`git`, `go test`, `pytest`) ->
+  Go stdlib -> existing internal single-source rules -> mature vetted OSS Go modules via an
+  explicit ADR waiver (like ADR-0003/0004). Never hand-roll fragile parsers or custom
+  schedulers when mature native/OSS solutions fit, and never pull heavy frameworks.
 - Preserve capabilities, not implementation accidents. The migration ends with one Go CLI,
   Go-owned tests and release tooling, and continued support for users' Python, Go and Node
   projects. A project's test runtime is not a dependency of the CLI itself.
