@@ -389,7 +389,15 @@ def test_config_errors_block_without_retry(body: str, needle: str, call, tmp_pat
 
     run_lines, go_lines = _parallel(check_cli, ["py", "go"])
     assert go_lines[1] == run_lines[1]
-    if needle != "not valid TOML":
+    if needle == "unknown key(s) in [tests]: cmd":
+        # Intentional ADR-0005 difference: Go adds the [tests.scopes] schema, so its
+        # allowed-key list is exactly the oracle's list plus ", scopes".
+        assert run_lines[0] == (
+            "[BLOCK] run: cannot load .dfs.toml — unknown key(s) in [tests]: cmd "
+            "(allowed: acceptance_command, command, fast_command, resume, reuse_full, run_timeout_s)"
+        )
+        assert go_lines[0] == run_lines[0][:-1] + ", scopes)"
+    elif needle != "not valid TOML":
         assert go_lines[0] == run_lines[0]
     assert not _state_file(repo).exists()
 
