@@ -180,8 +180,16 @@ func TestRunTimeoutAndCancelBlockWithoutIssuingReceipt(t *testing.T) {
 		counter := filepath.Join(t.TempDir(), "counter.txt")
 		t.Setenv("DFS_ENGINE_STUB_SLEEP", "30s")
 		t.Setenv("DFS_ENGINE_STUB_COUNTER", counter)
+		md := newManualDeadline()
+		defer md.Expire()
+		fallback := time.AfterFunc(5*time.Second, md.Expire)
+		defer fallback.Stop()
+		md.expireWhen(4*time.Second, func() bool {
+			body, err := os.ReadFile(counter)
+			return err == nil && len(strings.Fields(string(body))) >= 1
+		})
 		started := time.Now()
-		result := Run(Options{ExplicitCwd: repo, Timeout: 2 * time.Second})
+		result := Run(Options{ExplicitCwd: repo, Context: md, Timeout: time.Minute})
 		if result.Kind != KindBlocked || result.ExitCode != 1 {
 			t.Fatalf("timeout run = %+v, want blocked/1", result)
 		}
@@ -193,6 +201,32 @@ func TestRunTimeoutAndCancelBlockWithoutIssuingReceipt(t *testing.T) {
 		}
 		assertNoReceipt(t, repo)
 		assertRunsOnce(t, counter)
+	})
+
+	t.Run("timeout-wallclock", func(t *testing.T) {
+		repo := prepareEngineRepo(t, stub)
+		counter := filepath.Join(t.TempDir(), "counter.txt")
+		t.Setenv("DFS_ENGINE_STUB_SLEEP", "30s")
+		t.Setenv("DFS_ENGINE_STUB_COUNTER", counter)
+		started := time.Now()
+		result := Run(Options{ExplicitCwd: repo, Timeout: 200 * time.Millisecond})
+		if result.Kind != KindBlocked || result.ExitCode != 1 {
+			t.Fatalf("timeout run = %+v, want blocked/1", result)
+		}
+		if !strings.Contains(result.Reason, "soft timeout after") {
+			t.Fatalf("timeout reason = %q", result.Reason)
+		}
+		if elapsed := time.Since(started); elapsed > 5*time.Second {
+			t.Fatalf("timeout path took %s, want bounded return", elapsed)
+		}
+		assertNoReceipt(t, repo)
+		body, err := os.ReadFile(counter)
+		if err != nil && !os.IsNotExist(err) {
+			t.Fatalf("read counter: %v", err)
+		}
+		if lines := strings.Fields(string(body)); len(lines) > 1 || (len(lines) == 1 && lines[0] != "start") {
+			t.Fatalf("engine must run at most once on wall-clock timeout, counter=%q", string(body))
+		}
 	})
 
 	t.Run("cancel", func(t *testing.T) {

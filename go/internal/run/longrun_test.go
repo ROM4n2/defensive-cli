@@ -342,7 +342,7 @@ func TestRunResumeLegacySkippedProgressBlocksAndConsumes(t *testing.T) {
 
 func TestRunResumeInterruptionDoesNotPersistZeroEvidenceShard(t *testing.T) {
 	stub := buildEngineStub(t)
-	repo, _ := preparePytestStubRepo(t, stub, "resume = true\nrun_timeout_s = 3")
+	repo, _ := preparePytestStubRepo(t, stub, "resume = true\nrun_timeout_s = 60")
 	t.Setenv("DFS_ENGINE_STUB_COLLECT_OUTPUT", "tests/test_a.py::test_a\ntests/test_b.py::test_b\n")
 	t.Setenv("DFS_ENGINE_STUB_OUTPUT_MATCH", "tests/test_a.py")
 	t.Setenv("DFS_ENGINE_STUB_MATCH_OUTPUT", "1 skipped in 0.01s\n")
@@ -351,8 +351,16 @@ func TestRunResumeInterruptionDoesNotPersistZeroEvidenceShard(t *testing.T) {
 	t.Setenv("DFS_ENGINE_STUB_SLEEP_MATCH", "tests/test_b.py")
 	counter := filepath.Join(t.TempDir(), "counter.txt")
 	t.Setenv("DFS_ENGINE_STUB_COUNTER", counter)
-	result, events := runResumeEvents(t, repo)
-	if result.Kind != KindBlocked || result.Reason != "run: soft timeout after 3s — 0/2 shard(s) completed." {
+	md := newManualDeadline()
+	defer md.Expire()
+	fallback := time.AfterFunc(5*time.Second, md.Expire)
+	defer fallback.Stop()
+	md.expireWhen(4*time.Second, func() bool {
+		body, err := os.ReadFile(counter)
+		return err == nil && len(strings.Fields(string(body))) >= 3
+	})
+	result, events := runResumeEventsWithContext(t, repo, md)
+	if result.Kind != KindBlocked || result.Reason != "run: soft timeout after 60s — 0/2 shard(s) completed." {
 		t.Fatalf("interrupted run = %+v", result)
 	}
 	if hasEvent(events, ProgressShardPassed, "") {
@@ -531,24 +539,32 @@ func TestRunResumeTreeChangeThenRestoreInvalidatesChangedProgress(t *testing.T) 
 
 func TestRunResumePytestShardsTimeoutProgressAndRetry(t *testing.T) {
 	stub := buildEngineStub(t)
-	repo, stubPath := preparePytestStubRepo(t, stub, "resume = true\nrun_timeout_s = 3")
+	repo, stubPath := preparePytestStubRepo(t, stub, "resume = true\nrun_timeout_s = 60")
 	counter := filepath.Join(t.TempDir(), "counter.txt")
 	t.Setenv("DFS_ENGINE_STUB_COUNTER", counter)
 	t.Setenv("DFS_ENGINE_STUB_COLLECT_OUTPUT", "tests/test_a.py::test_a\ntests/test_b.py::test_b\n2 tests collected\n")
 	t.Setenv("DFS_ENGINE_STUB_SLEEP", "10s")
 	t.Setenv("DFS_ENGINE_STUB_SLEEP_MATCH", "tests/test_b.py")
 
+	md := newManualDeadline()
+	defer md.Expire()
+	fallback := time.AfterFunc(5*time.Second, md.Expire)
+	defer fallback.Stop()
+	md.expireWhen(4*time.Second, func() bool {
+		body, err := os.ReadFile(counter)
+		return err == nil && len(strings.Fields(string(body))) >= 3
+	})
 	var events []ProgressEvent
 	onProgress := func(event ProgressEvent) { events = append(events, event) }
 	started := time.Now()
-	result := Run(Options{ExplicitCwd: repo, OnProgress: onProgress})
+	result := Run(Options{ExplicitCwd: repo, Context: md, OnProgress: onProgress})
 	if elapsed := time.Since(started); elapsed > 6*time.Second {
 		t.Fatalf("resume timeout took too long: %s", elapsed)
 	}
 	if result.Kind != KindBlocked || result.ExitCode != 1 {
 		t.Fatalf("timeout result = %+v, want blocked", result)
 	}
-	if result.Reason != "run: soft timeout after 3s — 1/2 shard(s) completed." {
+	if result.Reason != "run: soft timeout after 60s — 1/2 shard(s) completed." {
 		t.Fatalf("reason = %q", result.Reason)
 	}
 	if !strings.Contains(result.Action, "resume the 1 remaining shard(s)") {
@@ -607,12 +623,22 @@ func TestRunResumePytestShardsTimeoutProgressAndRetry(t *testing.T) {
 
 func TestRunResumeProgressIsolatedPerWorktree(t *testing.T) {
 	stub := buildEngineStub(t)
-	repo, stubPath := preparePytestStubRepo(t, stub, "resume = true\nrun_timeout_s = 3")
+	repo, stubPath := preparePytestStubRepo(t, stub, "resume = true\nrun_timeout_s = 60")
+	counter := filepath.Join(t.TempDir(), "counter.txt")
+	t.Setenv("DFS_ENGINE_STUB_COUNTER", counter)
 	t.Setenv("DFS_ENGINE_STUB_COLLECT_OUTPUT", "tests/test_a.py::test_a\ntests/test_b.py::test_b\n")
 	t.Setenv("DFS_ENGINE_STUB_SLEEP", "10s")
 	t.Setenv("DFS_ENGINE_STUB_SLEEP_MATCH", "tests/test_b.py")
-	result := Run(Options{ExplicitCwd: repo})
-	if result.Kind != KindBlocked || result.Reason != "run: soft timeout after 3s — 1/2 shard(s) completed." {
+	md := newManualDeadline()
+	defer md.Expire()
+	fallback := time.AfterFunc(5*time.Second, md.Expire)
+	defer fallback.Stop()
+	md.expireWhen(4*time.Second, func() bool {
+		body, err := os.ReadFile(counter)
+		return err == nil && len(strings.Fields(string(body))) >= 3
+	})
+	result := Run(Options{ExplicitCwd: repo, Context: md})
+	if result.Kind != KindBlocked || result.Reason != "run: soft timeout after 60s — 1/2 shard(s) completed." {
 		t.Fatalf("timeout result = %+v", result)
 	}
 	mainProgress := filepath.Join(repo, ".git", "dfs-run-progress.json")
