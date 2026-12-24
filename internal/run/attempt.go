@@ -13,6 +13,13 @@ import (
 // independent acceptance proof unless this exact acceptance command failed.
 // If any retirement cannot be persisted the pending marker stays in place.
 func invalidateAttempt(gitDir string, attempt storage.Attempt) error {
+	// Keep historical tree evidence, but a later docs-only or scoped run
+	// must not derive a new receipt from it after an observed failure.
+	if attempt.AcceptanceKey == "" {
+		if err := storage.MarkScopeBaselineInvalidated(gitDir); err != nil {
+			return err
+		}
+	}
 	statePath := storage.StatePath(gitDir)
 	previous, err := storage.ReadState(statePath)
 	if err != nil {
@@ -109,7 +116,15 @@ func finishAttempt(gitDir string, attempt storage.Attempt, result *Result) {
 	if result.ExitCode != 0 && !result.preservePriorProof {
 		err = invalidateAttempt(gitDir, attempt)
 	} else {
-		err = storage.ClearAttempt(gitDir)
+		// Only an ordinary verified full suite may establish a new scope
+		// baseline. A cache hit, partial or independent acceptance cannot.
+		if result.ExitCode == 0 && result.Kind == KindVerified && result.Scope == "all" &&
+			attempt.AcceptanceKey == "" && (result.Source == "" || result.Source == receipt.ProvenanceExecuted) {
+			err = discardUnknownFile(storage.ScopeInvalidatedPath(gitDir))
+		}
+		if err == nil {
+			err = storage.ClearAttempt(gitDir)
+		}
 	}
 	if err != nil {
 		// A result whose journal cannot be settled is not a verification;

@@ -49,6 +49,9 @@ func runScoped(ctx context.Context, options Options, root string, cfg config.Con
 	if options.Acceptance || options.Target != nil || len(cfg.FastCommand) > 0 {
 		return Result{}, false, ""
 	}
+	if options.scopeRecovery {
+		return Result{}, false, "previous ordinary attempt failed or was interrupted; full verification required before scoped selection"
+	}
 	if options.Fresh {
 		return Result{}, false, "fresh run bypasses scoped selection"
 	}
@@ -58,6 +61,9 @@ func runScoped(ctx context.Context, options Options, root string, cfg config.Con
 	gitDir, ok := git.Dir(root)
 	if !ok {
 		return Result{}, false, "cannot resolve the git directory for the scoped baseline"
+	}
+	if storage.ScopeBaselineInvalidated(gitDir) {
+		return Result{}, false, "previous ordinary attempt failed or was interrupted; full verification required before scoped selection"
 	}
 	previous := storage.Load(storage.StatePath(gitDir))
 	if reason := scopeBaselineReason(previous); reason != "" {
