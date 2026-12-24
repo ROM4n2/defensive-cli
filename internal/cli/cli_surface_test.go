@@ -21,13 +21,13 @@ func TestHelpListsEveryKeptFlagAndTopLevelOptions(t *testing.T) {
 		"-C", "run", "--acceptance", "--discover", "--fresh",
 		"check", "--mode", "--only", "--emit-baseline", "--ratchet-guard", "--structure-base",
 		"handoff", "rotate", "verify", "--target", "--json",
-		"install", "--agent", "--dry-run", "--print",
+		"install", "--agent", "--dry-run", "--print", "inspect", "--toml",
 	} {
 		if !strings.Contains(out, token) {
 			t.Errorf("--help missing %q:\n%s", token, out)
 		}
 	}
-	for _, sub := range [][]string{{"run", "--help"}, {"check", "--help"}, {"handoff", "--help"}, {"install", "--help"}} {
+	for _, sub := range [][]string{{"run", "--help"}, {"check", "--help"}, {"handoff", "--help"}, {"install", "--help"}, {"inspect", "--help"}} {
 		rc, subOut, subErr := execCLI(sub...)
 		if rc != 0 || !strings.Contains(subOut, "usage: dfs-cli") {
 			t.Errorf("%v exit=%d stdout=%q stderr=%q", sub, rc, subOut, subErr)
@@ -53,6 +53,8 @@ func TestRemovedCommandsAndUsageErrorsExitOneWithTwoLineBlock(t *testing.T) {
 		{"leak-check"},
 		{"check", "--mode", "nonsense"},
 		{"handoff"},
+		{"inspect", "--fresh"},
+		{"inspect", "--toml", "--toml"},
 		{"run", "--discover", "server/..."},
 		{"run", "--discover", "--acceptance"},
 		{"check", "--structure-base", "HEAD"},

@@ -71,7 +71,7 @@ Enforced mechanically on both Linux and Windows by `go test ./tests/architecture
 | Interaction | `cmd/dfs-cli` | Thin `main()` entry (~10 LOC) | Zero flag parsing or logic |
 | Interaction | `internal/cli` | Flag parsing, subcommand dispatch, hook JSON | Zero gate rules or subprocess execution |
 | Interaction | `internal/output` | Bounded formatting, `[BLOCK]`/`[NEXT]`, diagnostics | Zero control-flow decisions |
-| Application | `internal/run` | `run` lifecycle: snapshot -> scope/reuse/resume -> exec -> receipt | Never called by `check`; no TOML decoding |
+| Application | `internal/run` | `run` lifecycle: snapshot -> scope/reuse/resume -> exec -> receipt; read-only `inspect` entrypoint discovery | Never called by `check`; no TOML decoding |
 | Application | `internal/check` | `stop`, `pre-commit`, `pre-push`, `ci`, baseline orchestration | Never invokes `run` or test suites |
 | Application | `internal/install` | Overlay Git hooks & agent Stop hook templates | Never embeds gate logic in hooks |
 | Application | `internal/handoff` | Handoff file rotation & verification | Never writes Stop receipts |
@@ -81,7 +81,7 @@ Enforced mechanically on both Linux and Windows by `go test ./tests/architecture
 | Capability | `internal/receipt` | Receipt issuance & matching verdicts, acceptance key | Zero JSON/file persistence |
 | Capability | `internal/reuse` | Resume shard selection & full-suite reuse eligibility | Zero disk reads/writes |
 | Capability | `internal/audit/*` | Pure audit rules (`hygiene`, `leak`, `repomap`, `structure`) | Zero Git command execution |
-| Infrastructure | `internal/config` | `.dfs.toml` schema decoding, validation & defaults | Zero gate/plan business decisions |
+| Infrastructure | `internal/config` | `.dfs.toml` schema decoding, validation & defaults; bounded static manifest facts | Zero gate/plan business decisions |
 | Infrastructure | `internal/git` | Git subprocess facts (status, diff, snapshot, rev-list, cat-file) | Zero policy/verdict decisions |
 | Infrastructure | `internal/process` | Cross-platform process tree execution, Job Object/PGID cleanup, streaming | Zero engine semantics |
 | Infrastructure | `internal/storage` | Atomic persistence (`dfs-state.json`, progress, last-pass) | Zero eligibility/receipt rules |
