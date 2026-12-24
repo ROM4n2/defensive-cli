@@ -90,6 +90,7 @@ This migrates the old command in project settings without changing other hooks o
 | Command | Key flags | Responsibility |
 |---|---|---|
 | `dfs-cli run [target]` | `target` must be an existing test file/dir/package inside the repo | Runs the locked array template (`shell=False`); a green run with 0 executed cases is a failure; on success writes a `<git-dir>/dfs-state.json` receipt |
+| `dfs-cli inspect` | `--toml` | Statically report test entrypoints and optionally print a reviewable full-command proposal; never run tests or write configuration |
 | `dfs-cli check` | `--mode stop\|pre-commit\|ci\|pre-push`, `--only hygiene\|structure\|map-status\|leak`, `--emit-baseline`, `--ratchet-guard`, `--budget-s`, `--range` | Unified progressive gate; `pre-push` is an optional push-time anti-leak layer |
 | `dfs-cli handoff rotate` | `--target`, `--json` | Atomically rotates `.dfs/handoff.md` → `.dfs/handoff.prev.md` and writes a `head_sha`/`branch`-only frontmatter |
 | `dfs-cli handoff verify` | `--target` | Verifies existence, untracked + ignored state, and frontmatter parity with `HEAD`/branch (short SHA prefixes accepted) |
@@ -100,6 +101,12 @@ This migrates the old command in project settings without changing other hooks o
 `dfs-cli run` and `dfs-cli run --acceptance` are non-interactive: child commands see EOF on stdin and do not receive piped input from the caller. Pass test or acceptance data through files or arguments, and make acceptance commands exit nonzero when required input is missing rather than passing without checks.
 
 During long runs, `dfs-cli run` emits a heartbeat line to stderr every 10 seconds with the latest engine output and its silence duration (`[RUN] <command> still running (elapsed Ns, last output Ms ago: "<latest output>")`, or `no output yet`); partial output without a trailing newline is tracked as well, so a stalled suite shows where it stopped and how long it has been quiet. Runs shorter than that keep their existing output. The heartbeat provides progress and surviving progress if the caller kills the process, but it does not extend a hard caller timeout: if the full suite can exceed an agent shell tool's default timeout (for example 120 seconds), pass a larger timeout explicitly or use a scoped target / `fast_command` during iteration.
+
+### New repositories: inspect the test entrypoint first
+
+Run `dfs-cli inspect` for Go, pytest and Node root/nested candidates, reusable native capabilities and tool presence on PATH. With exactly one unambiguous root entrypoint, `dfs-cli inspect --toml` prints a proposal containing only the existing `[tests].command` schema to stdout. Review it before creating a config; never redirect into an existing `.dfs.toml` (the shell truncates it before the command executes).
+
+This is static read-only inspection: it does not execute runners, configuration scripts, package managers or tests, install dependencies, write receipts, or enable scopes/cache. Go uses the go.mod marker; Python uses pytest markers or explicit dependencies; Node proposes only known Jest/Vitest/node --test scripts with npm/pnpm/yarn entrypoints. Existing configuration, mixed/nested projects, custom scripts, conflicting lockfiles, unknown entries and nonempty PYTEST_ADDOPTS require review; `--toml` blocks rather than guesses. Presence is not proof of runnability or full verification. Existing `run --discover` is unchanged.
 
 ### Opt-in scoped verification
 

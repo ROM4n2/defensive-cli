@@ -74,6 +74,8 @@ parsedGlobal:
 	case "--version":
 		fmt.Fprintf(stdout, "dfs-cli %s\n", version)
 		return 0
+	case "inspect":
+		return inspectCommand(explicitCwd, rest, stdout, stderr)
 	case "run":
 		return runCommand(explicitCwd, rest, stdout, stderr)
 	case "check":
@@ -84,7 +86,7 @@ parsedGlobal:
 		return installCommand(explicitCwd, rest, stdout, stderr)
 	default:
 		return usage(stderr, fmt.Sprintf(
-			"argument command: invalid choice: %s (choose from 'run', 'check', 'handoff', 'install')",
+			"argument command: invalid choice: %s (choose from 'run', 'check', 'handoff', 'install', 'inspect')",
 			quote(command),
 		))
 	}
@@ -94,7 +96,7 @@ func usage(stderr io.Writer, message string) int {
 	output.Block(
 		stderr,
 		"bad usage: "+message,
-		"run `dfs-cli --help`; commands are run / check / handoff / install.",
+		"run `dfs-cli --help`; commands are run / check / handoff / install / inspect.",
 	)
 	return 1
 }
@@ -104,7 +106,8 @@ func quote(value string) string {
 }
 
 func printHelp(w io.Writer) {
-	fmt.Fprintln(w, "usage: dfs-cli [-C DIR] <run|check|handoff|install> ...")
+	fmt.Fprintln(w, "usage: dfs-cli [-C DIR] <run|check|handoff|install|inspect> ...")
+	fmt.Fprintln(w, "  inspect [--toml]  read-only runner discovery and configuration proposal")
 	fmt.Fprintln(w, "  run [TARGET] [--acceptance|--discover|--fresh]  run tests and issue a tree-hash receipt")
 	fmt.Fprintln(w, "  check --mode stop [--claude-hook|--pi-hook|--require-acceptance]  progressive gate (Stop)")
 	fmt.Fprintln(w, "  check --mode pre-commit|ci [--only STEP] [--emit-baseline] [--ratchet-guard] [--structure-base REV]  audit gate")

@@ -86,6 +86,7 @@ dfs-cli check --mode ci
 | 命令 | 关键参数 | 职责 |
 |---|---|---|
 | `dfs-cli run [target]` | `target` 仅接受仓库内已存在的测试文件/目录/包路径 | 以锁定模板（参数数组、`shell=False`）执行测试；0 用例的“假绿”判定为失败；默认运行（或 Go 的 `./...`）通过后写入 `<git-dir>/dfs-state.json`，其他定向测试不写回执 |
+| `dfs-cli inspect` | `--toml` | 静态识别根级测试入口与候选工具，只输出审阅建议，不运行测试或修改配置 |
 | `dfs-cli check` | `--mode stop\|pre-commit\|ci\|pre-push`、`--only hygiene\|structure\|map-status\|leak`、`--emit-baseline`、`--ratchet-guard`、`--budget-s`、`--range` | 统一渐进式门禁；`pre-push` 为可选的推送前防泄漏层 |
 | `dfs-cli handoff rotate` | `--target`、`--json` | 原子轮转 `.dfs/handoff.md` → `.dfs/handoff.prev.md`，写入仅含 `head_sha`、`branch` 的新 frontmatter |
 | `dfs-cli handoff verify` | `--target` | 校验存在性、未被跟踪、已被忽略，且 frontmatter 与当前 `HEAD`/分支一致（支持短 SHA 前缀） |
@@ -96,6 +97,12 @@ dfs-cli check --mode ci
 `dfs-cli run` 和 `dfs-cli run --acceptance` 都是非交互命令：子进程从标准输入立即读到 EOF，不会收到调用方的管道输入。测试或验收需要数据时，请通过文件或参数传入；验收缺少必需输入时，入口脚本应返回非零，而不是把空跑当作通过。
 
 长耗时运行期间，`dfs-cli run` 每 10 秒向 stderr 输出一行心跳，并附带最近一次引擎输出和静默时长（`[RUN] <command> still running (elapsed Ns, last output Ms ago: "<latest output>")`；尚无输出时为 `no output yet`），没有换行符的部分输出也会被即时跟踪，因此测试卡死时能看出最后停在哪一步以及已经静默多久。短于 10 秒的运行输出不变。心跳只能提供进度并被调用方杀掉前的现场，不能延长调用方的硬超时——如果全量套件可能超过 Agent shell 工具的默认超时（例如 120 秒），请在调用时显式调大 timeout，或在迭代阶段使用定向 target / `fast_command`。
+
+### 新仓库：先检查测试入口
+
+运行 `dfs-cli inspect`，查看 Go、pytest、Node 的根级和嵌套候选、可借用的原生能力及 PATH 上的工具是否存在。对唯一明确的根级入口，可运行 `dfs-cli inspect --toml`，仅向 stdout 输出当前配置格式的 `[tests].command` 建议。先人工审阅并新建配置，不要直接重定向到已有 `.dfs.toml`（shell 会在命令执行前截断文件）。
+
+这是只读静态检查，不执行 runner、配置脚本、包管理器或测试，不安装依赖、不写回执，也不自动启用 scopes/cache。Go 使用 go.mod 标记；Python 识别 pytest 标记或明确的 pytest 依赖；Node 只建议已知的 Jest/Vitest/node --test 脚本及 npm/pnpm/yarn 入口。现有配置、混合/嵌套项目、自定义脚本、矛盾的锁文件、未知入口或非空 PYTEST_ADDOPTS 等需人工审阅；这时 `--toml` 阻断而非猜测。工具存在不等于可运行，也不代表已验证过全量测试。原有 `run --discover` 行为不变。
 
 ### 可选：可信按需选测
 

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- Read-only `inspect [--toml]` reports static Go, pytest and Node runner candidates and reusable native capabilities. An unambiguous root entrypoint can yield a reviewable full-command TOML proposal; existing configuration, mixed/nested or unsupported projects require review. No tests, dependency installs, receipts, automatic scoped selection or writes.
+
 ### Fixed
 
 - Pre-push anti-leak scans now block on failed Git commit enumeration, message or diff reads, malformed or incomplete ref input, and a budget exhausted during the final read. Genuine empty input and ref deletion still pass; incomplete scans no longer report successful verification.

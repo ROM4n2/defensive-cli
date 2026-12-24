@@ -426,8 +426,10 @@ func HasRootMarker(root string) bool {
 	return false
 }
 
+var pytestLocalExecutables = []string{".venv/Scripts/pytest.exe", ".venv/bin/pytest"}
+
 func DetectPytestCommand(root string) []string {
-	for _, rel := range []string{".venv/Scripts/pytest.exe", ".venv/bin/pytest"} {
+	for _, rel := range pytestLocalExecutables {
 		candidate := filepath.Join(root, filepath.FromSlash(rel))
 		if info, err := os.Stat(candidate); err == nil && info.Mode().IsRegular() {
 			return []string{filepath.ToSlash(candidate), "-q"}
