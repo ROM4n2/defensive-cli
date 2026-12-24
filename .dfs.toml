@@ -1,0 +1,126 @@
+# Repository-local verification (ADR-0005). New worktrees need a full receipt.
+# Only named Markdown files which are not executable inputs, and package-local
+# Go test sources, qualify. Production code, shared inputs and unknown paths
+# fall back to the full suite; CI still runs go test -count=1 ./... independently.
+[tests.scopes]
+allow_no_tests = true
+no_test_paths = [
+    "README.md",
+    "README.en.md",
+    "docs/ARCHITECTURE.md",
+    "docs/adr/0001-go-migration.md",
+    "docs/adr/0002-go-architecture.md",
+    "docs/adr/0003-go-dependency-waiver.md",
+    "docs/adr/0004-python-parser-dependency-waiver.md",
+    "docs/adr/0005-next-wave-scoped-testing-concurrency-and-reuse.md",
+    "docs/adr/README.md",
+    "docs/host-result-recovery.md",
+    "docs/host-task-isolation.md",
+    "docs/specs/2026-12-21-go-migration-lifecycle-design.md",
+    "docs/specs/2026-12-21-run-feedback-design.md",
+]
+
+[[tests.scopes.rules]]
+name = "audit-hygiene-tests"
+paths = ["internal/audit/hygiene/*_test.go"]
+command = ["go", "test", "-count=1", "./internal/audit/hygiene"]
+
+[[tests.scopes.rules]]
+name = "audit-leak-tests"
+paths = ["internal/audit/leak/*_test.go"]
+command = ["go", "test", "-count=1", "./internal/audit/leak"]
+
+[[tests.scopes.rules]]
+name = "audit-structure-tests"
+paths = ["internal/audit/structure/*_test.go"]
+command = ["go", "test", "-count=1", "./internal/audit/structure"]
+
+[[tests.scopes.rules]]
+name = "check-tests"
+paths = ["internal/check/*_test.go"]
+command = ["go", "test", "-count=1", "./internal/check"]
+
+[[tests.scopes.rules]]
+name = "cli-tests"
+paths = ["internal/cli/*_test.go"]
+command = ["go", "test", "-count=1", "./internal/cli"]
+
+[[tests.scopes.rules]]
+name = "config-tests"
+paths = ["internal/config/*_test.go"]
+command = ["go", "test", "-count=1", "./internal/config"]
+
+[[tests.scopes.rules]]
+name = "engine-tests"
+paths = ["internal/engine/*_test.go"]
+command = ["go", "test", "-count=1", "./internal/engine"]
+
+[[tests.scopes.rules]]
+name = "fsio-tests"
+paths = ["internal/fsio/*_test.go"]
+command = ["go", "test", "-count=1", "./internal/fsio"]
+
+[[tests.scopes.rules]]
+name = "gate-tests"
+paths = ["internal/gate/*_test.go"]
+command = ["go", "test", "-count=1", "./internal/gate"]
+
+[[tests.scopes.rules]]
+name = "git-tests"
+paths = ["internal/git/*_test.go"]
+command = ["go", "test", "-count=1", "./internal/git"]
+
+[[tests.scopes.rules]]
+name = "handoff-tests"
+paths = ["internal/handoff/*_test.go"]
+command = ["go", "test", "-count=1", "./internal/handoff"]
+
+[[tests.scopes.rules]]
+name = "install-tests"
+paths = ["internal/install/*_test.go"]
+command = ["go", "test", "-count=1", "./internal/install"]
+
+[[tests.scopes.rules]]
+name = "output-tests"
+paths = ["internal/output/*_test.go"]
+command = ["go", "test", "-count=1", "./internal/output"]
+
+[[tests.scopes.rules]]
+name = "process-tests"
+paths = ["internal/process/*_test.go"]
+command = ["go", "test", "-count=1", "./internal/process"]
+
+[[tests.scopes.rules]]
+name = "receipt-tests"
+paths = ["internal/receipt/*_test.go"]
+command = ["go", "test", "-count=1", "./internal/receipt"]
+
+[[tests.scopes.rules]]
+name = "reuse-tests"
+paths = ["internal/reuse/*_test.go"]
+command = ["go", "test", "-count=1", "./internal/reuse"]
+
+[[tests.scopes.rules]]
+name = "run-tests"
+paths = ["internal/run/*_test.go"]
+command = ["go", "test", "-count=1", "./internal/run"]
+
+[[tests.scopes.rules]]
+name = "storage-tests"
+paths = ["internal/storage/*_test.go"]
+command = ["go", "test", "-count=1", "./internal/storage"]
+
+[[tests.scopes.rules]]
+name = "testplan-tests"
+paths = ["internal/testplan/*_test.go"]
+command = ["go", "test", "-count=1", "./internal/testplan"]
+
+[[tests.scopes.rules]]
+name = "architecture-tests"
+paths = ["tests/architecture/*_test.go"]
+command = ["go", "test", "-count=1", "./tests/architecture"]
+
+[[tests.scopes.rules]]
+name = "e2e-tests"
+paths = ["tests/e2e/*_test.go"]
+command = ["go", "test", "-count=1", "./tests/e2e"]

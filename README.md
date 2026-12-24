@@ -97,6 +97,12 @@ dfs-cli check --mode ci
 
 长耗时运行期间，`dfs-cli run` 每 10 秒向 stderr 输出一行心跳，并附带最近一次引擎输出和静默时长（`[RUN] <command> still running (elapsed Ns, last output Ms ago: "<latest output>")`；尚无输出时为 `no output yet`），没有换行符的部分输出也会被即时跟踪，因此测试卡死时能看出最后停在哪一步以及已经静默多久。短于 10 秒的运行输出不变。心跳只能提供进度并被调用方杀掉前的现场，不能延长调用方的硬超时——如果全量套件可能超过 Agent shell 工具的默认超时（例如 120 秒），请在调用时显式调大 timeout，或在迭代阶段使用定向 target / `fast_command`。
 
+### 可选：可信按需选测
+
+`[tests.scopes]` 将显式路径规则映射到测试命令；默认不开启。基于当前 worktree 与上一张完整或按需验证回执的树差异选测，不基于 HEAD 猜测。首次运行、共享或未匹配路径、无法确认基准、`--fresh` 和 CI 都不使用按需选测；`fast_command` 与按需选测不要混用。按需通过仍绑定当前完整树，但回执明确标注 `scoped:<name>`，不会冒充 `all`。
+
+本仓库的 [`.dfs.toml`](.dfs.toml) 已启用保守规则：明确列出的纯文档不跑测试；仅修改一个包的 `*_test.go` 时跑该包全部测试；生产代码、共享输入和未知路径仍走全量。迭代阶段可定向跑包，交接时裸跑一次获得当前树的实际范围回执。远端 CI 继续独立执行 `go test -count=1 ./...`。任意仓库需要根据实际依赖维护规则，不能直接照搬本仓库配置。
+
 ### 可选：长套件分片续跑与软超时
 
 在 `.dfs.toml` 的 `[tests]` 设置 `resume = true` 后，裸 `dfs-cli run` 会把 pytest 套件按测试文件（来自 collection 或按 diff 推导的变更测试文件）、Go 套件按实际含测试文件的 package 拆成分片逐个执行。每个分片通过后立即把已完成分片写入 `<git-dir>/dfs-run-progress.json`，进度绑定当前工作树哈希和有效测试命令；被调用方硬超时杀掉后，下一次同 tree、同命令的裸 `dfs-cli run` 会跳过已完成分片继续跑剩余分片，全部通过后才写入 Stop 回执并清除进度。工作树或测试命令一旦变化，旧进度自动失效。`resume` 默认关闭；`fast_command`、带 target 的运行以及 `--acceptance` 不使用分片续跑。

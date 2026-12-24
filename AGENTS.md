@@ -47,6 +47,13 @@ Before editing Go code, adding files/packages, introducing dependencies, or chan
   and usability claims with before/after evidence; label unmeasured benefits as hypotheses.
 
 ## Verification
+- During iteration, use `dfs-cli run ./internal/<package>` or the narrowest native Go test for feedback.
+  A targeted run does not update the Stop receipt.
+- At handoff, run bare `dfs-cli run` once for the actual worktree. The checked-in `.dfs.toml`
+  selects changed package-local test files or approved prose-only edits from the last verified receipt.
+  First run, production/shared/unknown changes and missing baselines fall back to the full suite.
+  Do not widen scope rules to make a gate pass; update them only in a reviewed change.
+- Full validation for architectural/feature changes and before release (CI remains full):
 - `go vet ./...` and `go vet -tags pi_e2e ./...`
 - `go test -count=1 ./tests/architecture`
 - `go test -count=1 ./...`
