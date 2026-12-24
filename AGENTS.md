@@ -1,7 +1,9 @@
 # Project Guidelines
 
 `dfs-cli` is a lightweight progressive gate for AI coding agents. Keep the interface small:
-`run`, `check`, `handoff`, `install`; optional read-only setup discovery: `inspect [--toml]` (no test or receipt).
+`run`, `check`, `handoff`, `install`, `receipt`, and read-only `inspect`.
+See [FEATURES.md](FEATURES.md) for the maintained user-facing capability catalog.
+Update it with changes to visible behavior or limits; record release history in [CHANGELOG.md](CHANGELOG.md).
 
 ## Architecture Reading Route (Progressive Disclosure — Read Before Editing)
 Before editing Go code, adding files/packages, introducing dependencies, or changing public contracts, follow this route in order:
