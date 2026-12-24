@@ -4,6 +4,8 @@
 
 ### Fixed
 
+- A failed same-tree re-verification retires contradictory Stop/cache evidence; an interrupted receipt transaction and concurrent writers fail closed until recovery (#103). Independent acceptance and different-tree historical baselines remain separately scoped.
+
 - Failure diagnostics and spilled logs now redact entire recognized PEM private-key blocks before truncation or display. Invalid custom leak patterns withhold captured failure output instead of persisting incompletely redacted logs; failure verdicts remain unchanged.
 
 ## v5.0.1 (2026-12-24)

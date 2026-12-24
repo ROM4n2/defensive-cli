@@ -132,7 +132,7 @@ func runScoped(ctx context.Context, options Options, root string, cfg config.Con
 	verdict := receipt.Decide(0, "", false, initialTree, finalTree)
 	switch verdict.Kind {
 	case receipt.VerdictTreeChanged:
-		return blockedWithTail(
+		return changedTreeResult(
 			combined,
 			"run: worktree changed while tests were running; no new receipt was issued.",
 			"stop concurrent edits or tracked output writes, then re-run `dfs-cli run`.",

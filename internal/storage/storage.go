@@ -39,17 +39,27 @@ func StatePath(gitDir string) string {
 }
 
 func Load(path string) Record {
+	record, _ := ReadState(path)
+	return record
+}
+
+// ReadState exposes I/O errors for receipt transactions. Historical malformed
+// records still mean no evidence, exactly as they do for Load.
+func ReadState(path string) (Record, error) {
 	body, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return Record{}, nil
+	}
 	if err != nil {
-		return Record{}
+		return Record{}, err
 	}
 	var raw any
 	if err := json.Unmarshal(body, &raw); err != nil {
-		return Record{}
+		return Record{}, nil
 	}
 	object, ok := raw.(map[string]any)
 	if !ok {
-		return Record{}
+		return Record{}, nil
 	}
 	return Record{
 		TreeHash:      pyString(object["tree_hash"]),
@@ -57,7 +67,7 @@ func Load(path string) Record {
 		VerifiedAt:    pyString(object["verified_at"]),
 		AcceptanceKey: pyString(object["acceptance_key"]),
 		FailCount:     pyFailCount(object["fail_count"]),
-	}
+	}, nil
 }
 
 // pyString mirrors Python's `str(value or "")` for historical receipt fields.

@@ -75,6 +75,18 @@ func Stop(options Options) Result {
 		return errorResult(options, err.Error(), action)
 	}
 
+	gitDir, hasDir := git.Dir(root)
+	if !hasDir {
+		return errorResult(options, "cannot resolve the git directory", "run this from inside a Git repository.")
+	}
+	lock, err := storage.LockReceipt(gitDir)
+	if err != nil {
+		return errorResult(options, "receipt transaction unavailable — "+err.Error(), "wait for the run/check or fix Git directory permissions, then re-run `dfs-cli check`.")
+	}
+	defer lock.Close()
+	if err := storage.RequireSettled(gitDir); err != nil {
+		return errorResult(options, err.Error(), "re-run `dfs-cli run` to settle receipt evidence.")
+	}
 	rawEntries, ok := git.StatusEntries(root)
 	if !ok {
 		return errorResult(options, "git status failed in this worktree", "fix the input above and re-run `dfs-cli check`.")
@@ -110,11 +122,7 @@ func Stop(options Options) Result {
 	}
 
 	treeHash, hasTree := git.WorktreeTreeHash(root)
-	gitDir, hasDir := git.Dir(root)
-	statePath := ""
-	if hasDir {
-		statePath = storage.StatePath(gitDir)
-	}
+	statePath := storage.StatePath(gitDir)
 	previous := storage.Load(statePath)
 	matches := hasTree && receipt.Matches(receipt.Proof{TreeHash: previous.TreeHash}, treeHash)
 
@@ -192,14 +200,23 @@ func RequireAcceptance(options Options) AcceptanceResult {
 			"configure `[tests] acceptance_command` in .dfs.toml.",
 		)
 	}
+	gitDir, hasDir := git.Dir(root)
+	if !hasDir {
+		return acceptanceError("cannot resolve the git directory", "run this from inside a Git repository.")
+	}
+	lock, err := storage.LockReceipt(gitDir)
+	if err != nil {
+		return acceptanceError("receipt transaction unavailable — "+err.Error(), "wait for the run/check or fix Git directory permissions, then re-run `dfs-cli check`.")
+	}
+	defer lock.Close()
+	if err := storage.RequireSettled(gitDir); err != nil {
+		return acceptanceError(err.Error(), "re-run `dfs-cli run` to settle receipt evidence.")
+	}
 	treeHash, ok := git.WorktreeTreeHash(root)
 	if !ok {
 		return acceptanceError("cannot compute the worktree tree hash", "fix the input above and re-run `dfs-cli check`.")
 	}
-	statePath := ""
-	if gitDir, hasDir := git.Dir(root); hasDir {
-		statePath = storage.StatePath(gitDir)
-	}
+	statePath := storage.StatePath(gitDir)
 	previous := storage.Load(statePath)
 	expected := receipt.AcceptanceKey(treeHash, cfg.AcceptanceCommand)
 	if previous.AcceptanceKey != expected {
