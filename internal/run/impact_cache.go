@@ -190,6 +190,13 @@ func impactFingerprint(root string, cfg config.Config, invocations []invocation,
 	return fp, fp != ""
 }
 
+func impactUnitHash(unit testplan.SelectedUnit, tree string, snap testplan.GoGraphSnapshot, blobs map[string]string) string {
+	if unit.TreeBoundCache {
+		return reuse.ComputeTreeBoundUnitHash(unit.ID, unit.Argv, tree)
+	}
+	return reuse.ComputeUnitHash(unit.ID, unit.Argv, collectUnitBlobs(unit.ID, snap, blobs))
+}
+
 func collectUnitBlobs(unitID string, snap testplan.GoGraphSnapshot, blobs map[string]string) map[string]string {
 	visited := make(map[string]bool)
 	queue := []string{unitID}

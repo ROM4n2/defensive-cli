@@ -51,6 +51,20 @@ func validCacheTimestamp(value string) bool {
 
 // ComputeUnitHash binds unit ID, effective argv, and sorted file blob hashes.
 func ComputeUnitHash(unitID string, argv []string, files map[string]string) string {
+	return computeUnitHash(unitID, argv, files, "")
+}
+
+// ComputeTreeBoundUnitHash conservatively covers declared non-import inputs by
+// binding the proof to the whole current Git tree. Its distinct key also makes
+// older import-only proofs ineligible for explicitly cacheable trigger targets.
+func ComputeTreeBoundUnitHash(unitID string, argv []string, tree string) string {
+	if tree == "" {
+		return ""
+	}
+	return computeUnitHash(unitID, argv, nil, tree)
+}
+
+func computeUnitHash(unitID string, argv []string, files map[string]string, tree string) string {
 	paths := make([]string, 0, len(files))
 	for p := range files {
 		paths = append(paths, p)
@@ -64,10 +78,12 @@ func ComputeUnitHash(unitID string, argv []string, files map[string]string) stri
 		UnitID string      `json:"unit_id"`
 		Argv   []string    `json:"argv"`
 		Files  [][2]string `json:"files"`
+		Tree   string      `json:"tree,omitempty"`
 	}{
 		UnitID: unitID,
 		Argv:   argv,
 		Files:  pairs,
+		Tree:   tree,
 	}
 	encoded, err := json.Marshal(payload)
 	if err != nil {
