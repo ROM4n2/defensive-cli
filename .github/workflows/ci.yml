@@ -9,6 +9,11 @@ on:
 permissions:
   contents: read
 
+# Only a new revision of the same PR cancels previous CI work.
+concurrency:
+  group: dfs-cli-ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   go-ci:
     name: ${{ matrix.os }} / Go
@@ -24,17 +29,44 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      - name: Select verification scope
+        id: scope
+        shell: bash
+        env:
+          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          scope=full
+          # Do not execute a changed candidate's classifier as the skip policy.
+          if [[ "$GITHUB_EVENT_NAME" == pull_request && "$GITHUB_WORKFLOW" == CI && "$PR_BASE_REF" == main && "$PR_BASE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            detector=$(mktemp)
+            if git show "$PR_BASE_SHA:.github/ci/docs-only.sh" > "$detector" 2>/dev/null; then
+              result=$(bash "$detector" "$GITHUB_EVENT_NAME" "$PR_BASE_SHA" "$PR_HEAD_SHA") || result=full
+              [[ "$result" != docs ]] || scope=docs
+            fi
+            rm -f "$detector"
+          fi
+          echo "mode=$scope" >> "$GITHUB_OUTPUT"
+          echo "CI scope: $scope"
+      - name: Verify CI scope classifier
+        if: steps.scope.outputs.mode != 'docs' && runner.os == 'Linux'
+        shell: bash
+        run: bash .github/ci/docs-only-test.sh
       - uses: actions/setup-go@7a3fe6cf4cb3a834922a1244abfce67bcef6a0c5 # v6.2.0
         with:
           go-version: '1.26.12'
-          cache: false
+          cache: true
+          cache-dependency-path: go.sum
       - name: Vet Go module
+        if: steps.scope.outputs.mode != 'docs'
         run: go vet ./...
       - name: Vet pi_e2e tagged tests
+        if: steps.scope.outputs.mode != 'docs'
         run: go vet -tags pi_e2e ./...
-      - name: Run architecture boundary tests
-        run: go test -count=1 ./tests/architecture
-      - name: Run Go test suite
+      - name: Run Go test suite (includes architecture)
+        if: steps.scope.outputs.mode != 'docs'
         env:
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
@@ -59,7 +91,7 @@ jobs:
           fi
           "$RUNNER_TEMP/dfs-bin/dfs-cli${ext}" check --mode ci
       - name: Zero-Python PATH smoke (Linux)
-        if: runner.os == 'Linux'
+        if: steps.scope.outputs.mode != 'docs' && runner.os == 'Linux'
         shell: bash
         run: |
           set -euo pipefail
@@ -105,7 +137,7 @@ jobs:
             exit 1
           fi
       - name: Zero-Python PATH smoke (Windows)
-        if: runner.os == 'Windows'
+        if: steps.scope.outputs.mode != 'docs' && runner.os == 'Windows'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
