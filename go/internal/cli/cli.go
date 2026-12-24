@@ -13,7 +13,6 @@ import (
 	"syscall"
 
 	"github.com/ROM4n2/defensive-cli/go/internal/check"
-	"github.com/ROM4n2/defensive-cli/go/internal/config"
 	"github.com/ROM4n2/defensive-cli/go/internal/git"
 	"github.com/ROM4n2/defensive-cli/go/internal/handoff"
 	"github.com/ROM4n2/defensive-cli/go/internal/install"
@@ -97,11 +96,6 @@ func usage(stderr io.Writer, message string) int {
 		"bad usage: "+message,
 		"run `dfs-cli --help`; commands are run / check / handoff / install.",
 	)
-	return 1
-}
-
-func unsupported(stderr io.Writer, subject string) int {
-	output.Block(stderr, config.UnsupportedCommand(subject), config.CoverageGapAction)
 	return 1
 }
 
@@ -340,6 +334,8 @@ func renderCheckEvents(stdout, stderr io.Writer, result check.Result) int {
 			output.BaselineLine(stdout, event.Text)
 		case check.EventIndented:
 			output.Indented(stdout, event.Text)
+		case check.EventStderrLine:
+			fmt.Fprintln(stderr, event.Text)
 		}
 	}
 	return result.ExitCode
@@ -387,7 +383,7 @@ func checkCommand(explicitCwd string, args []string, stdout, stderr io.Writer) i
 		BudgetS:       parsed.budgetS,
 		Range:         parsed.rangeSpec,
 	}
-	if parsed.emitBaseline {
+	if parsed.emitBaseline && parsed.mode != "pre-push" {
 		return renderCheckEvents(stdout, stderr, check.EmitBaseline(options))
 	}
 	switch parsed.mode {
@@ -396,7 +392,7 @@ func checkCommand(explicitCwd string, args []string, stdout, stderr io.Writer) i
 	case "ci":
 		return renderCheckEvents(stdout, stderr, check.CI(options))
 	case "pre-push":
-		return unsupported(stderr, "check --mode pre-push")
+		return renderCheckEvents(stdout, stderr, check.PrePush(options))
 	case "stop":
 		if parsed.only != "" {
 			return renderCheckEvents(stdout, stderr, check.StopOnly(options))
