@@ -124,3 +124,26 @@ command = ["go", "test", "-count=1", "./tests/architecture"]
 name = "e2e-tests"
 paths = ["tests/e2e/*_test.go"]
 command = ["go", "test", "-count=1", "./tests/e2e"]
+
+# Opt-in Go impact selection and bounded local caching (ADR-0006).
+# CI still runs the full uncached suite independently.
+[tests.impact]
+enabled = true
+max_affected_ratio = 0.6
+
+[[tests.impact.triggers]]
+name = "e2e-cli"
+paths = [
+    "cmd/**",
+    "internal/cli/**",
+    "internal/output/**",
+    "internal/check/**",
+    "internal/config/**",
+    "internal/install/**",
+    "internal/handoff/**",
+    "internal/receiptview/**",
+]
+packages = ["./tests/e2e"]
+
+[tests.cache]
+max_full_entries = 8
