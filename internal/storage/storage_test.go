@@ -3,6 +3,7 @@ package storage
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -92,5 +93,71 @@ func TestSaveReplacesCorruptFileAndCreatesParent(t *testing.T) {
 	loaded := Load(path)
 	if loaded.TreeHash != strings.Repeat("b", 40) || loaded.Target != "all" {
 		t.Fatalf("unexpected loaded record: %+v", loaded)
+	}
+}
+
+func TestSaveLoadProvenanceRoundTripAndMalformedSummary(t *testing.T) {
+	dir := t.TempDir()
+	path := StatePath(dir)
+	tree := strings.Repeat("a", 40)
+	base := strings.Repeat("b", 40)
+	record := Record{
+		TreeHash:     tree,
+		Target:       "impact:3/21",
+		VerifiedAt:   "2026-12-24T12:00:00+00:00",
+		Source:       "mixed",
+		BaselineTree: base,
+		ImpactSummary: &ImpactSummary{
+			Ran:      3,
+			Reused:   18,
+			Total:    21,
+			Units:    []string{"internal/config", "internal/receipt", "tests/e2e"},
+			Triggers: []string{"e2e-cli"},
+		},
+	}
+	if err := Save(path, record); err != nil {
+		t.Fatalf("save provenance: %v", err)
+	}
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(body)
+	for _, want := range []string{`"schema_version": "1"`, `"source": "mixed"`, `"baseline_tree": "` + base + `"`, `"impact_summary"`} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("wire format missing %s:\n%s", want, text)
+		}
+	}
+	loaded, err := ReadState(path)
+	if err != nil {
+		t.Fatalf("read state: %v", err)
+	}
+	if !reflect.DeepEqual(loaded, record) {
+		t.Fatalf("provenance round trip mismatch:\n got: %+v\nwant: %+v", loaded, record)
+	}
+
+	legacy := filepath.Join(dir, "legacy.json")
+	if err := os.WriteFile(legacy, []byte(`{"schema_version":"1","tree_hash":"`+tree+`","target":"all","verified_at":"2026-12-20T00:00:00+00:00","fail_count":0,"acceptance_key":""}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gotLegacy := Load(legacy)
+	if gotLegacy.Source != "" || gotLegacy.BaselineTree != "" || gotLegacy.ImpactSummary != nil {
+		t.Fatalf("legacy record must have empty provenance: %+v", gotLegacy)
+	}
+
+	for name, raw := range map[string]string{
+		"negative":   `{"tree_hash":"t","impact_summary":{"ran":-1,"reused":0,"total":5}}`,
+		"non-object": `{"tree_hash":"t","impact_summary":"bad"}`,
+		"bad-units":  `{"tree_hash":"t","impact_summary":{"ran":1,"reused":0,"total":2,"units":[123]}}`,
+		"float-ran":  `{"tree_hash":"t","impact_summary":{"ran":1.5,"reused":0,"total":2}}`,
+	} {
+		badPath := filepath.Join(dir, name+".json")
+		if err := os.WriteFile(badPath, []byte(raw), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		got := Load(badPath)
+		if got.TreeHash != "t" || got.ImpactSummary != nil {
+			t.Errorf("%s: malformed summary should decode as nil: %+v", name, got)
+		}
 	}
 }

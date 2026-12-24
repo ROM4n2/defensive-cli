@@ -1,0 +1,273 @@
+package run
+
+import (
+	"context"
+	"os"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/ROM4n2/defensive-cli/internal/config"
+	"github.com/ROM4n2/defensive-cli/internal/engine"
+	"github.com/ROM4n2/defensive-cli/internal/reuse"
+	"github.com/ROM4n2/defensive-cli/internal/storage"
+	"github.com/ROM4n2/defensive-cli/internal/testplan"
+)
+
+func maxFullEntriesForConfig(cfg config.Config) int {
+	if cfg.Cache.MaxFullEntries > 0 {
+		return cfg.Cache.MaxFullEntries
+	}
+	return reuse.DefaultMaxFullEntries
+}
+
+func storageToReuseUnitCache(rec storage.UnitCacheRecord) reuse.UnitCacheState {
+	state := reuse.UnitCacheState{
+		Schema:          rec.Schema,
+		LastFailedUnits: append([]string(nil), rec.LastFailedUnits...),
+	}
+	if len(rec.FullEntries) > 0 {
+		state.FullEntries = make([]reuse.FullPassEntry, len(rec.FullEntries))
+		for i, e := range rec.FullEntries {
+			state.FullEntries[i] = reuse.FullPassEntry{
+				Tree: e.Tree, Fingerprint: e.Fingerprint, VerifiedAt: e.VerifiedAt, LastUsedAt: e.LastUsedAt,
+			}
+		}
+	}
+	if len(rec.UnitProofs) > 0 {
+		state.UnitProofs = make(map[string]reuse.UnitProof, len(rec.UnitProofs))
+		for id, p := range rec.UnitProofs {
+			state.UnitProofs[id] = reuse.UnitProof{
+				BaselineTree: p.BaselineTree, Fingerprint: p.Fingerprint, UnitHash: p.UnitHash,
+				PassedCount: p.PassedCount, VerifiedAt: p.VerifiedAt,
+			}
+		}
+	}
+	return state
+}
+
+func reuseToStorageUnitCache(state reuse.UnitCacheState) storage.UnitCacheRecord {
+	rec := storage.UnitCacheRecord{
+		Schema:          reuse.UnitCacheSchema,
+		LastFailedUnits: append([]string(nil), state.LastFailedUnits...),
+	}
+	if len(state.FullEntries) > 0 {
+		rec.FullEntries = make([]storage.FullPassRecord, len(state.FullEntries))
+		for i, e := range state.FullEntries {
+			rec.FullEntries[i] = storage.FullPassRecord{
+				Tree: e.Tree, Fingerprint: e.Fingerprint, VerifiedAt: e.VerifiedAt, LastUsedAt: e.LastUsedAt,
+			}
+		}
+	}
+	if len(state.UnitProofs) > 0 {
+		rec.UnitProofs = make(map[string]storage.UnitProofRecord, len(state.UnitProofs))
+		for id, p := range state.UnitProofs {
+			rec.UnitProofs[id] = storage.UnitProofRecord{
+				BaselineTree: p.BaselineTree, Fingerprint: p.Fingerprint, UnitHash: p.UnitHash,
+				PassedCount: p.PassedCount, VerifiedAt: p.VerifiedAt,
+			}
+		}
+	}
+	return rec
+}
+
+func loadUnitCacheState(gitDir string) reuse.UnitCacheState {
+	if rec, ok := storage.LoadUnitCache(storage.UnitCachePath(gitDir)); ok {
+		return storageToReuseUnitCache(rec)
+	}
+	return reuse.UnitCacheState{Schema: reuse.UnitCacheSchema}
+}
+
+// persistFailureCache runs synchronously (independent of any cancelled ctx) and
+// returns write errors so callers never swallow #103 invalidation failures.
+func persistFailureCache(gitDir, tree string, failedUnits []string) error {
+	path := storage.UnitCachePath(gitDir)
+	state := loadUnitCacheState(gitDir)
+	reuse.InvalidateCacheForFailure(&state, tree, failedUnits)
+	return storage.SaveUnitCache(path, reuseToStorageUnitCache(state))
+}
+
+func appendCacheInvalidationErr(res Result, err error) Result {
+	if err != nil {
+		msg := strings.Join(strings.Fields(err.Error()), " ")
+		res.Reason += " Cache invalidation incomplete: " + msg + "."
+	}
+	return res
+}
+
+func clearPassedFromLastFailed(state *reuse.UnitCacheState, passed map[string]bool) {
+	if len(passed) == 0 || len(state.LastFailedUnits) == 0 {
+		return
+	}
+	kept := make([]string, 0, len(state.LastFailedUnits))
+	for _, id := range state.LastFailedUnits {
+		if !passed[id] {
+			kept = append(kept, id)
+		}
+	}
+	state.LastFailedUnits = kept
+}
+
+func baselineToSnapshot(rec storage.ImpactBaselineRecord) testplan.GoGraphSnapshot {
+	nodes := make(map[string]testplan.GoGraphNode, len(rec.Nodes))
+	for id, n := range rec.Nodes {
+		nodes[id] = testplan.GoGraphNode{
+			ImportPath:     n.ImportPath,
+			Dir:            n.Dir,
+			HasTests:       n.HasTests,
+			Imports:        append([]string(nil), n.Imports...),
+			TestImports:    append([]string(nil), n.TestImports...),
+			XTestImports:   append([]string(nil), n.XTestImports...),
+			Deps:           append([]string(nil), n.Deps...),
+			CodeFiles:      append([]string(nil), n.CodeFiles...),
+			TestFiles:      append([]string(nil), n.TestFiles...),
+			CgoFiles:       append([]string(nil), n.CgoFiles...),
+			IgnoredGoFiles: append([]string(nil), n.IgnoredGoFiles...),
+			InvalidGoFiles: append([]string(nil), n.InvalidGoFiles...),
+		}
+	}
+	return testplan.GoGraphSnapshot{Nodes: nodes}
+}
+
+func snapshotToBaseline(tree, fingerprint, verifiedAt string, snap testplan.GoGraphSnapshot) storage.ImpactBaselineRecord {
+	nodes := make(map[string]storage.BaselineGraphNode, len(snap.Nodes))
+	for id, n := range snap.Nodes {
+		nodes[id] = storage.BaselineGraphNode{
+			ImportPath:     n.ImportPath,
+			Dir:            n.Dir,
+			HasTests:       n.HasTests,
+			Imports:        append([]string(nil), n.Imports...),
+			TestImports:    append([]string(nil), n.TestImports...),
+			XTestImports:   append([]string(nil), n.XTestImports...),
+			Deps:           append([]string(nil), n.Deps...),
+			CodeFiles:      append([]string(nil), n.CodeFiles...),
+			TestFiles:      append([]string(nil), n.TestFiles...),
+			CgoFiles:       append([]string(nil), n.CgoFiles...),
+			IgnoredGoFiles: append([]string(nil), n.IgnoredGoFiles...),
+			InvalidGoFiles: append([]string(nil), n.InvalidGoFiles...),
+		}
+	}
+	return storage.ImpactBaselineRecord{
+		Schema:      storage.ImpactBaselineSchema,
+		Tree:        tree,
+		Fingerprint: fingerprint,
+		VerifiedAt:  verifiedAt,
+		Nodes:       nodes,
+	}
+}
+
+func triggerRulesFromConfig(rules []config.ImpactTrigger) []testplan.ImpactTriggerRule {
+	out := make([]testplan.ImpactTriggerRule, 0, len(rules))
+	for _, r := range rules {
+		out = append(out, testplan.ImpactTriggerRule{
+			Name:      r.Name,
+			Paths:     append([]string(nil), r.Paths...),
+			Packages:  append([]string(nil), r.Packages...),
+			All:       r.All,
+			Cacheable: r.Cacheable,
+		})
+	}
+	return out
+}
+
+func impactFingerprint(root string, cfg config.Config, invocations []invocation, deadline time.Time) (string, bool) {
+	candidates := make([]reuse.Candidate, 0, len(invocations))
+	probeInvs := make([]invocation, 0, len(invocations))
+	for _, inv := range invocations {
+		argv := engine.TestCommand(reuse.FreshGoCommand(inv.Argv))
+		probeInvs = append(probeInvs, invocation{Argv: argv, Label: inv.Label})
+		candidates = append(candidates, reuse.Candidate{Argv: argv, Label: inv.Label})
+	}
+	probeEnd := time.Now().Add(3 * time.Second)
+	if !deadline.IsZero() && deadline.Before(probeEnd) {
+		probeEnd = deadline
+	}
+	tools, ok := probeGoInputs(root, probeInvs, probeEnd)
+	if !ok {
+		return "", false
+	}
+	fp := reuse.FingerprintWithAllowlist(candidates, tools, os.Environ(), cfg.Cache.EnvKeys, cfg.Cache.EnvKeysSet)
+	return fp, fp != ""
+}
+
+func collectUnitBlobs(unitID string, snap testplan.GoGraphSnapshot, blobs map[string]string) map[string]string {
+	visited := make(map[string]bool)
+	queue := []string{unitID}
+	for i := 0; i < len(queue); i++ {
+		id := queue[i]
+		if visited[id] {
+			continue
+		}
+		node, ok := snap.Nodes[id]
+		if !ok {
+			continue
+		}
+		visited[id] = true
+		for _, list := range [][]string{node.Imports, node.Deps, node.TestImports, node.XTestImports} {
+			for _, dep := range list {
+				if !visited[dep] {
+					if _, exists := snap.Nodes[dep]; exists {
+						queue = append(queue, dep)
+					}
+				}
+			}
+		}
+	}
+	files := make(map[string]string)
+	for id := range visited {
+		node := snap.Nodes[id]
+		for _, list := range [][]string{node.CodeFiles, node.TestFiles, node.CgoFiles} {
+			for _, f := range list {
+				if h, ok := blobs[f]; ok {
+					files[f] = h
+				}
+			}
+		}
+		prefix := "testdata/"
+		if node.Dir != "." && node.Dir != "" {
+			prefix = node.Dir + "/testdata/"
+		}
+		for path, h := range blobs {
+			if strings.HasPrefix(path, prefix) {
+				files[path] = h
+			}
+		}
+	}
+	return files
+}
+
+func failedPackagesFromStream(stdout string, fallback []string) []string {
+	pkgEv, ok := engine.NativeGoPackageEvidence(stdout)
+	if !ok {
+		return fallback
+	}
+	failed := make([]string, 0)
+	for id, ev := range pkgEv {
+		if ev.Failed {
+			failed = append(failed, id)
+		}
+	}
+	if len(failed) == 0 {
+		return fallback
+	}
+	sort.Strings(failed)
+	return failed
+}
+
+func saveImpactBaselineAfterFull(ctx context.Context, root, gitDir, tree, fingerprint, verifiedAt string, maxEntries int, saveBaseline bool) {
+	if saveBaseline && ctx.Err() == nil {
+		if pkgs, reason, _ := probeImpactPackagesCtx(ctx, root); reason == "" {
+			if snap, _, ok := testplan.BuildGoGraphSnapshot(root, pkgs); ok {
+				_ = storage.SaveImpactBaseline(
+					storage.ImpactBaselinePath(gitDir),
+					snapshotToBaseline(tree, fingerprint, verifiedAt, snap),
+				)
+			}
+		}
+	}
+	state := loadUnitCacheState(gitDir)
+	reuse.UpsertFullPass(&state, tree, fingerprint, verifiedAt, maxEntries)
+	// A passing full suite satisfies all prior failures, including deleted/renamed packages.
+	state.LastFailedUnits = nil
+	_ = storage.SaveUnitCache(storage.UnitCachePath(gitDir), reuseToStorageUnitCache(state))
+}

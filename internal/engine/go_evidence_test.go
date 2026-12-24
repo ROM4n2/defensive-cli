@@ -58,3 +58,47 @@ func TestNativeGoTestCommandPreservesFlags(t *testing.T) {
 		}
 	}
 }
+
+func TestNativeGoPackageEvidence(t *testing.T) {
+	lines := []string{
+		`{"Action":"start","Package":"x/pass"}`,
+		`{"Action":"run","Package":"x/pass","Test":"TestOne"}`,
+		`{"Action":"pass","Package":"x/pass","Test":"TestOne"}`,
+		`{"Action":"output","Package":"x/pass","Output":"ok  \tx/pass\t0.01s\n"}`,
+		`{"Action":"pass","Package":"x/pass"}`,
+		`{"Action":"start","Package":"x/cached"}`,
+		`{"Action":"run","Package":"x/cached","Test":"TestCached"}`,
+		`{"Action":"pass","Package":"x/cached","Test":"TestCached"}`,
+		`{"Action":"output","Package":"x/cached","Output":"ok  \tx/cached\t(cached)\n"}`,
+		`{"Action":"pass","Package":"x/cached"}`,
+		`{"Action":"start","Package":"x/zero"}`,
+		`{"Action":"output","Package":"x/zero","Output":"ok  \tx/zero\t0.00s [no tests to run]\n"}`,
+		`{"Action":"pass","Package":"x/zero"}`,
+		`{"Action":"start","Package":"x/fail"}`,
+		`{"Action":"run","Package":"x/fail","Test":"TestBoom"}`,
+		`{"Action":"fail","Package":"x/fail","Test":"TestBoom"}`,
+		`{"Action":"fail","Package":"x/fail"}`,
+	}
+	got, ok := NativeGoPackageEvidence(strings.Join(lines, "\n"))
+	if !ok {
+		t.Fatal("expected valid package event stream")
+	}
+	if p := got["x/pass"]; p.Passed != 1 || !p.OK || p.Failed || p.Cached {
+		t.Fatalf("x/pass = %+v", p)
+	}
+	if p := got["x/cached"]; p.Passed != 1 || !p.OK || p.Failed || !p.Cached {
+		t.Fatalf("x/cached = %+v", p)
+	}
+	if p := got["x/zero"]; p.Passed != 0 || !p.OK || p.Failed || p.Cached {
+		t.Fatalf("x/zero = %+v", p)
+	}
+	if p := got["x/fail"]; p.OK || !p.Failed {
+		t.Fatalf("x/fail = %+v", p)
+	}
+	if _, ok := NativeGoPackageEvidence(`{"Action":"start","Package":"x/incomplete"}`); ok {
+		t.Fatal("incomplete stream must fail")
+	}
+	if _, ok := NativeGoPackageEvidence("plain text"); ok {
+		t.Fatal("non-json stream must fail")
+	}
+}

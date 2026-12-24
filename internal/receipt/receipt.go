@@ -9,12 +9,30 @@ import (
 	"strings"
 )
 
+const (
+	ProvenanceExecuted = "executed"
+	ProvenanceReused   = "reused"
+	ProvenanceMixed    = "mixed"
+)
+
+// ImpactSummary records bounded provenance details for an impact-selected receipt.
+type ImpactSummary struct {
+	Ran      int
+	Reused   int
+	Total    int
+	Units    []string
+	Triggers []string
+}
+
 type Proof struct {
 	TreeHash      string
 	Target        string
 	VerifiedAt    string
 	FailCount     int
 	AcceptanceKey string
+	Source        string
+	BaselineTree  string
+	ImpactSummary *ImpactSummary
 }
 
 type VerdictKind int
@@ -58,6 +76,29 @@ func NewPass(treeHash, target, verifiedAt, accepted, previousAcceptance string) 
 		key = previousAcceptance
 	}
 	return Proof{TreeHash: treeHash, Target: target, VerifiedAt: verifiedAt, AcceptanceKey: key}
+}
+
+// NewPassWithProvenance creates a passing Proof carrying execution provenance
+// and a cloned ImpactSummary when provided.
+func NewPassWithProvenance(treeHash, target, verifiedAt, accepted, previousAcceptance, source, baselineTree string, summary *ImpactSummary) Proof {
+	proof := NewPass(treeHash, target, verifiedAt, accepted, previousAcceptance)
+	proof.Source = source
+	proof.BaselineTree = baselineTree
+	proof.ImpactSummary = cloneImpactSummary(summary)
+	return proof
+}
+
+func cloneImpactSummary(summary *ImpactSummary) *ImpactSummary {
+	if summary == nil {
+		return nil
+	}
+	return &ImpactSummary{
+		Ran:      summary.Ran,
+		Reused:   summary.Reused,
+		Total:    summary.Total,
+		Units:    append([]string(nil), summary.Units...),
+		Triggers: append([]string(nil), summary.Triggers...),
+	}
 }
 
 func Matches(proof Proof, treeHash string) bool {

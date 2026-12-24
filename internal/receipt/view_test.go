@@ -208,3 +208,93 @@ func TestExpiredAcceptanceIsNotCurrent(t *testing.T) {
 		t.Fatalf("expired acceptance conflated with current Stop: %+v", view)
 	}
 }
+
+func TestNewPassWithProvenanceClonesSummary(t *testing.T) {
+	orig := &ImpactSummary{Ran: 2, Reused: 1, Total: 3, Units: []string{"pkg/a"}, Triggers: []string{"e2e"}}
+	proof := NewPassWithProvenance("tree1", "impact:2/3", "2026-12-24T00:00:00Z", "", "prev", ProvenanceMixed, "base1", orig)
+	orig.Units[0] = "mutated"
+	orig.Triggers[0] = "mutated"
+	if proof.Source != ProvenanceMixed || proof.BaselineTree != "base1" || proof.AcceptanceKey != "prev" || proof.FailCount != 0 {
+		t.Fatalf("unexpected proof: %+v", proof)
+	}
+	if proof.ImpactSummary == nil || proof.ImpactSummary.Units[0] != "pkg/a" || proof.ImpactSummary.Triggers[0] != "e2e" {
+		t.Fatalf("summary was not cloned: %+v", proof.ImpactSummary)
+	}
+}
+
+func TestViewImpactAndProvenanceDisclosure(t *testing.T) {
+	tree := strings.Repeat("a", 40)
+	base := strings.Repeat("b", 40)
+	privatePath := strings.Join([]string{"", "home", "alice", "secret-unit"}, "/")
+
+	cases := []struct {
+		name       string
+		source     string
+		wantSource ViewSource
+		wantText   string
+	}{
+		{"executed", "executed", SourceExecuted, "source: executed"},
+		{"reused", "reused", SourceReused, "source: reused"},
+		{"mixed", "mixed", SourceMixed, "source: mixed"},
+		{"empty-legacy", "", SourceUnknown, "source: unknown"},
+		{"unknown-string", "magic", SourceUnknown, "source: unknown"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			view := Describe(ViewInput{
+				HasReceipt:       true,
+				TreeHash:         tree,
+				Target:           "impact:3/21",
+				VerifiedAt:       "2026-12-24T00:00:00+00:00",
+				CurrentTree:      tree,
+				CurrentTreeKnown: true,
+				Worktree:         "repo",
+				Source:           tc.source,
+				BaselineTree:     base,
+				ImpactSummary: &ImpactSummary{
+					Ran:      3,
+					Reused:   18,
+					Total:    21,
+					Units:    []string{"internal/config", privatePath},
+					Triggers: []string{"e2e-cli"},
+				},
+			})
+			if view.Scope != ScopeImpact || view.ScopeLabel != "impact:3/21" {
+				t.Fatalf("scope = %v label = %q", view.Scope, view.ScopeLabel)
+			}
+			if view.Source != tc.wantSource {
+				t.Fatalf("source = %v, want %v", view.Source, tc.wantSource)
+			}
+			if view.BaselineTree != base[:10] {
+				t.Fatalf("baseline = %q, want %q", view.BaselineTree, base[:10])
+			}
+			text := view.RenderText()
+			for _, want := range []string{"impact (impact:3/21)", "partial, not the full suite", "baseline tree: " + base[:10], tc.wantText, "impact summary: ran=3 reused=18 total=21", "impact units: internal/config, <absolute-path>", "impact triggers: e2e-cli"} {
+				if !strings.Contains(text, want) {
+					t.Errorf("text missing %q:\n%s", want, text)
+				}
+			}
+			if strings.Contains(text, privatePath) {
+				t.Errorf("text leaked raw absolute path:\n%s", text)
+			}
+			md := view.RenderMarkdown()
+			for _, want := range []string{"impact (impact:3/21)", base[:10], "ran=3 reused=18 total=21", "names omitted"} {
+				if !strings.Contains(md, want) {
+					t.Errorf("markdown missing %q:\n%s", want, md)
+				}
+			}
+			for _, forbidden := range []string{"internal/config", "e2e-cli", privatePath} {
+				if strings.Contains(md, forbidden) {
+					t.Errorf("markdown must omit raw unit/trigger %q:\n%s", forbidden, md)
+				}
+			}
+		})
+	}
+
+	for _, bad := range []string{"impact:22/21", "impact:bad", "impact:1/-2", "impact:"} {
+		view := Describe(ViewInput{HasReceipt: true, TreeHash: tree, Target: bad, CurrentTree: tree, CurrentTreeKnown: true})
+		if view.Scope != ScopeImpact || view.ScopeLabel != "impact:unknown" {
+			t.Errorf("%q -> scope=%v label=%q, want ScopeImpact/impact:unknown", bad, view.Scope, view.ScopeLabel)
+		}
+	}
+}

@@ -33,8 +33,8 @@ func scopeBaselineReason(previous storage.Record) string {
 	if previous.TreeHash == "" {
 		return "no verified receipt to scope from"
 	}
-	if previous.Target != "all" && !strings.HasPrefix(previous.Target, "scoped:") {
-		return fmt.Sprintf("previous receipt target %q is not all or scoped", previous.Target)
+	if previous.Target != "all" && !strings.HasPrefix(previous.Target, "scoped:") && !strings.HasPrefix(previous.Target, "impact:") {
+		return fmt.Sprintf("previous receipt target %q is not all, scoped, or impact", previous.Target)
 	}
 	return ""
 }

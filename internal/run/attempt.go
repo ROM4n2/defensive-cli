@@ -48,6 +48,30 @@ func invalidateAttempt(gitDir string, attempt storage.Attempt) error {
 			}
 		}
 	}
+	if attempt.AcceptanceKey == "" {
+		unitCachePath := storage.UnitCachePath(gitDir)
+		if _, statErr := os.Lstat(unitCachePath); statErr == nil {
+			uc, ok := storage.LoadUnitCache(unitCachePath)
+			if !ok {
+				if err := discardUnknownFile(unitCachePath); err != nil {
+					return err
+				}
+			} else if len(uc.FullEntries) > 0 {
+				kept := make([]storage.FullPassRecord, 0, len(uc.FullEntries))
+				for _, entry := range uc.FullEntries {
+					if entry.Tree != attempt.Tree {
+						kept = append(kept, entry)
+					}
+				}
+				if len(kept) != len(uc.FullEntries) {
+					uc.FullEntries = kept
+					if err := storage.SaveUnitCache(unitCachePath, uc); err != nil {
+						return err
+					}
+				}
+			}
+		}
+	}
 	return storage.ClearAttempt(gitDir)
 }
 
@@ -154,6 +178,10 @@ func markResumeAttempt(gitDir string, attempt *storage.Attempt) *Result {
 }
 
 func recordPass(root, tree, target, accepted, tail, verifiedAt string) (storage.Record, *Result) {
+	return recordPassWithProvenance(root, tree, target, accepted, tail, verifiedAt, "", "", nil)
+}
+
+func recordPassWithProvenance(root, tree, target, accepted, tail, verifiedAt, source, baselineTree string, summary *receipt.ImpactSummary) (storage.Record, *Result) {
 	gitDir, ok := git.Dir(root)
 	if !ok {
 		result := blockedWithTail(tail, "run: cannot resolve the git directory.", "run this from inside a Git repository.")
@@ -166,10 +194,21 @@ func recordPass(root, tree, target, accepted, tail, verifiedAt string) (storage.
 			"check permissions on the Git directory, then re-run `dfs-cli run`.")
 		return storage.Record{}, &result
 	}
-	proof := receipt.NewPass(tree, target, verifiedAt, accepted, previous.AcceptanceKey)
+	proof := receipt.NewPassWithProvenance(tree, target, verifiedAt, accepted, previous.AcceptanceKey, source, baselineTree, summary)
+	var wireSummary *storage.ImpactSummary
+	if proof.ImpactSummary != nil {
+		wireSummary = &storage.ImpactSummary{
+			Ran:      proof.ImpactSummary.Ran,
+			Reused:   proof.ImpactSummary.Reused,
+			Total:    proof.ImpactSummary.Total,
+			Units:    proof.ImpactSummary.Units,
+			Triggers: proof.ImpactSummary.Triggers,
+		}
+	}
 	record := storage.Record{
 		TreeHash: proof.TreeHash, Target: proof.Target, VerifiedAt: proof.VerifiedAt,
 		FailCount: proof.FailCount, AcceptanceKey: proof.AcceptanceKey,
+		Source: proof.Source, BaselineTree: proof.BaselineTree, ImpactSummary: wireSummary,
 	}
 	if saveErr := storage.Save(statePath, record); saveErr != nil {
 		result := blockedWithTail(

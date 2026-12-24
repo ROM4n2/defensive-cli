@@ -144,10 +144,8 @@ func Stop(options Options) Result {
 	})
 
 	if verdict.SaveState {
-		record := storage.Record{
-			TreeHash: previous.TreeHash, Target: previous.Target, VerifiedAt: previous.VerifiedAt,
-			FailCount: verdict.NextFailCount, AcceptanceKey: previous.AcceptanceKey,
-		}
+		record := previous
+		record.FailCount = verdict.NextFailCount
 		if saveErr := storage.Save(statePath, record); saveErr != nil {
 			return errorResult(options, saveErr.Error(), "fix the input above and re-run `dfs-cli check`.")
 		}

@@ -89,6 +89,16 @@ func Show(options Options) Result {
 	if stored, loaded := storage.LoadLastPass(storage.LastPassPath(gitDir)); loaded {
 		lastPass, hasLastPass = stored, true
 	}
+	var summary *receipt.ImpactSummary
+	if record.ImpactSummary != nil {
+		summary = &receipt.ImpactSummary{
+			Ran:      record.ImpactSummary.Ran,
+			Reused:   record.ImpactSummary.Reused,
+			Total:    record.ImpactSummary.Total,
+			Units:    record.ImpactSummary.Units,
+			Triggers: record.ImpactSummary.Triggers,
+		}
+	}
 	view := receipt.Describe(receipt.ViewInput{
 		HasReceipt:           hasReceipt,
 		TreeHash:             record.TreeHash,
@@ -105,6 +115,9 @@ func Show(options Options) Result {
 		HasLastPass:          hasLastPass,
 		LastPassTree:         lastPass.Tree,
 		LastPassVerifiedAt:   lastPass.VerifiedAt,
+		Source:               record.Source,
+		BaselineTree:         record.BaselineTree,
+		ImpactSummary:        summary,
 	})
 	text := view.RenderText()
 	if options.Markdown {
