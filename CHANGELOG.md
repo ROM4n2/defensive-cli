@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Receipt export
+
+- **Read-only test receipt export (`dfs-cli receipt`, #45):** terminal summary and Markdown report of scope (full / scoped / independent acceptance), worktree and tree-match status. Matching last-pass metadata cannot distinguish fresh execution from reuse; provenance is unknown. Historical fields are validated, terminal argv masks obvious absolute paths but is not a secret scanner, and Markdown omits arguments. The viewer runs no tests, modifies no receipt or real index, and does not replace CI or independent acceptance.
+
 ### Added
 
 - Read-only `inspect [--toml]` reports static Go, pytest and Node runner candidates and reusable native capabilities. An unambiguous root entrypoint can yield a reviewable full-command TOML proposal; existing configuration, mixed/nested or unsupported projects require review. No tests, dependency installs, receipts, automatic scoped selection or writes.

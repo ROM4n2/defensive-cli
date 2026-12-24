@@ -82,11 +82,13 @@ parsedGlobal:
 		return checkCommand(explicitCwd, rest, stdout, stderr)
 	case "handoff":
 		return handoffCommand(explicitCwd, rest, stdout, stderr)
+	case "receipt":
+		return receiptCommand(explicitCwd, rest, stdout, stderr)
 	case "install":
 		return installCommand(explicitCwd, rest, stdout, stderr)
 	default:
 		return usage(stderr, fmt.Sprintf(
-			"argument command: invalid choice: %s (choose from 'run', 'check', 'handoff', 'install', 'inspect')",
+			"argument command: invalid choice: %s (choose from 'run', 'check', 'handoff', 'receipt', 'install', 'inspect')",
 			quote(command),
 		))
 	}
@@ -96,7 +98,7 @@ func usage(stderr io.Writer, message string) int {
 	output.Block(
 		stderr,
 		"bad usage: "+message,
-		"run `dfs-cli --help`; commands are run / check / handoff / install / inspect.",
+		"run `dfs-cli --help`; commands are run / check / handoff / receipt / install / inspect.",
 	)
 	return 1
 }
@@ -106,9 +108,10 @@ func quote(value string) string {
 }
 
 func printHelp(w io.Writer) {
-	fmt.Fprintln(w, "usage: dfs-cli [-C DIR] <run|check|handoff|install|inspect> ...")
+	fmt.Fprintln(w, "usage: dfs-cli [-C DIR] <run|check|handoff|receipt|install|inspect> ...")
 	fmt.Fprintln(w, "  inspect [--toml]  read-only runner discovery and configuration proposal")
 	fmt.Fprintln(w, "  run [TARGET] [--acceptance|--discover|--fresh]  run tests and issue a tree-hash receipt")
+	fmt.Fprintln(w, "  receipt [--format text|markdown] [--markdown]  read-only receipt summary (does not run tests or issue a receipt)")
 	fmt.Fprintln(w, "  check --mode stop [--claude-hook|--pi-hook|--require-acceptance]  progressive gate (Stop)")
 	fmt.Fprintln(w, "  check --mode pre-commit|ci [--only STEP] [--emit-baseline] [--ratchet-guard] [--structure-base REV]  audit gate")
 	fmt.Fprintln(w, "  handoff rotate|verify [--target DIR] [--json]  session handoff rotation and verification")

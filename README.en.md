@@ -94,6 +94,7 @@ This migrates the old command in project settings without changing other hooks o
 | `dfs-cli check` | `--mode stop\|pre-commit\|ci\|pre-push`, `--only hygiene\|structure\|map-status\|leak`, `--emit-baseline`, `--ratchet-guard`, `--budget-s`, `--range` | Unified progressive gate; `pre-push` is an optional push-time anti-leak layer |
 | `dfs-cli handoff rotate` | `--target`, `--json` | Atomically rotates `.dfs/handoff.md` → `.dfs/handoff.prev.md` and writes a `head_sha`/`branch`-only frontmatter |
 | `dfs-cli handoff verify` | `--target` | Verifies existence, untracked + ignored state, and frontmatter parity with `HEAD`/branch (short SHA prefixes accepted) |
+| `dfs-cli receipt` | `--format text\|markdown`, `--markdown` | Read-only receipt export: a terminal summary or PR-pasteable Markdown, distinguishing full / scoped / independent acceptance and current / expired / no evidence; matching cache metadata does not establish provenance. Markdown omits argv; review labels before sharing. Runs no tests, issues no receipt and does not replace CI or Flow independent verification |
 | `dfs-cli install` | `--target`, `--agent none\|claude\|pi`, `--dry-run`, `--print` | Mounts `check --mode pre-commit` in overlay mode (chaining existing hooks) and wires the agent Stop hook |
 
 ---

@@ -1,0 +1,366 @@
+// Read-only receipt viewing rules for issue #45.
+//
+// A receipt (dfs-state.json) records only a tree hash, a target label, a
+// verification timestamp, a failure counter and an acceptance key. It does
+// not record the command that produced it, per-check results, or the
+// environment. This file therefore never invents those facts: anything the
+// receipt does not store is shown as unknown, and the command that would run
+// now is shown separately as the *current* configuration, never as the
+// recorded command.
+//
+// This package performs no I/O: callers supply the facts and render the
+// resulting View.
+package receipt
+
+import (
+	"encoding/hex"
+	"html"
+	"regexp"
+	"strings"
+	"time"
+	"unicode"
+)
+
+// ViewScope is what the stored receipt actually covers. A targeted run
+// writes no receipt at all, so a targeted pass can never appear here as a
+// full receipt.
+type ViewScope int
+
+const (
+	ScopeUnknown ViewScope = iota
+	ScopeFull
+	ScopeScoped
+	ScopeAcceptance
+)
+
+// ViewStatus is the receipt's standing against the current worktree.
+type ViewStatus int
+
+const (
+	StatusNoEvidence ViewStatus = iota
+	StatusCurrent
+	StatusExpired
+	StatusUnknown
+)
+
+// ViewSource is where the recorded verification came from, when that can be
+// told apart from the stored evidence alone.
+type ViewSource int
+
+const (
+	SourceUnknown ViewSource = iota
+)
+
+// ViewInput is the complete set of facts a caller has read about a
+// worktree. Nothing here is executed, refreshed or written.
+type ViewInput struct {
+	HasReceipt    bool
+	TreeHash      string
+	Target        string
+	VerifiedAt    string
+	AcceptanceKey string
+
+	// CurrentTree is the worktree tree hash right now; CurrentTreeKnown is
+	// false when it could not be computed.
+	CurrentTree      string
+	CurrentTreeKnown bool
+
+	// Worktree is a short identifier for the worktree (for example a
+	// directory base name plus HEAD), never an absolute path.
+	Worktree string
+	Head     string
+
+	// ConfigCommand is the test command configured right now; it is not
+	// the recorded command. AcceptanceCommand is the acceptance command
+	// configured right now, if any.
+	ConfigCommand     []string
+	AcceptanceCommand []string
+	// AcceptanceKeyMatches reports whether AcceptanceKey equals the key
+	// computed from the receipt's own tree hash and AcceptanceCommand.
+	AcceptanceKeyMatches bool
+
+	// HasLastPass reports whether a dfs-run-last-pass.json record exists
+	// for this worktree; LastPassTree and LastPassVerifiedAt are its
+	// contents. Both a fresh cacheable run and a reuse can have matching metadata;
+	// this does not establish the actual source.
+	HasLastPass        bool
+	LastPassTree       string
+	LastPassVerifiedAt string
+}
+
+// View is the classified, renderable form of a receipt.
+type View struct {
+	Scope              ViewScope
+	ScopeLabel         string
+	Status             ViewStatus
+	Source             ViewSource
+	CacheRecordMatches bool
+	Worktree           string
+	Head               string
+	TreeHash           string
+	CurrentTree        string
+	VerifiedAt         string
+
+	// Command is the recorded command when it can be proven (acceptance
+	// key match); otherwise it is the literal "unknown" marker and
+	// CommandKnown is false.
+	Command      string
+	CommandKnown bool
+	// ConfigCommand is the command configured right now, for reference.
+	ConfigCommand string
+
+	AcceptanceVerified bool
+	StopEvidence       string
+	AcceptanceNote     string
+}
+
+func shortHash(value string) string {
+	if value == "" {
+		return ""
+	}
+	if len(value) != 40 && len(value) != 64 {
+		return "unknown"
+	}
+	if _, err := hex.DecodeString(value); err != nil {
+		return "unknown"
+	}
+	return value[:10]
+}
+
+func safeTimestamp(value string) string {
+	if _, err := time.Parse(time.RFC3339Nano, value); err != nil {
+		return "unknown"
+	}
+	return value
+}
+
+// isAbsolutePath recognizes POSIX, drive-rooted Windows and UNC paths regardless
+// of the platform running the viewer. This is not a secret scanner or shell parser.
+func isAbsolutePath(value string) bool {
+	if strings.HasPrefix(value, "/") || strings.HasPrefix(value, "\\") || strings.HasPrefix(strings.ToLower(value), "file:") {
+		return true
+	}
+	return len(value) >= 3 && ((value[0] >= 'A' && value[0] <= 'Z') || (value[0] >= 'a' && value[0] <= 'z')) &&
+		value[1] == ':' && (value[2] == '/' || value[2] == '\\')
+}
+
+func sanitizeLabel(value string) string {
+	if isAbsolutePath(value) {
+		return "<absolute-path>"
+	}
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, value)
+}
+
+// Terminal argv is local diagnostic information, not safe-to-publish text.
+// Obvious absolute path arguments and values are redacted across platforms;
+// Markdown deliberately omits argv entirely.
+func sanitizeCommand(argv []string) string {
+	parts := make([]string, 0, len(argv))
+	for _, arg := range argv {
+		if isAbsolutePath(arg) {
+			parts = append(parts, "<absolute-path>")
+			continue
+		}
+		if name, value, found := strings.Cut(arg, "="); found && isAbsolutePath(value) {
+			parts = append(parts, sanitizeLabel(name)+"=<absolute-path>")
+			continue
+		}
+		parts = append(parts, sanitizeLabel(arg))
+	}
+	return strings.Join(parts, " ")
+}
+
+var scopeLabelRE = regexp.MustCompile(`^[a-zA-Z0-9_.-]+(,[a-zA-Z0-9_.-]+)*$`)
+
+func scopeOf(target string) (ViewScope, string) {
+	switch {
+	case target == "all":
+		return ScopeFull, "all"
+	case target == "acceptance":
+		return ScopeAcceptance, "acceptance"
+	case strings.HasPrefix(target, "scoped:"):
+		name := strings.TrimPrefix(target, "scoped:")
+		if len(name) > 256 || !scopeLabelRE.MatchString(name) {
+			return ScopeScoped, "scoped:unknown"
+		}
+		return ScopeScoped, "scoped:" + sanitizeLabel(name)
+	case target == "":
+		return ScopeUnknown, "unknown"
+	default:
+		return ScopeUnknown, "unknown"
+	}
+}
+
+// Describe classifies a receipt against the current worktree. It never
+// upgrades a scoped or targeted result into a full one.
+func Describe(in ViewInput) View {
+	view := View{
+		Worktree:      sanitizeLabel(in.Worktree),
+		Head:          shortHash(in.Head),
+		TreeHash:      shortHash(in.TreeHash),
+		CurrentTree:   shortHash(in.CurrentTree),
+		VerifiedAt:    safeTimestamp(in.VerifiedAt),
+		ConfigCommand: sanitizeCommand(in.ConfigCommand),
+	}
+	if !in.HasReceipt || in.TreeHash == "" {
+		view.Scope, view.ScopeLabel = ScopeUnknown, "unknown"
+		view.Status = StatusNoEvidence
+		view.Source = SourceUnknown
+		view.Command = "unknown"
+		view.StopEvidence = "no evidence — no receipt exists for this worktree; a targeted pass writes no receipt"
+		view.AcceptanceNote = "not recorded — no receipt exists for this worktree"
+		return view
+	}
+	view.Scope, view.ScopeLabel = scopeOf(in.Target)
+	if !in.CurrentTreeKnown || view.CurrentTree == "" || view.CurrentTree == "unknown" || view.TreeHash == "unknown" {
+		view.Status = StatusUnknown
+		view.Source = SourceUnknown
+		view.Command = "unknown"
+		view.StopEvidence = "unknown — current or recorded tree hash is unavailable or invalid"
+		view.AcceptanceNote = "unknown — current or recorded tree hash is unavailable or invalid"
+		return view
+	}
+	if in.TreeHash == in.CurrentTree {
+		view.Status = StatusCurrent
+	} else {
+		view.Status = StatusExpired
+	}
+	switch view.Status {
+	case StatusCurrent:
+		view.CacheRecordMatches = view.Scope == ScopeFull && in.HasLastPass &&
+			in.LastPassTree == in.CurrentTree && view.VerifiedAt != "unknown" &&
+			in.LastPassVerifiedAt == in.VerifiedAt
+		view.StopEvidence = "matches the current tree — this is receipt evidence only, not a Stop pass"
+	case StatusExpired:
+		view.Source = SourceUnknown
+		view.StopEvidence = "expired — the worktree changed after this receipt was recorded; run bare `dfs-cli run` to re-verify"
+	}
+	if view.Scope == ScopeAcceptance && in.AcceptanceKeyMatches {
+		view.AcceptanceVerified = true
+		view.Command = sanitizeCommand(in.AcceptanceCommand)
+		view.CommandKnown = true
+		view.AcceptanceNote = "verified for the recorded tree — the acceptance key matches the configured acceptance command"
+	} else {
+		view.Command = "unknown"
+		if view.Scope == ScopeAcceptance {
+			view.AcceptanceNote = "not verified — the acceptance key does not match the configured acceptance command"
+		} else {
+			view.AcceptanceNote = "not recorded in this receipt — a Stop receipt is not independent acceptance"
+		}
+	}
+	return view
+}
+
+func (v View) scopeText() string {
+	switch v.Scope {
+	case ScopeFull:
+		return "full (all)"
+	case ScopeScoped:
+		return "scoped (" + v.ScopeLabel + ") — partial, not the full suite"
+	case ScopeAcceptance:
+		return "independent acceptance (acceptance)"
+	default:
+		return "unknown"
+	}
+}
+
+func (v View) statusText() string {
+	switch v.Status {
+	case StatusNoEvidence:
+		return "no evidence"
+	case StatusCurrent:
+		return "current — receipt matches the current tree"
+	case StatusExpired:
+		return "expired — worktree changed after verification"
+	default:
+		return "unknown"
+	}
+}
+
+func (v View) sourceText() string {
+	if v.CacheRecordMatches {
+		return "unknown — matching last-pass metadata; execution and reuse cannot be distinguished"
+	}
+	return "unknown — receipt does not record execution or reuse provenance"
+}
+
+// RenderText renders the terminal-readable summary.
+func (v View) RenderText() string {
+	var b strings.Builder
+	b.WriteString("dfs-cli receipt (read-only — does not run tests, does not issue a receipt)\n")
+	b.WriteString("worktree: " + v.Worktree)
+	if v.Head != "" {
+		b.WriteString(" @ HEAD " + v.Head)
+	}
+	b.WriteString(" / tree " + v.CurrentTree + "\n")
+	b.WriteString("scope: " + v.scopeText() + "\n")
+	if v.TreeHash != "" {
+		b.WriteString("receipt tree: " + v.TreeHash + "\n")
+	}
+	b.WriteString("status: " + v.statusText() + "\n")
+	b.WriteString("verified at: " + v.VerifiedAt + "\n")
+	b.WriteString("source: " + v.sourceText() + "\n")
+	if v.CommandKnown {
+		b.WriteString("command: " + v.Command + " (verified by acceptance key)\n")
+	} else {
+		b.WriteString("command: unknown — receipts do not record the command\n")
+	}
+	if v.ConfigCommand != "" {
+		b.WriteString("command configured now: " + v.ConfigCommand + "\n")
+	}
+	b.WriteString("stop evidence: " + v.StopEvidence + "\n")
+	b.WriteString("independent acceptance: " + v.AcceptanceNote + "\n")
+	b.WriteString("note: a targeted pass is not a full receipt, and a Stop pass is not independent acceptance.\n")
+	b.WriteString("note: this export does not modify the worktree, real Git index or receipt; Git may write temporary index/object data. It does not replace CI or Flow independent verification.\n")
+	b.WriteString("note: terminal argv can contain private data; use Markdown to omit arguments, and review before sharing.\n")
+	return b.String()
+}
+
+// RenderMarkdown renders the PR-pasteable Markdown form of the same facts.
+func (v View) RenderMarkdown() string {
+	var b strings.Builder
+	b.WriteString("## dfs-cli receipt\n\n")
+	b.WriteString("> Read-only export. It does not run tests, refresh timestamps, or issue a receipt, and it does not replace CI or Flow independent verification.\n\n")
+	b.WriteString("| field | value |\n| --- | --- |\n")
+	row := func(name, value string) {
+		value = html.EscapeString(value)
+		value = strings.NewReplacer("\\", "\\\\", "|", "\\|", "[", "\\[", "]", "\\]", "`", "\\`", "*", "\\*", "_", "\\_").Replace(value)
+		value = strings.Map(func(r rune) rune {
+			if unicode.IsControl(r) {
+				return ' '
+			}
+			return r
+		}, value)
+		b.WriteString("| " + name + " | " + value + " |\n")
+	}
+	worktree := v.Worktree
+	if v.Head != "" {
+		worktree += " @ HEAD " + v.Head
+	}
+	worktree += " / tree " + v.CurrentTree
+	row("worktree", worktree)
+	row("scope", v.scopeText())
+	if v.TreeHash != "" {
+		row("receipt tree", v.TreeHash)
+	}
+	row("status", v.statusText())
+	row("verified at", v.VerifiedAt)
+	row("source", v.sourceText())
+	if v.CommandKnown {
+		row("command", "verified by acceptance key (arguments omitted)")
+	} else {
+		row("command", "unknown — receipts do not record the command")
+	}
+	if v.ConfigCommand != "" {
+		row("command configured now", "configured (arguments omitted)")
+	}
+	row("stop evidence", v.StopEvidence)
+	row("independent acceptance", v.AcceptanceNote)
+	b.WriteString("\nA targeted pass is not a full receipt, and a Stop pass is not independent acceptance. Command arguments are omitted; review worktree/scope labels before sharing.\n")
+	return b.String()
+}
