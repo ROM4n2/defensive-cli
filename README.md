@@ -4,7 +4,7 @@
 
 **面向 AI 编码代理的轻量渐进式门禁 —— 一扇几乎不消耗模型注意力的隐形安检门**
 
-[![Version](https://img.shields.io/badge/version-v5.0.0-blue?style=flat-square)](https://github.com/ROM4n2/defensive-cli/releases/tag/v5.0.0)
+[![Version](https://img.shields.io/badge/version-v5.0.1-blue?style=flat-square)](https://github.com/ROM4n2/defensive-cli/releases/tag/v5.0.1)
 [![Go](https://img.shields.io/badge/go-1.26%2B%20%7C%20Single%20Binary-00ADD8?style=flat-square&logo=go&logoColor=white)](https://go.dev/)
 [![License](https://img.shields.io/badge/license-MIT-green?style=flat-square)](https://opensource.org/licenses/MIT)
 [![Companion](https://img.shields.io/badge/companion-defensive--skills-6e40c9?style=flat-square)](https://github.com/ROM4n2/defensive-skills)
@@ -52,7 +52,7 @@
 #   - Windows x64: dfs-cli-windows-amd64.exe -> PATH 目录并重命名为 dfs-cli.exe
 #
 # 方式 2：从源码构建（Go 1.26+）
-go install github.com/ROM4n2/defensive-cli/cmd/dfs-cli@v5.0.0
+go install github.com/ROM4n2/defensive-cli/cmd/dfs-cli@v5.0.1
 
 # 挂载 overlay pre-commit 钩子，并打印 Agent Stop 钩子配置
 dfs-cli install

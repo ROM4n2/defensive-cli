@@ -4,7 +4,7 @@
 
 **A lightweight progressive gate for AI coding agents — an invisible checkpoint that costs the model almost no attention**
 
-[![Version](https://img.shields.io/badge/version-v5.0.0-blue?style=flat-square)](https://github.com/ROM4n2/defensive-cli/releases/tag/v5.0.0)
+[![Version](https://img.shields.io/badge/version-v5.0.1-blue?style=flat-square)](https://github.com/ROM4n2/defensive-cli/releases/tag/v5.0.1)
 [![Go](https://img.shields.io/badge/go-1.26%2B%20%7C%20Single%20Binary-00ADD8?style=flat-square&logo=go&logoColor=white)](https://go.dev/)
 [![License](https://img.shields.io/badge/license-MIT-green?style=flat-square)](https://opensource.org/licenses/MIT)
 [![Companion](https://img.shields.io/badge/companion-defensive--skills-6e40c9?style=flat-square)](https://github.com/ROM4n2/defensive-skills)
@@ -54,7 +54,7 @@
 #   - Windows x64: dfs-cli-windows-amd64.exe -> PATH directory as dfs-cli.exe
 #
 # Option 2: build from source (Go 1.26+)
-go install github.com/ROM4n2/defensive-cli/cmd/dfs-cli@v5.0.0
+go install github.com/ROM4n2/defensive-cli/cmd/dfs-cli@v5.0.1
 
 # Mount the overlay pre-commit hook and print the agent Stop-hook snippet
 dfs-cli install
