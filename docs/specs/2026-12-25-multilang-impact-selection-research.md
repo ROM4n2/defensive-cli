@@ -10,7 +10,7 @@
 - **Version / Date Pin**：`main` @ `1b9d797`，`go.mod`（`go 1.26.0`，`github.com/ludo-technologies/grove v0.0.0-20260712160838-e7b607824808`），检索日期 `2026-12-25`。
 
 ## 2. Direct Answer
-1. **Vitest / Jest 具备官方原生反向依赖列表与同构 JSON 证据接口**：可用 `vitest list --filesOnly --json --related <files...>` 与 `jest --listTests --json --findRelatedTests <files...>` 直接消费 DFS 的 `baseline_tree -> worktree` 变更集，绕开 `--changed`/`--onlyChanged` 的 Git ref 漂移与默认 `passWithNoTests=true` 空跑假绿陷阱；执行侧通过 `--outputFile=<git-dir-tmp>` 写出 Jest 同构 JSON 报告，以单一纯 Go 解析器守住 `#104`。
+1. **Vitest / Jest 具备官方原生反向依赖解析与同构 JSON 证据接口**：上游 `vitest-dev/vitest` `cli-config.ts` 明确设置 `related: null`（`--related` 不可挂在 `vitest list` 上），故 Vitest 通过本地 `node --input-type=module` 调用项目自带 `vitest/node`（`exports["./node"]`）公开 API `createVitest('test', { related, watch: false, run: true })` → `getRelevantTestSpecifications()`；Jest 使用 `jest --listTests --json --findRelatedTests <files...>`。两者均直接消费 DFS 的 `baseline_tree -> worktree` 变更集，绕开 `--changed`/`--onlyChanged` 的 Git ref 漂移与默认 `passWithNoTests=true` 空跑假绿陷阱；执行侧通过 `--outputFile=<git-dir-tmp>` 写出 Jest 同构 JSON 报告，以单一纯 Go 解析器守住 `#104`。
 2. **黑盒适配器不可做跨中间修改的单文件 `UnitProof` 缓存**：Vitest/Jest 列表命令只输出受影响测试文件集合，不导出单测试文件的完整传递依赖闭包；因此对黑盒适配器仅开放“多条目整树全量 LRU 缓存 + 锚定 `baseline_tree` 影响选测（选中文件一律实跑）”，单单元 `UnitProof` 仅向拥有完整传递文件闭包的适配器开放（Go、Phase 2 Grove Python）。
 3. **Python `pytest` 无需新增 Go 依赖，也不必强制用户安装 `pytest-testmon`**：GitHub 实测无成熟可复用的 Go Python 依赖图库，但 `go.mod` 已批准纯 Go AST 解析器 `grove` 且 `internal/audit/structure/graph.go` 已实现 `ResolveImports`。Phase 2 可直接复用 `grove` 构建 `old_graph ∪ new_graph` 并配保守护栏；V3 仅在实测静态回退率过高时按需演进为临时只读边采集器，绝不演进为重型常驻运行时。
 
@@ -18,7 +18,7 @@
 
 | # | Claim | Tier | Locator | Version / Date |
 |---|---|---|---|---|
-| 1 | Vitest `filterTestsBySource` 走静态模块图（`--related`），`list --filesOnly --json` 输出 `[{file, projectName?}]`；`resolveConfig.ts` 在 `--changed` 时默认设 `passWithNoTests ??= true`；JSON reporter（`JsonTestResults`）输出 Jest 同构 `numPassedTests` 与分文件 `testResults`。 | A | `vitest-dev/vitest` (`packages/vitest/src/node/specifications.ts`, `cli/cac.ts`, `cli/cli-api.ts`, `config/resolveConfig.ts`, `reporters/json.ts`) | retrieved `2026-12-25` |
+| 1 | Vitest `packages/vitest/src/node/cli/cli-config.ts` 显式设 `related: null`（`--related` 不是 `vitest list` 的 CLI flag）；但 `packages/vitest/package.json` 导出 `"./node": { "default": "./dist/node.js" }`，公开 API `createVitest('test', { related, watch: false, run: true })` → `getRelevantTestSpecifications()` 走 `filterTestsBySource` 静态模块图；`resolveConfig.ts` 在 `--changed` 时默认设 `passWithNoTests ??= true`；JSON reporter（`JsonTestResults`）输出 Jest 同构 `numPassedTests` 与分文件 `testResults`。 | A | `vitest-dev/vitest` (`packages/vitest/package.json`, `cli/cli-config.ts`, `specifications.ts`, `config/resolveConfig.ts`, `reporters/json.ts`) | retrieved `2026-12-25` |
 | 2 | Jest 支持 `--findRelatedTests` + `--listTests --json` 输出文件数组，以及 `--json --outputFile=<path>` 写出结构化测试报告；`getNoTestsFoundMessage.ts` 中 `onlyChanged` 会将 `exitWith0` 置为 `true`。 | A | `jestjs/jest` (`packages/jest-core/src/runJest.ts`, `getNoTestsFoundMessage.ts`, `docs/CLI.md`, `docs/Configuration.md`) | retrieved `2026-12-25` |
 | 3 | pytest 核心无原生 `--related`；退出码明确区分 `ExitCode.NO_TESTS_COLLECTED = 5` 与 `ExitCode.USAGE_ERROR = 4`。 | A | `pytest-dev/pytest` (`doc/en/reference/exit-codes.rst`, `src/_pytest/config/__init__.py`, `src/_pytest/main.py`) | retrieved `2026-12-25` |
 | 4 | `pytest-testmon` 依赖 `.testmondata`（支持 `TESTMON_DATAFILE`），与 `--cov`/debugger 冲突（自动停止采集），逐次增量记录破坏 DFS `baseline_tree` 锚定契约，且不追踪静态资产文件与外部网络服务。 | A | `https://www.testmon.org/local/` | retrieved `2026-12-25` |
@@ -28,7 +28,7 @@
 | 8 | Python 3.12+ `sys.monitoring` 在真实大型仓库上的动态边采集开销百分比尚未实测。 | UNVERIFIED | 未做基准实测，仅作 V3 候选演进记录，不作为 Phase 2 假设 | — |
 
 ## 4. Conflicts & Gaps
-- **冲突（Fail-open vs Fail-closed）**：Vitest `--changed` 与 Jest `--onlyChanged` 在零命中时默认退出 `0`，与 DFS `#104` fail-closed 契约直接冲突 → 必须改用显式文件列表传参（`--related` / `--findRelatedTests`），并在 DFS 外层对空列表 `[]` 回退全量。
+- **冲突（Fail-open vs Fail-closed & Vitest CLI 差异）**：① Vitest `--changed` 与 Jest `--onlyChanged` 在零命中时默认退出 `0`，与 DFS `#104` fail-closed 契约冲突 → 显式传变更文件并对空列表 `[]` 回退全量；② `vitest list` 不接受 `--related`（`cli-config.ts` 中 `related: null`）→ 改由本地 `node` 调用 `vitest/node` 公开 `createVitest` API。
 - **缺口**：`sys.monitoring` 的真实仓性能开销未测（见 Claim #8）；Windows `.cmd` shim 参数长度与引号边界需在 M4 验证并优先解析直连 `node <cli.js>`。
 
 ## 5. Architectural Implication

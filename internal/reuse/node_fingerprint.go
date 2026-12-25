@@ -21,10 +21,17 @@ type NodeToolInputs struct {
 }
 
 // NodeFingerprintWithAllowlist computes the canonical Vitest/Jest cache
-// fingerprint using NormalizeEnvWithMode so mandatory runtime/locale env keys
-// can never be excluded by env_keys = [] (#103).
+// fingerprint using NormalizeEnvWithMode. Omitted env_keys preserves 100% of
+// the environment (aligned with #115 / ADR-0007); explicit allowlists retain
+// mandatory Go/Node/locale/CI runtime keys (#103).
 func NodeFingerprintWithAllowlist(command []string, tools NodeToolInputs, env, allowlist []string, allowlistSet bool) string {
 	normEnv := NormalizeEnvWithMode(env, allowlist, allowlistSet)
+	policy := []any{"dfs-cli-node-env-policy-v2", "full"}
+	if allowlistSet {
+		keys := append([]string(nil), allowlist...)
+		sort.Strings(keys)
+		policy = []any{"dfs-cli-node-env-policy-v2", "allowlist", keys}
+	}
 	configPairs := make([][2]string, 0, len(tools.ConfigBlobs))
 	for k, v := range tools.ConfigBlobs {
 		configPairs = append(configPairs, [2]string{k, v})
@@ -34,6 +41,7 @@ func NodeFingerprintWithAllowlist(command []string, tools NodeToolInputs, env, a
 	})
 	payload := struct {
 		Schema       string      `json:"schema"`
+		Policy       []any       `json:"policy"`
 		OS           string      `json:"os"`
 		Arch         string      `json:"arch"`
 		Command      []string    `json:"command"`
@@ -46,7 +54,8 @@ func NodeFingerprintWithAllowlist(command []string, tools NodeToolInputs, env, a
 		ConfigBlobs  [][2]string `json:"config_blobs,omitempty"`
 		Env          []string    `json:"env"`
 	}{
-		Schema:       "dfs-cli-node-m4",
+		Schema:       "dfs-cli-node-env-policy-v2",
+		Policy:       policy,
 		OS:           runtime.GOOS,
 		Arch:         runtime.GOARCH,
 		Command:      command,

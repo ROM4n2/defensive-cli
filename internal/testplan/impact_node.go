@@ -19,6 +19,7 @@ var NodeSharedPaths = []string{
 	"tsconfig.*.json",
 	"jsconfig.json",
 	"vitest.config.*",
+	"vitest.workspace.*",
 	"vite.config.*",
 	"jest.config.*",
 	"jest.setup.*",
@@ -26,6 +27,8 @@ var NodeSharedPaths = []string{
 	".babelrc",
 	".babelrc.*",
 	"setupTests.*",
+	"src/setupTests.*",
+	"**/setupTests.*",
 	".env",
 	".env.*",
 }

@@ -25,12 +25,31 @@ import (
 )
 
 const (
-	maxNodeArgvBytes      = 16 * 1024
-	maxNodeReportBytes    = 8 * 1024 * 1024
-	maxNodeManifestBytes  = 256 * 1024
-	nodeProbeTimeout      = 30 * time.Second
-	nodeVersionTimeout    = 3 * time.Second
-	nodeReportTempPattern = "dfs-impact-report-*.json"
+	maxNodeArgvBytes       = 16 * 1024
+	maxNodeReportBytes     = 8 * 1024 * 1024
+	maxNodeManifestBytes   = 256 * 1024
+	nodeProbeTimeout       = 30 * time.Second
+	nodeVersionTimeout     = 3 * time.Second
+	nodeReportTempPattern  = "dfs-impact-report-*.json"
+	vitestListTempPattern  = "dfs-vitest-list-*.json"
+	vitestNodeProbeScript  = `
+import fs from 'node:fs';
+import { pathToFileURL } from 'node:url';
+const mod = await import(pathToFileURL(process.env.DFS_VITEST_NODE_ENTRY).href);
+if (typeof mod.createVitest !== 'function') throw new Error('vitest/node createVitest missing');
+const changed = JSON.parse(process.env.DFS_VITEST_CHANGED_JSON || '[]');
+const opts = { watch: false, run: true };
+if (Array.isArray(changed) && changed.length > 0) opts.related = changed;
+const ctx = await mod.createVitest('test', opts);
+try {
+  if (typeof ctx.getRelevantTestSpecifications !== 'function') throw new Error('getRelevantTestSpecifications missing');
+  const specs = await ctx.getRelevantTestSpecifications();
+  const out = specs.map((s) => ({ file: (s && (s.moduleId || s.file)) || String(s) }));
+  fs.writeFileSync(process.env.DFS_VITEST_LIST_OUT, JSON.stringify(out), 'utf8');
+} finally {
+  if (typeof ctx.close === 'function') await ctx.close();
+}
+`
 )
 
 var nodeLockfiles = []string{
@@ -42,30 +61,33 @@ var nodeLockfiles = []string{
 	"bun.lockb",
 }
 
-func resolveNodeImpactAdapter(root string, cfg config.Config) (string, string) {
+func resolveNodeImpactAdapter(root string, cfg config.Config) (adapter string, scriptMatched bool, mismatch string) {
 	info := config.DetectNodeRunner(root)
 	switch cfg.Impact.Adapter {
 	case "", "auto":
+		if facts, err := config.InspectRoot(root); err == nil && len(facts.Projects) > 1 {
+			return "", false, "mixed repository requires full suite"
+		}
 		if info.Ambiguous {
-			return "", info.Note
+			return "", false, info.Note
 		}
 		if info.Runner == "vitest" || info.Runner == "jest" {
-			return info.Runner, ""
+			return info.Runner, info.ScriptMatched, ""
 		}
-		return "", ""
+		return "", false, ""
 	case "vitest", "jest":
 		if info.Ambiguous {
-			return "", info.Note
+			return "", false, info.Note
 		}
 		if info.Runner != "" && info.Runner != cfg.Impact.Adapter {
-			return "", fmt.Sprintf("configured adapter %q disagrees with detected runner %q", cfg.Impact.Adapter, info.Runner)
+			return "", false, fmt.Sprintf("configured adapter %q disagrees with detected runner %q", cfg.Impact.Adapter, info.Runner)
 		}
 		if !isRegularFile(root, "package.json") {
-			return "", fmt.Sprintf("configured adapter %q requires package.json", cfg.Impact.Adapter)
+			return "", false, fmt.Sprintf("configured adapter %q requires package.json", cfg.Impact.Adapter)
 		}
-		return cfg.Impact.Adapter, ""
+		return cfg.Impact.Adapter, info.ScriptMatched, ""
 	default:
-		return "", fmt.Sprintf("adapter %q is not a Node impact adapter", cfg.Impact.Adapter)
+		return "", false, fmt.Sprintf("adapter %q is not a Node impact adapter", cfg.Impact.Adapter)
 	}
 }
 
@@ -80,16 +102,9 @@ func resolveLocalNodeRunner(root, adapter string) ([]string, string, bool, strin
 			}
 			if json.Unmarshal(body, &pkg) == nil {
 				binRel := extractNodeBinEntry(pkg.Bin, adapter)
-				if binRel != "" {
-					absPkgDir, err1 := filepath.Abs(pkgDir)
-					entry := filepath.Clean(filepath.Join(absPkgDir, filepath.FromSlash(binRel)))
-					rel, err2 := filepath.Rel(absPkgDir, entry)
-					if err1 == nil && err2 == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
-						if einfo, err := os.Stat(entry); err == nil && einfo.Mode().IsRegular() {
-							if nodeExe, err := exec.LookPath("node"); err == nil {
-								return []string{nodeExe, entry}, pkg.Version, true, ""
-							}
-						}
+				if entry, ok := safePkgSubpath(pkgDir, binRel); ok {
+					if nodeExe, err := exec.LookPath("node"); err == nil {
+						return []string{nodeExe, entry}, pkg.Version, true, ""
 					}
 				}
 			}
@@ -110,6 +125,84 @@ func resolveLocalNodeRunner(root, adapter string) ([]string, string, bool, strin
 		}
 	}
 	return nil, "", false, fmt.Sprintf("local %s runner not found in node_modules (network npx disabled)", adapter)
+}
+
+func resolveLocalVitestNodeEntry(root string) (nodeExe, entryPath, version string, ok bool, reason string) {
+	pkgDir := filepath.Join(root, "node_modules", "vitest")
+	pkgJSONPath := filepath.Join(pkgDir, "package.json")
+	info, err := os.Lstat(pkgJSONPath)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > maxNodeManifestBytes {
+		return "", "", "", false, "local vitest/node package manifest not found"
+	}
+	body, err := os.ReadFile(pkgJSONPath)
+	if err != nil {
+		return "", "", "", false, "cannot read local vitest package.json"
+	}
+	var pkg struct {
+		Version string                     `json:"version"`
+		Exports map[string]json.RawMessage `json:"exports"`
+	}
+	if json.Unmarshal(body, &pkg) != nil {
+		return "", "", "", false, "cannot parse local vitest package.json"
+	}
+	rawExport, exists := pkg.Exports["./node"]
+	if !exists {
+		return "", "", "", false, "local vitest does not export ./node API"
+	}
+	relEntry := extractExportTarget(rawExport)
+	entry, subOK := safePkgSubpath(pkgDir, relEntry)
+	if !subOK {
+		return "", "", "", false, "local vitest ./node entry could not be resolved"
+	}
+	exe, err := exec.LookPath("node")
+	if err != nil {
+		return "", "", "", false, "node executable not found on PATH"
+	}
+	return exe, entry, pkg.Version, true, ""
+}
+
+func extractExportTarget(raw json.RawMessage) string {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return ""
+	}
+	var single string
+	if json.Unmarshal(raw, &single) == nil {
+		return strings.TrimSpace(single)
+	}
+	var mapping map[string]json.RawMessage
+	if json.Unmarshal(raw, &mapping) != nil {
+		return ""
+	}
+	for _, key := range []string{"import", "default"} {
+		if sub, ok := mapping[key]; ok {
+			if resolved := extractExportTarget(sub); resolved != "" {
+				return resolved
+			}
+		}
+	}
+	return ""
+}
+
+func safePkgSubpath(pkgDir, rel string) (string, bool) {
+	rel = strings.TrimSpace(rel)
+	if rel == "" {
+		return "", false
+	}
+	absPkgDir, err := filepath.Abs(pkgDir)
+	if err != nil {
+		return "", false
+	}
+	entry := filepath.Clean(filepath.Join(absPkgDir, filepath.FromSlash(rel)))
+	check, err := filepath.Rel(absPkgDir, entry)
+	if err != nil || check == ".." || strings.HasPrefix(check, ".."+string(os.PathSeparator)) {
+		return "", false
+	}
+	info, err := os.Stat(entry)
+	if err != nil || !info.Mode().IsRegular() {
+		return "", false
+	}
+	return entry, true
 }
 
 func extractNodeBinEntry(raw json.RawMessage, adapter string) string {
@@ -287,29 +380,84 @@ func parseNodeListOutput(root string, raw []byte) ([]string, bool) {
 	return out, true
 }
 
-func buildNodeListArgv(runner []string, adapter string, changedFiles []string) []string {
-	argv := append([]string(nil), runner...)
-	if adapter == "vitest" {
-		argv = append(argv, "list", "--filesOnly", "--json")
-		if len(changedFiles) > 0 {
-			argv = append(argv, "--related")
-			argv = append(argv, changedFiles...)
-		}
-		return argv
+func runVitestNodeListProbe(ctx context.Context, root, gitDir, nodeExe, vitestNodeEntry string, changedFiles []string, deadline time.Time) ([]string, bool, string, bool) {
+	if ctx.Err() != nil {
+		return nil, false, "canceled", true
 	}
+	if changedFiles == nil {
+		changedFiles = []string{}
+	}
+	changedJSON, err := json.Marshal(changedFiles)
+	if err != nil {
+		return nil, false, "cannot serialize changed files for vitest/node probe", false
+	}
+	if len(changedJSON) > maxNodeArgvBytes {
+		return nil, false, "impact probe changed-file payload exceeds 16 KiB limit", false
+	}
+	tmpFile, err := os.CreateTemp(gitDir, vitestListTempPattern)
+	if err != nil {
+		return nil, false, "cannot create ephemeral vitest list file", false
+	}
+	listOutPath := tmpFile.Name()
+	_ = tmpFile.Close()
+	defer os.Remove(listOutPath)
+
+	timeout := nodeProbeTimeout
+	if !deadline.IsZero() {
+		rem := time.Until(deadline)
+		if rem <= 0 {
+			return nil, false, "impact probe deadline exceeded", false
+		}
+		if rem < timeout {
+			timeout = rem
+		}
+	}
+	env := append(os.Environ(),
+		"DFS_VITEST_NODE_ENTRY="+vitestNodeEntry,
+		"DFS_VITEST_CHANGED_JSON="+string(changedJSON),
+		"DFS_VITEST_LIST_OUT="+listOutPath,
+	)
+	proc, err := process.Run(ctx, process.Request{
+		Argv: []string{nodeExe, "--input-type=module", "-e", vitestNodeProbeScript},
+		Dir:  root, Env: env, Timeout: timeout,
+	})
+	if err != nil {
+		return nil, false, "cannot run vitest/node list probe: " + err.Error(), false
+	}
+	if proc.Outcome == process.OutcomeCanceled {
+		return nil, false, "canceled", true
+	}
+	if proc.Outcome != process.OutcomeCompleted || proc.ExitCode != 0 || proc.CleanupError != nil {
+		return nil, false, fmt.Sprintf("vitest/node list probe failed (exit %d)", proc.ExitCode), false
+	}
+	raw, ok := readBoundedReport(listOutPath)
+	if !ok {
+		return nil, false, "vitest/node list probe produced no readable JSON output", false
+	}
+	files, ok := parseNodeListOutput(root, raw)
+	if !ok {
+		return nil, false, "vitest/node list probe returned invalid JSON", false
+	}
+	return files, true, "", false
+}
+
+func runNodeListProbe(ctx context.Context, root, gitDir string, runner []string, adapter string, changedFiles []string, deadline time.Time) ([]string, bool, string, bool) {
+	if ctx.Err() != nil {
+		return nil, false, "canceled", true
+	}
+	if adapter == "vitest" {
+		nodeExe, vitestNodeEntry, _, ok, reason := resolveLocalVitestNodeEntry(root)
+		if !ok {
+			return nil, false, reason, false
+		}
+		return runVitestNodeListProbe(ctx, root, gitDir, nodeExe, vitestNodeEntry, changedFiles, deadline)
+	}
+	argv := append([]string(nil), runner...)
 	argv = append(argv, "--listTests", "--json")
 	if len(changedFiles) > 0 {
 		argv = append(argv, "--findRelatedTests")
 		argv = append(argv, changedFiles...)
 	}
-	return argv
-}
-
-func runNodeListProbe(ctx context.Context, root string, runner []string, adapter string, changedFiles []string, deadline time.Time) ([]string, bool, string, bool) {
-	if ctx.Err() != nil {
-		return nil, false, "canceled", true
-	}
-	argv := buildNodeListArgv(runner, adapter, changedFiles)
 	if argvByteLen(argv) > maxNodeArgvBytes {
 		return nil, false, "impact probe command exceeds 16 KiB argv limit", false
 	}
@@ -327,17 +475,17 @@ func runNodeListProbe(ctx context.Context, root string, runner []string, adapter
 		Argv: argv, Dir: root, Env: engine.SpawnEnv(root, argv, os.Environ()), Timeout: timeout,
 	})
 	if err != nil {
-		return nil, false, "cannot run node list probe: " + err.Error(), false
+		return nil, false, "cannot run jest list probe: " + err.Error(), false
 	}
 	if proc.Outcome == process.OutcomeCanceled {
 		return nil, false, "canceled", true
 	}
 	if proc.Outcome != process.OutcomeCompleted || proc.ExitCode != 0 || proc.CleanupError != nil {
-		return nil, false, fmt.Sprintf("%s list probe failed (exit %d)", adapter, proc.ExitCode), false
+		return nil, false, fmt.Sprintf("jest list probe failed (exit %d)", proc.ExitCode), false
 	}
 	files, ok := parseNodeListOutput(root, []byte(proc.Stdout))
 	if !ok {
-		return nil, false, fmt.Sprintf("%s list probe returned invalid JSON", adapter), false
+		return nil, false, "jest list probe returned invalid JSON", false
 	}
 	return files, true, "", false
 }
@@ -354,26 +502,64 @@ func readBoundedReport(path string) ([]byte, bool) {
 	return raw, true
 }
 
-func failedNodeFilesFromReport(root, reportPath string, fallback []string) []string {
+func mergeNormalizedNodeFiles(root string, rawFiles map[string]engine.NodeFileEvidence) map[string]engine.NodeFileEvidence {
+	merged := make(map[string]engine.NodeFileEvidence, len(rawFiles))
+	for file, f := range rawFiles {
+		norm, ok := normalizeNodeReportPath(root, file)
+		if !ok {
+			continue
+		}
+		if prev, exists := merged[norm]; exists {
+			merged[norm] = engine.NodeFileEvidence{
+				File:   norm,
+				Passed: prev.Passed + f.Passed,
+				Failed: prev.Failed + f.Failed,
+				OK:     prev.OK && f.OK,
+			}
+		} else {
+			f.File = norm
+			merged[norm] = f
+		}
+	}
+	return merged
+}
+
+// failedNodeFilesFromReport records every selected file lacking confirmed
+// passing evidence (including crashed or omitted files) so LastFailedUnits
+// never drops an unverified test on partial JSON output.
+func failedNodeFilesFromReport(root, reportPath string, toRunIDs []string) []string {
 	raw, ok := readBoundedReport(reportPath)
 	if !ok {
-		return fallback
+		return toRunIDs
 	}
 	ev, ok := engine.ParseNodeJSONReport(raw)
 	if !ok {
-		return fallback
+		return toRunIDs
 	}
-	failed := make([]string, 0)
-	for file, f := range ev.Files {
-		if !f.OK || f.Failed > 0 {
-			if norm, ok := normalizeNodeReportPath(root, file); ok {
-				failed = append(failed, norm)
-			}
+	normFiles := mergeNormalizedNodeFiles(root, ev.Files)
+	failedSet := make(map[string]bool)
+	for _, id := range toRunIDs {
+		f, exists := normFiles[id]
+		if !exists || !f.OK || f.Failed > 0 || f.Passed <= 0 {
+			failedSet[id] = true
 		}
 	}
-	if len(failed) == 0 {
-		return fallback
+	for norm, f := range normFiles {
+		if !f.OK || f.Failed > 0 {
+			failedSet[norm] = true
+		}
+	}
+	if len(failedSet) == 0 {
+		return toRunIDs
+	}
+	failed := make([]string, 0, len(failedSet))
+	for id := range failedSet {
+		failed = append(failed, id)
 	}
 	sort.Strings(failed)
 	return failed
+}
+
+func hasVitestRegexMeta(path string) bool {
+	return strings.ContainsAny(path, "[]()+*?{}^$")
 }

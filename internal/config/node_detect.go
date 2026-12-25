@@ -90,7 +90,6 @@ func detectNodeRunnerInRoot(dir *os.Root) NodeRunnerInfo {
 			info.DisplayRunner = "Vitest (declared)"
 			info.Capabilities = "affected tests (later adapter)"
 		}
-		return info
 	}
 	if _, ok := pkg.Scripts["pretest"]; ok {
 		info.Ambiguous = true
@@ -100,6 +99,9 @@ func detectNodeRunnerInRoot(dir *os.Root) NodeRunnerInfo {
 	if _, ok := pkg.Scripts["posttest"]; ok {
 		info.Ambiguous = true
 		info.Note = "posttest lifecycle script requires manual review"
+		return info
+	}
+	if !info.ScriptMatched {
 		return info
 	}
 	manager := strings.SplitN(pkg.PackageManager, "@", 2)[0]

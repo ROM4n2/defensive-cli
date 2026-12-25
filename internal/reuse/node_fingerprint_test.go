@@ -64,12 +64,16 @@ func TestNodeFingerprintWithAllowlistSensitivity(t *testing.T) {
 	if fpBase == "" || fpBase != fpRepeat {
 		t.Fatalf("fingerprint must be deterministic and non-empty: %q vs %q", fpBase, fpRepeat)
 	}
-	fpNoisy := NodeFingerprintWithAllowlist(cmd, baseTools, noisyEnv, nil, false)
-	if fpNoisy != fpBase {
-		t.Fatalf("terminal noise must not change fingerprint: base=%s noisy=%s", fpBase, fpNoisy)
+	fpTermChange := NodeFingerprintWithAllowlist(cmd, baseTools, noisyEnv, nil, false)
+	if fpTermChange == fpBase {
+		t.Fatalf("default full-env policy (#115) must bust fingerprint on TERM/WT_SESSION change: base=%s noisy=%s", fpBase, fpTermChange)
+	}
+	fpAllowBase := NodeFingerprintWithAllowlist(cmd, baseTools, baseEnv, nil, true)
+	fpAllowNoisy := NodeFingerprintWithAllowlist(cmd, baseTools, noisyEnv, nil, true)
+	if fpAllowNoisy != fpAllowBase {
+		t.Fatalf("explicit env_keys=[] allowlist should ignore non-mandatory terminal vars: base=%s noisy=%s", fpAllowBase, fpAllowNoisy)
 	}
 	fpEnvSwitch := NodeFingerprintWithAllowlist(cmd, baseTools, switchedEnv, nil, true)
-	fpAllowBase := NodeFingerprintWithAllowlist(cmd, baseTools, baseEnv, nil, true)
 	if fpEnvSwitch == fpAllowBase {
 		t.Fatalf("NODE_ENV change must bust fingerprint even with env_keys=[] (#103)")
 	}

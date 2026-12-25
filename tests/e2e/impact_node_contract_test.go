@@ -7,6 +7,34 @@ import (
 	"testing"
 )
 
+const e2eStubVitestNodeESM = `
+export async function createVitest(mode, opts) {
+  if (mode !== "test") throw new Error("expected mode 'test'");
+  if (!opts || opts.watch !== false || opts.run !== true) {
+    throw new Error("expected watch:false, run:true");
+  }
+  if (Object.prototype.hasOwnProperty.call(opts, "changed")) {
+    throw new Error("must not use opts.changed");
+  }
+  const all = ["src/a.test.ts", "src/b.test.ts", "src/c.test.ts", "src/d.test.ts"];
+  return {
+    async getRelevantTestSpecifications() {
+      if (!opts.related || opts.related.length === 0) {
+        return all.map((f) => ({ moduleId: f }));
+      }
+      const out = [];
+      for (const c of opts.related) {
+        const norm = String(c).replace(/\\/g, "/");
+        if (norm === "src/a.ts") out.push({ moduleId: "src/a.test.ts" });
+        if (norm === "src/b.ts") out.push({ moduleId: "src/b.test.ts" });
+      }
+      return out;
+    },
+    async close() {},
+  };
+}
+`
+
 const e2eStubVitestJS = `
 const fs = require("fs");
 const args = process.argv.slice(2);
@@ -22,17 +50,8 @@ function opt(name) {
 }
 
 if (args[0] === "list") {
-  const idx = args.indexOf("--related");
-  if (idx === -1) {
-    console.log(JSON.stringify(allTests.map(f => ({ file: f }))));
-    process.exit(0);
-  }
-  const changed = args.slice(idx + 1).map(p => p.replace(/\\/g, "/"));
-  const out = [];
-  if (changed.includes("src/a.ts")) out.push({ file: "src/a.test.ts" });
-  if (changed.includes("src/b.ts")) out.push({ file: "src/b.test.ts" });
-  console.log(JSON.stringify(out));
-  process.exit(0);
+  console.error("vitest list must not be invoked with --related");
+  process.exit(9);
 }
 
 if (args[0] === "run") {
@@ -114,9 +133,14 @@ const outFile = opt("--outputFile");
 const files = args.filter(a => !a.startsWith("-") && a.endsWith(".js"));
 const runFiles = files.length > 0 ? files : allTests;
 if (outFile) {
+  // Emit real Jest --json format (name + assertionResults).
   fs.writeFileSync(outFile, JSON.stringify({
-    success: true, numPassedTests: runFiles.length, numFailedTests: 0,
-    testResults: runFiles.map(f => ({ testFilePath: path.join(root, f), status: "passed", numPassingTests: 1, numFailingTests: 0 })),
+    success: true, numPassedTests: runFiles.length, numFailedTests: 0, numFailedTestSuites: 0,
+    testResults: runFiles.map(f => ({
+      name: path.join(root, f),
+      status: "passed",
+      assertionResults: [{ status: "passed" }],
+    })),
   }));
 }
 console.log("Tests: " + runFiles.length + " passed, " + runFiles.length + " total");
@@ -130,11 +154,13 @@ func seedNodeE2ERepo(t *testing.T, adapter string) string {
 	stub := e2eStubVitestJS
 	script := "vitest run"
 	cmdLine := `["node", "node_modules/vitest/vitest.js", "run"]`
+	pkgManifest := `{"name":"vitest","version":"1.0.0","bin":{"vitest":"./vitest.js"},"exports":{"./node":{"types":"./dist/node.d.ts","default":"./dist/node.js"}}}`
 	if adapter == "jest" {
 		ext = "js"
 		stub = e2eStubJestJS
 		script = "jest --ci"
 		cmdLine = `["node", "node_modules/jest/jest.js", "--ci"]`
+		pkgManifest = `{"name":"jest","version":"1.0.0","bin":{"jest":"./jest.js"}}`
 	}
 	tomlBody := "[tests]\ncommand = " + cmdLine + "\n\n" +
 		"[tests.impact]\nenabled = true\nmax_affected_ratio = 0.6\n\n" +
@@ -142,19 +168,22 @@ func seedNodeE2ERepo(t *testing.T, adapter string) string {
 		"[tests.cache]\nenv_keys = []\nmax_full_entries = 4\n"
 
 	files := map[string]string{
-		".gitignore":                                        "node_modules/\n",
-		".dfs.toml":                                         tomlBody,
-		"package.json":                                      `{"name":"node-e2e","scripts":{"test":"` + script + `"},"devDependencies":{"` + adapter + `":"^1.0.0"}}`,
-		"src/a." + ext:                                      "export const a = 1;\n",
-		"src/a.test." + ext:                                 "// test a\n",
-		"src/b." + ext:                                      "export const b = 2;\n",
-		"src/b.test." + ext:                                 "// test b\n",
-		"src/c." + ext:                                      "export const c = 3;\n",
-		"src/c.test." + ext:                                 "// test c\n",
-		"src/d." + ext:                                      "export const d = 4;\n",
-		"src/d.test." + ext:                                 "// test d\n",
-		"node_modules/" + adapter + "/package.json":         `{"name":"` + adapter + `","version":"1.0.0","bin":{"` + adapter + `":"./` + adapter + `.js"}}`,
-		"node_modules/" + adapter + "/" + adapter + ".js":   stub,
+		".gitignore":                                      "node_modules/\n",
+		".dfs.toml":                                       tomlBody,
+		"package.json":                                    `{"name":"node-e2e","scripts":{"test":"` + script + `"},"devDependencies":{"` + adapter + `":"^1.0.0"}}`,
+		"src/a." + ext:                                    "export const a = 1;\n",
+		"src/a.test." + ext:                               "// test a\n",
+		"src/b." + ext:                                    "export const b = 2;\n",
+		"src/b.test." + ext:                               "// test b\n",
+		"src/c." + ext:                                    "export const c = 3;\n",
+		"src/c.test." + ext:                               "// test c\n",
+		"src/d." + ext:                                    "export const d = 4;\n",
+		"src/d.test." + ext:                               "// test d\n",
+		"node_modules/" + adapter + "/package.json":       pkgManifest,
+		"node_modules/" + adapter + "/" + adapter + ".js": stub,
+	}
+	if adapter == "vitest" {
+		files["node_modules/vitest/dist/node.js"] = e2eStubVitestNodeESM
 	}
 	for rel, body := range files {
 		writeFile(t, filepath.Join(repo, filepath.FromSlash(rel)), body)
@@ -169,7 +198,7 @@ func TestImpactNodeE2EVitestAndJestLifecycle(t *testing.T) {
 		repo := seedNodeE2ERepo(t, "vitest")
 		gitDir := strings.TrimSpace(runGit(t, repo, "rev-parse", "--absolute-git-dir").Stdout)
 
-		// 1. Cold full run saves baseline.
+		// 1. Cold full run saves baseline via vitest/node createVitest.
 		cold := runCLI(t, repo, 0, []string{"run"},
 			withUnset(unsetCIEnv()...),
 			withEnv(map[string]string{"NODE_ENV": "test"}))
@@ -203,13 +232,18 @@ func TestImpactNodeE2EVitestAndJestLifecycle(t *testing.T) {
 			}
 		}
 
-		// 3. #104 zero-test and missing report block on impact runs (re-uses src/a.ts delta, 2/4 <= 0.6).
+		// 3. #104 zero-test and missing report block on impact runs.
 		zeroRes := runCLI(t, repo, 1, []string{"run"},
 			withUnset(unsetCIEnv()...),
 			withEnv(map[string]string{"NODE_ENV": "test", "E2E_NODE_MODE": "zero-tests"}))
 		if !strings.Contains(zeroRes.Stderr, "zero test") {
 			t.Fatalf("expected #104 zero test block:\n%s", zeroRes.Stderr)
 		}
+		// Re-establish baseline after failure (#113/#117) before exercising missing-report on impact run.
+		runCLI(t, repo, 0, []string{"run"},
+			withUnset(unsetCIEnv()...),
+			withEnv(map[string]string{"NODE_ENV": "test"}))
+		writeFile(t, filepath.Join(repo, "src/b.ts"), "export const b = 20;\n")
 		missRes := runCLI(t, repo, 1, []string{"run"},
 			withUnset(unsetCIEnv()...),
 			withEnv(map[string]string{"NODE_ENV": "test", "E2E_NODE_MODE": "missing-report"}))

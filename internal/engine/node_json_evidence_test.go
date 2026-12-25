@@ -100,6 +100,8 @@ func TestParseNodeJSONReport(t *testing.T) {
 			[]byte(`{"success": true, "numPassedTests": 1, "testResults": [{"status": "passed", "numPassingTests": 1}]}`),
 			[]byte(`{"success": true, "numPassedTests": 5, "testResults": [{"name": "a.test.ts", "status": "passed", "numPassingTests": 0}]}`),
 			[]byte(`{"success": true, "numPassedTests": 1, "testResults": [{"name": "a.test.ts", "numPassingTests": 1}]}`),
+			[]byte(`{"success": true, "numPassedTests": 1, "numFailedTests": -1, "testResults": [{"name": "a.test.ts", "status": "passed", "numPassingTests": 1}]}`),
+			[]byte(`{"success": true, "numPassedTests": 1, "numFailedTestSuites": -1, "testResults": [{"name": "a.test.ts", "status": "passed", "numPassingTests": 1}]}`),
 		} {
 			if ev, ok := ParseNodeJSONReport(raw); ok {
 				t.Fatalf("expected fail-closed rejection for %s, got %+v", string(raw), ev)
@@ -108,25 +110,61 @@ func TestParseNodeJSONReport(t *testing.T) {
 	})
 }
 
+func TestEmptyRunReasonCoversDirectVitestAndJest(t *testing.T) {
+	if reason := EmptyRunReason("vitest", "No test files found"); reason == "" {
+		t.Fatal("expected non-empty reason for direct vitest zero tests")
+	}
+	if reason := EmptyRunReason("jest", "Tests: 0 passed, 0 total"); reason == "" {
+		t.Fatal("expected non-empty reason for direct jest zero tests")
+	}
+	if reason := EmptyRunReason("vitest.cmd", "No tests found"); reason == "" {
+		t.Fatal("expected non-empty reason for vitest.cmd zero tests")
+	}
+}
+
 func TestNodeImpactCommandEligible(t *testing.T) {
-	okCases := [][]string{
+	okVitest := [][]string{
+		{"npm", "test"},
 		{"npm", "test", "--silent"},
+		{"npm", "run", "test"},
 		{"pnpm", "test"},
+		{"yarn", "test"},
 		{"vitest", "run"},
-		{"jest", "--ci"},
+		{"vitest", "--run"},
 		{"node", "node_modules/vitest/vitest.mjs", "run"},
 	}
-	for _, argv := range okCases {
-		if ok, reason := NodeImpactCommandEligible(argv, "vitest"); !ok {
-			t.Fatalf("expected eligible %v, got reason=%q", argv, reason)
+	for _, argv := range okVitest {
+		if ok, reason := NodeCommandAllowlisted(argv, "vitest", true); !ok {
+			t.Fatalf("expected eligible vitest %v, got reason=%q", argv, reason)
 		}
+	}
+	okJest := [][]string{
+		{"npm", "test", "--silent"},
+		{"jest"},
+		{"jest", "--ci"},
+		{"node", "node_modules/jest/jest.js", "--ci"},
+	}
+	for _, argv := range okJest {
+		if ok, reason := NodeCommandAllowlisted(argv, "jest", true); !ok {
+			t.Fatalf("expected eligible jest %v, got reason=%q", argv, reason)
+		}
+	}
+
+	// Package-manager command MUST be rejected when scriptMatched is false.
+	if ok, _ := NodeCommandAllowlisted([]string{"npm", "test", "--silent"}, "vitest", false); ok {
+		t.Fatal("expected rejection when package.json test script did not match canonical entry")
 	}
 
 	rejectCases := [][]string{
 		{},
+		{"npm", "run", "test:integration"},
+		{"vitest", "run", "--config", "vitest.e2e.ts"},
+		{"vitest", "run", "--project", "unit"},
 		{"vitest", "run", "--passWithNoTests"},
 		{"vitest", "run", "--pass-with-no-tests"},
 		{"vitest", "run", "--watch"},
+		{"jest", "--runInBand"},
+		{"jest", "--config", "jest.e2e.js"},
 		{"jest", "--watchAll"},
 		{"jest", "--shard=1/2"},
 		{"vitest", "run", "--shard", "1/2"},
@@ -141,8 +179,11 @@ func TestNodeImpactCommandEligible(t *testing.T) {
 		{"npm", "test", "--", "--watch"},
 	}
 	for _, argv := range rejectCases {
-		if ok, _ := NodeImpactCommandEligible(argv, "vitest"); ok {
-			t.Fatalf("expected rejection for %v", argv)
+		if ok, _ := NodeCommandAllowlisted(argv, "vitest", true); ok {
+			t.Fatalf("expected vitest rejection for %v", argv)
+		}
+		if ok, _ := NodeCommandAllowlisted(argv, "jest", true); ok {
+			t.Fatalf("expected jest rejection for %v", argv)
 		}
 	}
 

@@ -12,6 +12,35 @@ import (
 	"github.com/ROM4n2/defensive-cli/internal/storage"
 )
 
+const stubVitestNodeESM = `
+export async function createVitest(mode, opts) {
+  if (mode !== "test") throw new Error("expected mode 'test', got " + mode);
+  if (!opts || opts.watch !== false || opts.run !== true) {
+    throw new Error("expected watch:false, run:true, got " + JSON.stringify(opts));
+  }
+  if (Object.prototype.hasOwnProperty.call(opts, "changed")) {
+    throw new Error("must not pass --changed / opts.changed");
+  }
+  const all = ["src/a.test.ts", "src/b.test.ts", "src/c.test.ts", "src/d.test.ts"];
+  return {
+    async getRelevantTestSpecifications() {
+      if (!opts.related || opts.related.length === 0) {
+        return all.map((f) => ({ moduleId: f }));
+      }
+      const out = [];
+      for (const c of opts.related) {
+        const norm = String(c).replace(/\\/g, "/");
+        if (norm === "src/a.ts") out.push({ moduleId: "src/a.test.ts" });
+        if (norm === "src/b.ts") out.push({ moduleId: "src/b.test.ts" });
+        if (norm === "src/concurrent.ts") out.push({ moduleId: "src/c.test.ts" });
+      }
+      return out;
+    },
+    async close() {},
+  };
+}
+`
+
 const stubVitestJS = `
 const fs = require("fs");
 const path = require("path");
@@ -32,21 +61,8 @@ function getOpt(name) {
 }
 
 if (args[0] === "list") {
-  const relIdx = args.indexOf("--related");
-  if (relIdx === -1) {
-    console.log(JSON.stringify(allTests().map(f => ({ file: f }))));
-    process.exit(0);
-  }
-  const changed = args.slice(relIdx + 1);
-  const out = [];
-  for (const c of changed) {
-    const norm = c.replace(/\\/g, "/");
-    if (norm === "src/a.ts") out.push({ file: "src/a.test.ts" });
-    if (norm === "src/b.ts") out.push({ file: "src/b.test.ts" });
-    if (norm === "src/concurrent.ts") out.push({ file: "src/c.test.ts" });
-  }
-  console.log(JSON.stringify(out));
-  process.exit(0);
+  console.error("vitest list must not be invoked with --related");
+  process.exit(9);
 }
 
 if (args[0] === "run") {
@@ -99,6 +115,10 @@ if (args[0] === "run") {
     console.log("Tests 0 passed (0)");
     process.exit(0);
   }
+  if (mode === "zero-full") {
+    console.log("No test files found");
+    process.exit(0);
+  }
   if (outputFile) {
     fs.writeFileSync(outputFile, JSON.stringify({
       success: true,
@@ -141,19 +161,20 @@ func initNodeImpactRepo(t *testing.T, tomlBody, pkgJSON string) string {
 	runGit("config", "commit.gpgsign", "false")
 
 	files := map[string]string{
-		".gitignore":                          "node_modules/\n",
-		".dfs.toml":                           tomlBody,
-		"package.json":                        pkgJSON,
-		"src/a.ts":                            "export const a = 1;\n",
-		"src/a.test.ts":                       "// test a\n",
-		"src/b.ts":                            "export const b = 2;\n",
-		"src/b.test.ts":                       "// test b\n",
-		"src/c.ts":                            "export const c = 3;\n",
-		"src/c.test.ts":                       "// test c\n",
-		"src/d.ts":                            "export const d = 4;\n",
-		"src/d.test.ts":                       "// test d\n",
-		"node_modules/vitest/package.json":    `{"name":"vitest","version":"2.1.4","bin":{"vitest":"./vitest.js"}}`,
-		"node_modules/vitest/vitest.js":       stubVitestJS,
+		".gitignore":                        "node_modules/\n",
+		".dfs.toml":                         tomlBody,
+		"package.json":                      pkgJSON,
+		"src/a.ts":                          "export const a = 1;\n",
+		"src/a.test.ts":                     "// test a\n",
+		"src/b.ts":                          "export const b = 2;\n",
+		"src/b.test.ts":                     "// test b\n",
+		"src/c.ts":                          "export const c = 3;\n",
+		"src/c.test.ts":                     "// test c\n",
+		"src/d.ts":                          "export const d = 4;\n",
+		"src/d.test.ts":                     "// test d\n",
+		"node_modules/vitest/package.json":  `{"name":"vitest","version":"2.1.4","bin":{"vitest":"./vitest.js"},"exports":{"./node":{"types":"./dist/node.d.ts","default":"./dist/node.js"}}}`,
+		"node_modules/vitest/vitest.js":     stubVitestJS,
+		"node_modules/vitest/dist/node.js":  stubVitestNodeESM,
 	}
 	for rel, body := range files {
 		full := filepath.Join(repo, filepath.FromSlash(rel))
@@ -176,8 +197,8 @@ func assertNoEphemeralReports(t *testing.T, gitDir string) {
 		t.Fatal(err)
 	}
 	for _, entry := range entries {
-		if strings.HasPrefix(entry.Name(), "dfs-impact-report-") {
-			t.Fatalf("leaked ephemeral JSON report in git-dir: %s", entry.Name())
+		if strings.HasPrefix(entry.Name(), "dfs-impact-report-") || strings.HasPrefix(entry.Name(), "dfs-vitest-list-") {
+			t.Fatalf("leaked ephemeral temp file in git-dir: %s", entry.Name())
 		}
 	}
 }
@@ -204,7 +225,7 @@ func TestNodeImpactLifecycleBaselineLRUGreenAndEnvSwitch(t *testing.T) {
 	repo := initNodeImpactRepo(t, nodeVitestTOML, nodeVitestPkgJSON)
 	gd := impactGitDir(t, repo)
 
-	// 1. Cold full run persists Vitest baseline and FullEntries.
+	// 1. Cold full run persists Vitest baseline (via vitest/node createVitest) and FullEntries.
 	cold := Run(Options{ExplicitCwd: repo})
 	if cold.ExitCode != 0 || cold.Kind != KindVerified || cold.Scope != "all" {
 		t.Fatalf("cold run = %+v", cold)
@@ -235,14 +256,20 @@ func TestNodeImpactLifecycleBaselineLRUGreenAndEnvSwitch(t *testing.T) {
 	}
 	t.Setenv("NODE_ENV", "test")
 
-	// 4. Edit src/a.ts -> impact selects src/a.test.ts (1/4), source: executed, no UnitProof written.
+	// 4. Per #113/#117, after a failure the next bare run must rebuild a full baseline first.
+	recovery := Run(Options{ExplicitCwd: repo})
+	if recovery.ExitCode != 0 || recovery.Kind != KindVerified || recovery.Scope != "all" || !recovery.ImpactFallback {
+		t.Fatalf("post-failure recovery run must rebuild full baseline (#113/#117): %+v", recovery)
+	}
+
+	// 5. Edit src/a.ts -> impact selects src/a.test.ts (1/4), source: executed, no UnitProof written.
 	scopedWrite(t, repo, "src/a.ts", "export const a = 2;\n")
 	imp := Run(Options{ExplicitCwd: repo})
 	if imp.ExitCode != 0 || imp.Kind != KindVerified || imp.Scope != "impact:1/4" {
 		t.Fatalf("impact run = %+v", imp)
 	}
-	if imp.Source != receipt.ProvenanceExecuted || imp.BaselineTree != cold.TreeHash {
-		t.Fatalf("impact provenance = source:%q base:%s want executed/%s", imp.Source, imp.BaselineTree, cold.TreeHash)
+	if imp.Source != receipt.ProvenanceExecuted || imp.BaselineTree != recovery.TreeHash {
+		t.Fatalf("impact provenance = source:%q base:%s want executed/%s", imp.Source, imp.BaselineTree, recovery.TreeHash)
 	}
 	if imp.ImpactSummary == nil || imp.ImpactSummary.Ran != 1 || imp.ImpactSummary.Reused != 0 || imp.ImpactSummary.Total != 4 {
 		t.Fatalf("impact summary = %+v", imp.ImpactSummary)
@@ -291,7 +318,7 @@ func TestNodeImpactAdapterMismatchAndFailureEvidenceCleanup(t *testing.T) {
 	}
 	assertNoEphemeralReports(t, gd)
 
-	// Failed impact run records src/a.test.ts in LastFailedUnits.
+	// Failed impact run records src/a.test.ts in LastFailedUnits and retires baseline (#113).
 	t.Setenv("STUB_NODE_MODE", "fail")
 	failRes := Run(Options{ExplicitCwd: repo})
 	if failRes.ExitCode == 0 {
@@ -307,29 +334,52 @@ func TestNodeImpactAdapterMismatchAndFailureEvidenceCleanup(t *testing.T) {
 	if !found {
 		t.Fatalf("expected src/a.test.ts in LastFailedUnits: %+v", uc.LastFailedUnits)
 	}
+	if _, ok := storage.LoadImpactBaseline(storage.ImpactBaselinePath(gd)); ok {
+		t.Fatal("failed impact run must retire baseline (#113)")
+	}
 	assertNoEphemeralReports(t, gd)
 
-	// Next passing run editing src/b.ts MUST also rerun last-failed src/a.test.ts (2/4).
+	// Per #113/#117, next bare run forces full recovery and clears LastFailedUnits.
 	t.Setenv("STUB_NODE_MODE", "")
+	recovery := Run(Options{ExplicitCwd: repo})
+	if recovery.ExitCode != 0 || recovery.Scope != "all" || !recovery.ImpactFallback {
+		t.Fatalf("expected post-failure full recovery (#113/#117), got %+v", recovery)
+	}
+	ucCleared, _ := storage.LoadUnitCache(storage.UnitCachePath(gd))
+	if len(ucCleared.LastFailedUnits) != 0 {
+		t.Fatalf("passing full recovery should clear LastFailedUnits: %+v", ucCleared.LastFailedUnits)
+	}
+
+	// With a valid baseline and recorded LastFailedUnits hint, editing src/b.ts MUST also rerun src/a.test.ts (2/4).
+	ucSeed := ucCleared
+	ucSeed.LastFailedUnits = []string{"src/a.test.ts"}
+	if err := storage.SaveUnitCache(storage.UnitCachePath(gd), ucSeed); err != nil {
+		t.Fatal(err)
+	}
 	scopedWrite(t, repo, "src/b.ts", "export const b = 20;\n")
 	rerun := Run(Options{ExplicitCwd: repo})
 	if rerun.ExitCode != 0 || rerun.Scope != "impact:2/4" {
 		t.Fatalf("expected src/a.test.ts + src/b.test.ts rerun (2/4), got %+v", rerun)
 	}
-	ucCleared, _ := storage.LoadUnitCache(storage.UnitCachePath(gd))
-	if len(ucCleared.LastFailedUnits) != 0 {
-		t.Fatalf("passing rerun should clear LastFailedUnits: %+v", ucCleared.LastFailedUnits)
+	ucAfterRerun, _ := storage.LoadUnitCache(storage.UnitCachePath(gd))
+	if len(ucAfterRerun.LastFailedUnits) != 0 {
+		t.Fatalf("passing rerun should clear LastFailedUnits: %+v", ucAfterRerun.LastFailedUnits)
 	}
 
-	// Pre-canceled context refuses receipt and cleans up.
+	// Pre-canceled context refuses receipt and cleans up without misreporting toolchain failure.
 	scopedWrite(t, repo, "src/a.ts", "export const a = 30;\n")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	canceled := Run(Options{ExplicitCwd: repo, Context: ctx})
-	if canceled.ExitCode == 0 {
-		t.Fatalf("canceled must block: %+v", canceled)
+	if canceled.ExitCode == 0 || !strings.Contains(canceled.Reason, "canceled") {
+		t.Fatalf("canceled must block with canceled reason: %+v", canceled)
 	}
 	assertNoEphemeralReports(t, gd)
+
+	// Clear the #117 scope barrier via full recovery so concurrent-edit runs through impact mode.
+	if rec2 := Run(Options{ExplicitCwd: repo}); rec2.ExitCode != 0 {
+		t.Fatalf("recovery before concurrent-edit failed: %+v", rec2)
+	}
 
 	// Concurrent edit during test run refuses receipt.
 	t.Setenv("STUB_NODE_MODE", "concurrent-edit")
@@ -339,4 +389,71 @@ func TestNodeImpactAdapterMismatchAndFailureEvidenceCleanup(t *testing.T) {
 		t.Fatalf("concurrent edit must refuse receipt: %+v", conc)
 	}
 	assertNoEphemeralReports(t, gd)
+}
+
+func TestNodeImpactMixedRepoAdaptersAndDisqualifiedCaching(t *testing.T) {
+	clearScopedCIEnv(t)
+	t.Setenv("STUB_NODE_MODE", "")
+	t.Setenv("NODE_ENV", "test")
+
+	// 1. Mixed repo (go.mod + package.json) with adapter="auto" falls back with [NOTE].
+	mixedAuto := initNodeImpactRepo(t, nodeVitestTOML, nodeVitestPkgJSON)
+	scopedWrite(t, mixedAuto, "go.mod", "module example.com/mixed\n\ngo 1.26\n")
+	autoRes := Run(Options{ExplicitCwd: mixedAuto})
+	if autoRes.ExitCode != 0 || autoRes.Scope != "all" || !autoRes.ImpactFallback || !strings.Contains(autoRes.Notice, "mixed repository") {
+		t.Fatalf("mixed auto repo must fall back cleanly: %+v", autoRes)
+	}
+
+	// 2. Mixed repo with adapter="go" + Node command falls back without entering Go cache.
+	goAdapterTOML := strings.Replace(nodeVitestTOML, "enabled = true", "enabled = true\nadapter = \"go\"", 1)
+	mixedGo := initNodeImpactRepo(t, goAdapterTOML, nodeVitestPkgJSON)
+	scopedWrite(t, mixedGo, "go.mod", "module example.com/mixed\n\ngo 1.26\n")
+	goRes := Run(Options{ExplicitCwd: mixedGo})
+	if goRes.ExitCode != 0 || goRes.Scope != "all" || !goRes.ImpactFallback || !strings.Contains(goRes.Notice, `adapter "go"`) {
+		t.Fatalf("adapter=go with node command must fall back without Go cache: %+v", goRes)
+	}
+	if _, ok := storage.LoadUnitCache(storage.UnitCachePath(impactGitDir(t, mixedGo))); ok {
+		t.Fatal("adapter=go mismatch must not write unit cache")
+	}
+
+	// 3. Explicit adapter="pytest" falls back with [NOTE].
+	pytestTOML := strings.Replace(nodeVitestTOML, "enabled = true", "enabled = true\nadapter = \"pytest\"", 1)
+	pyRepo := initNodeImpactRepo(t, pytestTOML, nodeVitestPkgJSON)
+	pyRes := Run(Options{ExplicitCwd: pyRepo})
+	if pyRes.ExitCode != 0 || pyRes.Scope != "all" || !pyRes.ImpactFallback || !strings.Contains(pyRes.Notice, "pytest") {
+		t.Fatalf("adapter=pytest must emit fallback notice: %+v", pyRes)
+	}
+
+	// 4. Disqualified command (--shard=1/2) must NOT populate FullEntries.
+	shardTOML := strings.Replace(nodeVitestTOML, `"run"]`, `"run", "--shard=1/2"]`, 1)
+	shardRepo := initNodeImpactRepo(t, shardTOML, nodeVitestPkgJSON)
+	shardRes := Run(Options{ExplicitCwd: shardRepo})
+	if shardRes.ExitCode != 0 || shardRes.Scope != "all" || !shardRes.ImpactFallback {
+		t.Fatalf("shard run should fall back full: %+v", shardRes)
+	}
+	if uc, ok := storage.LoadUnitCache(storage.UnitCachePath(impactGitDir(t, shardRepo))); ok && len(uc.FullEntries) > 0 {
+		t.Fatalf("disqualified partial command must never write FullEntries: %+v", uc.FullEntries)
+	}
+
+	// 5. Compound script with pretest lifecycle must fall back and never cache FullEntries.
+	pretestPkg := `{"name":"fixture","scripts":{"pretest":"echo seed","test":"vitest run && echo ok"},"devDependencies":{"vitest":"^2.1.4"}}`
+	pretestRepo := initNodeImpactRepo(t, nodeVitestTOML, pretestPkg)
+	preRes := Run(Options{ExplicitCwd: pretestRepo})
+	if preRes.ExitCode != 0 || !preRes.ImpactFallback || !strings.Contains(preRes.Notice, "pretest") {
+		t.Fatalf("pretest lifecycle must fall back: %+v", preRes)
+	}
+	if uc, ok := storage.LoadUnitCache(storage.UnitCachePath(impactGitDir(t, pretestRepo))); ok && len(uc.FullEntries) > 0 {
+		t.Fatalf("pretest repo must never write FullEntries: %+v", uc.FullEntries)
+	}
+
+	// 6. Zero-test full run blocks #104 and does not write FullEntries.
+	t.Setenv("STUB_NODE_MODE", "zero-full")
+	zeroRepo := initNodeImpactRepo(t, nodeVitestTOML, nodeVitestPkgJSON)
+	zeroRes := Run(Options{ExplicitCwd: zeroRepo})
+	if zeroRes.ExitCode == 0 || !strings.Contains(zeroRes.Reason, "zero test") {
+		t.Fatalf("zero-test full run must block #104: %+v", zeroRes)
+	}
+	if uc, ok := storage.LoadUnitCache(storage.UnitCachePath(impactGitDir(t, zeroRepo))); ok && len(uc.FullEntries) > 0 {
+		t.Fatalf("zero-test full run must not write FullEntries: %+v", uc.FullEntries)
+	}
 }

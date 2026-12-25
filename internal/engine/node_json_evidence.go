@@ -136,12 +136,22 @@ func ParseNodeJSONReport(raw []byte) (NodeJSONEvidence, bool) {
 		}
 	}
 	totalFailed := sumFailed
-	if report.NumFailedTests != nil && *report.NumFailedTests > totalFailed {
-		totalFailed = *report.NumFailedTests
+	if report.NumFailedTests != nil {
+		if *report.NumFailedTests < 0 {
+			return NodeJSONEvidence{}, false
+		}
+		if *report.NumFailedTests > totalFailed {
+			totalFailed = *report.NumFailedTests
+		}
 	}
 	success := *report.Success && allFilesOK && totalFailed == 0
-	if report.NumFailedTestSuites != nil && *report.NumFailedTestSuites > 0 {
-		success = false
+	if report.NumFailedTestSuites != nil {
+		if *report.NumFailedTestSuites < 0 {
+			return NodeJSONEvidence{}, false
+		}
+		if *report.NumFailedTestSuites > 0 {
+			success = false
+		}
 	}
 	return NodeJSONEvidence{
 		Success:     success,
@@ -151,63 +161,95 @@ func ParseNodeJSONReport(raw []byte) (NodeJSONEvidence, bool) {
 	}, true
 }
 
-var disallowedNodeImpactExactFlags = map[string]bool{
-	"--passwithnotests":   true,
-	"--pass-with-no-tests": true,
-	"--watch":             true,
-	"--watchall":          true,
-	"--watch-all":         true,
-	"--shard":             true,
-	"-t":                  true,
-	"--testnamepattern":   true,
-	"--test-name-pattern": true,
-	"--onlychanged":       true,
-	"--only-changed":      true,
-	"-o":                  true,
-	"--changed":           true,
-	"--changedsince":      true,
-	"--changed-since":     true,
-}
-
-var disallowedNodeImpactPrefixes = []string{
-	"--passwithnotests=",
-	"--pass-with-no-tests=",
-	"--watch=",
-	"--watchall=",
-	"--watch-all=",
-	"--shard=",
-	"--testnamepattern=",
-	"--test-name-pattern=",
-	"--onlychanged=",
-	"--only-changed=",
-	"--changed=",
-	"--changedsince=",
-	"--changed-since=",
-	"-t=",
-}
-
-// NodeImpactCommandEligible rejects unsafe or partial-selection flags that would
-// weaken fail-closed Vitest/Jest impact execution.
+// NodeImpactCommandEligible verifies argv matches a strict canonical full-suite
+// Vitest/Jest command without custom, partial-selection, or lifecycle-bypassing
+// flags. For package-manager commands (npm/pnpm/yarn test), callers must use
+// NodeCommandAllowlisted with the verified package.json ScriptMatched fact.
 func NodeImpactCommandEligible(argv []string, adapter string) (bool, string) {
+	return NodeCommandAllowlisted(argv, adapter, true)
+}
+
+// NodeCommandAllowlisted checks argv against the strict canonical full-suite
+// allowlist for Vitest or Jest. Package-manager commands are permitted only
+// when scriptMatched is true (and callers verify !info.Ambiguous).
+func NodeCommandAllowlisted(argv []string, adapter string, scriptMatched bool) (bool, string) {
 	if len(argv) == 0 {
 		return false, "empty test command"
 	}
 	if adapter != "vitest" && adapter != "jest" {
 		return false, "unsupported node impact adapter: " + adapter
 	}
-	for _, raw := range argv[1:] {
-		if raw == "--" {
-			continue
+	head := baseLowerNoExt(argv[0])
+	rest := argv[1:]
+
+	switch head {
+	case "npm":
+		if !scriptMatched {
+			return false, "package.json test script does not match a canonical full-suite " + adapter + " entry"
 		}
-		lower := strings.ToLower(strings.TrimSpace(raw))
-		if disallowedNodeImpactExactFlags[lower] {
-			return false, "command contains disallowed flag for impact selection: " + raw
+		if len(rest) == 1 && rest[0] == "test" {
+			return true, ""
 		}
-		for _, prefix := range disallowedNodeImpactPrefixes {
-			if strings.HasPrefix(lower, prefix) {
-				return false, "command contains disallowed flag for impact selection: " + raw
-			}
+		if len(rest) == 2 && rest[0] == "test" && rest[1] == "--silent" {
+			return true, ""
 		}
+		if len(rest) == 2 && rest[0] == "run" && rest[1] == "test" {
+			return true, ""
+		}
+		if len(rest) == 3 && rest[0] == "run" && rest[1] == "test" && rest[2] == "--silent" {
+			return true, ""
+		}
+		return false, "custom npm test arguments are not eligible for impact selection or caching"
+	case "pnpm", "yarn":
+		if !scriptMatched {
+			return false, "package.json test script does not match a canonical full-suite " + adapter + " entry"
+		}
+		if len(rest) == 1 && rest[0] == "test" {
+			return true, ""
+		}
+		return false, "custom " + head + " test arguments are not eligible for impact selection or caching"
+	case "node":
+		if len(rest) == 0 {
+			return false, "empty node invocation"
+		}
+		entryBase := baseLowerNoExt(rest[0])
+		if !strings.Contains(entryBase, adapter) {
+			return false, "node script does not identify " + adapter + " runner"
+		}
+		return canonicalDirectRunnerArgs(rest[1:], adapter)
+	default:
+		if head == adapter || strings.HasSuffix(head, "/"+adapter) {
+			return canonicalDirectRunnerArgs(rest, adapter)
+		}
+		return false, "command is not a canonical " + adapter + " full-suite entry"
 	}
-	return true, ""
+}
+
+func baseLowerNoExt(raw string) string {
+	norm := strings.ReplaceAll(strings.TrimSpace(raw), "\\", "/")
+	if idx := strings.LastIndex(norm, "/"); idx >= 0 {
+		norm = norm[idx+1:]
+	}
+	norm = strings.ToLower(norm)
+	for _, ext := range []string{".exe", ".cmd", ".bat", ".mjs", ".cjs", ".js"} {
+		norm = strings.TrimSuffix(norm, ext)
+	}
+	return norm
+}
+
+func canonicalDirectRunnerArgs(args []string, adapter string) (bool, string) {
+	if adapter == "vitest" {
+		if len(args) == 1 && (args[0] == "run" || args[0] == "--run") {
+			return true, ""
+		}
+		return false, "only canonical `vitest run` / `vitest --run` commands are eligible for impact selection or caching"
+	}
+	// Jest canonical full-suite invocations.
+	if len(args) == 0 {
+		return true, ""
+	}
+	if len(args) == 1 && args[0] == "--ci" {
+		return true, ""
+	}
+	return false, "only canonical `jest` / `jest --ci` commands are eligible for impact selection or caching"
 }

@@ -15,7 +15,7 @@ decision-makers: defensive-cli maintainers
 `ADR-0006`（`#110`/`#111`）已为 Go 仓库落地了基于 `go list -deps -test -json` 的 fail-closed 影响选测与可信增量缓存，并预留了 `ImpactAdapter` 接缝。但在跨语言项目（Issue `#33` / `#93`）中仍存在三项核心缺口：
 
 1. **Node 与 Python 仓库无法受益于智能选测**：当前 `internal/run/impact_run.go` 与 `internal/run/run.go` 仅对 `go.mod` 仓库启用 `[tests.impact]` 与 `[tests.cache]`；Vitest、Jest 与 pytest 项目修改生产代码仍被迫全量回归。
-2. **黑盒适配器缺少防假绿缓存边界**：Vitest（`list --related`）与 Jest（`--listTests --findRelatedTests`）仅输出受影响测试文件列表，不导出每个测试文件的完整传递依赖闭包；若照搬 Go 的单单元 `UnitProof` 缓存，两次中间修改之间的隐式传递依赖变化将无法被感知。
+2. **黑盒适配器缺少防假绿缓存边界**：Vitest（`vitest/node` `createVitest` → `getRelevantTestSpecifications`）与 Jest（`--listTests --json --findRelatedTests`）仅输出受影响测试文件列表，不导出每个测试文件的完整传递依赖闭包；若照搬 Go 的单单元 `UnitProof` 缓存，两次中间修改之间的隐式传递依赖变化将无法被感知。
 3. **运行时边界需提前定死**：需明确 DFS 是继续保持“轻量渐进门禁 + 复用原生测试 runner”，还是升级为自研测试运行时 / 常驻 daemon。
 
 ## 2. Decision Drivers
@@ -56,9 +56,9 @@ decision-makers: defensive-cli maintainers
 ### 决策 3：配置兼容性、结构化正向证据与适配器分级缓存
 - **Option 3A（采用）**：
   1. **配置向后兼容扩展**：`[tests.impact]` 新增可选 `adapter = "auto" | "go" | "vitest" | "jest" | "pytest"`（默认 `"auto"`，仅唯一明确识别时启用，混仓或歧义直接回退全量）；`triggers`/`always_run` 新增语义中性的 `targets`，完全兼容保留 Go V1 的 `packages`（同一规则同时写 `packages` 与 `targets` 报配置错误）。
-  2. **原生列表避开 fail-open 陷阱**：Vitest 使用 `vitest list --filesOnly --json --related <changedFiles...>`（**禁用 `--changed`**），Jest 使用 `jest --listTests --json --findRelatedTests <changedFiles...>`（**禁用 `--onlyChanged`/`--changedSince`**），由 DFS 用 `baseline_tree -> worktree` 计算变更集并显式传参，空列表 `[]` 一律回退全量。
+  2. **原生列表避开 fail-open 与不存在的 CLI flag 陷阱**：上游 `vitest-dev/vitest` `packages/vitest/src/node/cli/cli-config.ts` 中 `related: null`（`--related` 不是 `vitest list` 的 CLI flag）。因此 Vitest 改为解析 `node_modules/vitest/package.json` 的 `"exports"["./node"]` 并由本地 `node --input-type=module` 调用 `createVitest('test', { related: changedFiles, watch: false, run: true })` → `getRelevantTestSpecifications()`，将列表写入 `<git-dir>/dfs-vitest-list-*.json` 临时文件后立即删除（**禁用 `--changed`**）；Jest 使用 `jest --listTests --json --findRelatedTests <changedFiles...>`（**禁用 `--onlyChanged`/`--changedSince`**）。均由 DFS 用 `baseline_tree -> worktree` 计算变更集并显式传参，空列表 `[]` 一律回退全量。
   3. **统一 `#104` 结构化 JSON 证据**：Vitest（`--reporter=default --reporter=json --outputFile=<git-dir-tmp>`）与 Jest（`--runTestsByPath <selected...> --json --outputFile=<git-dir-tmp>`）共用一份纯 Go JSON 报告解析器，要求 `success == true` 且总通过数与每个选中文件 `numPassingTests > 0`。
-  4. **按适配器能力诚实分级缓存**：全语言共用**多条目整树全量 LRU 缓存**（`FullEntries`，绑定整树哈希 + 运行时/lockfile/环境指纹）与**锚定 `baseline_tree` 影响选测**；但**单单元 `UnitProof` 缓存仅向拥有完整传递文件闭包的适配器开放**（Go、Phase 2 Grove Python），Vitest/Jest 黑盒适配器对选中文件一律实跑（`Cacheable: false`），绝不做盲盒单文件缓存。
+  4. **按适配器能力诚实分级缓存（对齐 `#115`/`#116`）**：环境指纹对齐 `#115` 对 `ADR-0006` 的保守修订——**默认哈希 100% 环境变量，零隐式终端噪声过滤**；仅当仓库显式配置 `[tests.cache].env_keys` 时按白名单收窄，并强制保留 Go/Node/locale/CI 关键键。全语言共用**多条目整树全量 LRU 缓存**（`FullEntries`，绑定整树哈希 + 运行时/lockfile/环境指纹，且须满足 `#116` `len(LastFailedUnits) == 0 && len(AlwaysRun) == 0`）与**锚定 `baseline_tree` 影响选测**；但**单单元 `UnitProof` 缓存仅向拥有完整传递文件闭包的适配器开放**（Go、Phase 2 Grove Python），Vitest/Jest 黑盒适配器对选中文件一律实跑（`Cacheable: false`），绝不做盲盒单文件缓存。
   - **Pros**：兼容 V1 配置与回执；彻底避开 `--changed`/`--onlyChanged` 空跑假绿和黑盒单文件假绿；证据解析与 Node 识别各有单一规则源。
   - **Cons**：Vitest/Jest 无法在 `baseline_tree` 内跨多轮复跑跳过“之前已实跑且本次仍被选中”的单测试文件。
 - **Option 3B（弃用）**：强行对 Vitest/Jest 启用单文件 `UnitProof` 缓存或自研 JS/TS 模块图解析器。
@@ -100,7 +100,7 @@ Phase 1（`Vitest` + `Jest`）模块落位（严守 `docs/ARCHITECTURE.md` 四�
    - 探测命令超时/报错、未识别混仓、删除/重命名、共享配置或 lockfile 变更、选中列表为空 `[]`、命令行超长度阈值、超 `max_affected_ratio` → **安全降级回退全量 `all`**，并在 stdout 打印单行 `[NOTE]` 根因；
    - 选中测试失败、JSON 报告缺失/损坏或 `#104` 零通过 → **阻断退出 `1`**，立即执行 `#103` 缓存失效并记录 `last_failed_units`。
 2. **Cancelled-context teardown**：
-   - 在列表探测（`vitest list`/`jest --listTests`）或测试执行阶段收到取消/超时信号时，经 `internal/process` 独立非取消上下文回收子进程树，清理 `<git-dir>/` 临时 JSON 报告，并在同步非取消路径完成 `#103` 缓存失效与 `last_failed_units` 落盘，绝不签发回执。
+   - 在列表探测（`vitest/node` `createVitest`/`jest --listTests`）或测试执行阶段收到取消/超时信号时，经 `internal/process` 独立非取消上下文回收子进程树，清理 `<git-dir>/` 临时 JSON 报告与列表文件，并在同步非取消路径完成 `#103` 缓存失效与 `last_failed_units` 落盘，绝不签发回执。
 3. **Progress semantics**：
    - 沿用 `ADR-0006` 绝对覆盖语义（`impact:<ran>/<total>`、`source: executed|reused|mixed`、锚定 `baseline_tree`）；对无单文件缓存的 Vitest/Jest，`reused` 仅在整树全量 LRU 命中时出现，影响选测实跑一律标 `executed`。
 4. **One rule, two implementations**：

@@ -113,7 +113,7 @@ func EmptyRunReason(engineName, output string) string {
 		}
 		return ""
 	}
-	if engineName == "node" {
+	if engineName == "node" || engineName == "vitest" || engineName == "jest" || engineName == "vitest.cmd" || engineName == "jest.cmd" {
 		if strings.Contains(output, "no test specified") || zeroPassingNode.MatchString(nodeReporterANSI.ReplaceAllString(output, "")) || nodeExplicitZero(output) {
 			return "node test runner reported 0 passing"
 		}

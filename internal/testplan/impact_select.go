@@ -281,7 +281,7 @@ func SelectGoImpact(input GoImpactInput) ImpactDecision {
 				return impactFallback("trigger matched full suite: " + trig.Name)
 			}
 			matchedTriggers[trig.Name] = true
-			for _, pkg := range trig.Packages {
+			for _, pkg := range triggerTargets(trig) {
 				triggerUnits = append(triggerUnits, struct {
 					id        string
 					reason    string

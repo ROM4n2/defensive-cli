@@ -336,3 +336,36 @@ func TestSelectGoImpactNestedEmbedsAndUnresolvedUnits(t *testing.T) {
 		t.Fatalf("expected fallback for unresolved always_run package, got %+v", badAlways)
 	}
 }
+
+func TestSelectGoImpactHonorsTriggerTargetsField(t *testing.T) {
+	root := t.TempDir()
+	pkgs := []GoImpactPackage{
+		testGoPkg(root, "cmd", "x/cmd", withGoFiles("main.go"), withTestFiles("main_test.go")),
+		testGoPkg(root, "e2e", "x/e2e", withGoFiles("e2e.go"), withTestFiles("e2e_test.go")),
+		testGoPkg(root, "a", "x/a", withGoFiles("a.go"), withTestFiles("a_test.go")),
+		testGoPkg(root, "b", "x/b", withGoFiles("b.go"), withTestFiles("b_test.go")),
+	}
+	snap, reason, ok := BuildGoGraphSnapshot(root, pkgs)
+	if !ok {
+		t.Fatalf("build snapshot: %s", reason)
+	}
+	dec := SelectGoImpact(GoImpactInput{
+		Changes:          []TreeChange{{Status: "M", Path: "cmd/main.go"}},
+		ChangeOK:         true,
+		OldGraph:         &snap,
+		NewGraph:         &snap,
+		MaxAffectedRatio: 1,
+		Triggers: []ImpactTriggerRule{
+			{Name: "e2e-cli", Paths: []string{"cmd/**"}, Targets: []string{"./e2e"}, Cacheable: true},
+		},
+	})
+	if dec.Fallback {
+		t.Fatalf("unexpected fallback: %s", dec.FallbackReason)
+	}
+	units := unitMap(dec.Units)
+	if e2e, ok := units["x/e2e"]; !ok {
+		t.Fatalf("SelectGoImpact dropped trigger.Targets ./e2e: %v", unitIDs(dec.Units))
+	} else if !e2e.TreeBoundCache {
+		t.Fatalf("cacheable trigger.Targets unit must set TreeBoundCache: %+v", e2e)
+	}
+}

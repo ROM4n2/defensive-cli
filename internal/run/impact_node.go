@@ -19,7 +19,7 @@ import (
 
 func saveNodeImpactBaselineAfterFull(ctx context.Context, root, gitDir, tree, fingerprint, verifiedAt, adapter string, runner []string, maxEntries int, saveBaseline bool, deadline time.Time) {
 	if saveBaseline && ctx.Err() == nil && adapter != "" && len(runner) > 0 {
-		if files, ok, _, canceled := runNodeListProbe(ctx, root, runner, adapter, nil, deadline); ok && !canceled && len(files) > 0 {
+		if files, ok, _, canceled := runNodeListProbe(ctx, root, gitDir, runner, adapter, nil, deadline); ok && !canceled && len(files) > 0 {
 			_ = storage.SaveImpactBaseline(
 				storage.ImpactBaselinePath(gitDir),
 				storage.ImpactBaselineRecord{
@@ -92,11 +92,14 @@ func runNodeFullWithBaseline(ctx context.Context, root, gitDir string, cfg confi
 }
 
 func runNodeImpactAndCache(ctx context.Context, root string, cfg config.Config, plan testplan.Plan, initialTree string, timeout time.Duration, deadline time.Time, invocations []invocation, options Options) (Result, bool) {
+	if ctx.Err() != nil {
+		return blocked("run: canceled; no new receipt was issued.", "re-run `dfs-cli run` when ready."), true
+	}
 	gitDir, ok := git.Dir(root)
 	if !ok {
 		return Result{}, false
 	}
-	adapter, mismatch := resolveNodeImpactAdapter(root, cfg)
+	adapter, scriptMatched, mismatch := resolveNodeImpactAdapter(root, cfg)
 	if mismatch != "" {
 		if cfg.Impact.Enabled {
 			return runNodeFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, "", "", nil, mismatch, false, timeout, deadline, invocations, options), true
@@ -106,6 +109,11 @@ func runNodeImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 	if adapter == "" {
 		return Result{}, false
 	}
+	// Check canonical command eligibility BEFORE cache lookup or writing FullEntries
+	// so partial/custom/lifecycle-bypassing commands can never be cached as full passes.
+	if eligible, reason := engine.NodeCommandAllowlisted(plan.Argv, adapter, scriptMatched); !eligible {
+		return runNodeFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, "", adapter, nil, reason, false, timeout, deadline, invocations, options), true
+	}
 	runner, runnerVersion, runnerOK, runnerReason := resolveLocalNodeRunner(root, adapter)
 	if !runnerOK {
 		if cfg.Impact.Enabled {
@@ -114,6 +122,9 @@ func runNodeImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 		return Result{}, false
 	}
 	fingerprint, fpOK := nodeImpactFingerprint(ctx, root, initialTree, adapter, runnerVersion, cfg, plan.Argv, deadline)
+	if ctx.Err() != nil {
+		return blocked("run: canceled; no new receipt was issued.", "re-run `dfs-cli run` when ready."), true
+	}
 	if !fpOK {
 		if cfg.Impact.Enabled {
 			return runNodeFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, "", adapter, runner, "cannot probe Node toolchain inputs", false, timeout, deadline, invocations, options), true
@@ -123,7 +134,8 @@ func runNodeImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 	isCI := reuse.DisabledByCI(os.Environ())
 	cacheState := loadUnitCacheState(gitDir)
 
-	if !options.Fresh && !isCI {
+	// Same-tree full LRU requires no pending failed units and no active always_run targets (#116).
+	if !options.Fresh && !isCI && len(cacheState.LastFailedUnits) == 0 && (!cfg.Impact.Enabled || len(cfg.Impact.AlwaysRun) == 0) {
 		if ts, hit := reuse.LookupFullPass(cacheState, initialTree, fingerprint); hit {
 			currentTree, treeOK := git.WorktreeTreeHash(root)
 			if !treeOK {
@@ -154,9 +166,6 @@ func runNodeImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 		} else if isCI {
 			reason = "CI environment disables cache"
 		}
-		return runNodeFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, fingerprint, adapter, runner, reason, false, timeout, deadline, invocations, options), true
-	}
-	if eligible, reason := engine.NodeImpactCommandEligible(plan.Argv, adapter); !eligible {
 		return runNodeFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, fingerprint, adapter, runner, reason, false, timeout, deadline, invocations, options), true
 	}
 	if options.Fresh {
@@ -195,7 +204,7 @@ func runNodeImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 		}
 		changedFiles = append(changedFiles, c.Path)
 	}
-	related, relatedOK, relatedErr, canceled := runNodeListProbe(ctx, root, runner, adapter, changedFiles, deadline)
+	related, relatedOK, relatedErr, canceled := runNodeListProbe(ctx, root, gitDir, runner, adapter, changedFiles, deadline)
 	if canceled {
 		return blocked("run: canceled; no new receipt was issued.", "re-run `dfs-cli run` when ready."), true
 	}
@@ -218,6 +227,14 @@ func runNodeImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 		return runNodeFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, fingerprint, adapter, runner, decision.FallbackReason, true, timeout, deadline, invocations, options), true
 	}
 
+	toRunIDs := make([]string, len(decision.Units))
+	for i, u := range decision.Units {
+		toRunIDs[i] = u.ID
+		if adapter == "vitest" && hasVitestRegexMeta(u.ID) {
+			return runNodeFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, fingerprint, adapter, runner, "vitest path contains regex metacharacters: "+u.ID, true, timeout, deadline, invocations, options), true
+		}
+	}
+
 	tmpFile, err := os.CreateTemp(gitDir, nodeReportTempPattern)
 	if err != nil {
 		return runNodeFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, fingerprint, adapter, runner, "cannot create ephemeral JSON report file", true, timeout, deadline, invocations, options), true
@@ -226,10 +243,6 @@ func runNodeImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 	_ = tmpFile.Close()
 	defer os.Remove(reportPath)
 
-	toRunIDs := make([]string, len(decision.Units))
-	for i, u := range decision.Units {
-		toRunIDs[i] = u.ID
-	}
 	argv := append([]string(nil), runner...)
 	if adapter == "vitest" {
 		argv = append(argv, "run", "--reporter=default", "--reporter=json", "--outputFile="+reportPath)
@@ -297,12 +310,7 @@ func runNodeImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 		return appendCacheInvalidationErr(blockedWithTail(tail, "run: zero test cases executed — invalid or empty Node JSON report (#104).",
 			"add real tests and verify the JSON reporter emits positive pass counts."), invErr), true
 	}
-	normFiles := make(map[string]engine.NodeFileEvidence, len(ev.Files))
-	for file, f := range ev.Files {
-		if norm, normOK := normalizeNodeReportPath(root, file); normOK {
-			normFiles[norm] = f
-		}
-	}
+	normFiles := mergeNormalizedNodeFiles(root, ev.Files)
 	passedSet := make(map[string]bool, len(toRunIDs))
 	for _, id := range toRunIDs {
 		f, exists := normFiles[id]
