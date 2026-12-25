@@ -216,7 +216,7 @@ func runWithImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 			toRun = append(toRun, pendingUnit{unit: u})
 			continue
 		}
-		unitHash := reuse.ComputeUnitHash(u.ID, u.Argv, collectUnitBlobs(u.ID, newSnap, blobs))
+		unitHash := impactUnitHash(u, initialTree, newSnap, blobs)
 		if _, hit := reuse.LookupUnitPass(cacheState, u.ID, baseline.Tree, fingerprint, unitHash, true); hit {
 			reusedIDs = append(reusedIDs, u.ID)
 			continue

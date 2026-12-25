@@ -22,6 +22,8 @@ type SelectedUnit struct {
 	SubTests  []string
 	Reason    string
 	Cacheable bool
+	// TreeBoundCache covers explicitly declared non-import dependencies.
+	TreeBoundCache bool
 }
 
 // TreeChange describes one changed file between the baseline tree and the current worktree.
@@ -393,6 +395,8 @@ func SelectGoImpact(input GoImpactInput) ImpactDecision {
 		}
 		upsertUnit(units, id, "last_failed", false)
 	}
+
+	markTreeBoundTriggerUnits(units, input.Triggers, input.NewGraph)
 
 	totalTestable := 0
 	for _, node := range input.NewGraph.Nodes {
