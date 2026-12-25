@@ -14,6 +14,8 @@ Unless marked **Unreleased / 未发布**, entries describe released capabilities
 | Quick feedback / 快测 | `[tests].fast_command` | Explicit fast layer; not a full-suite proof. 配置快测或由变更测试文件推导的快速路径不冒充全量。 |
 | Scoped selection / 按需选测 | `[tests.scopes]` (opt-in) | Explicit reviewed path rules, comparing against last verified tree rather than HEAD. 首次、未知/共享路径、基线不可信、CI 或 `--fresh` 回退全量；成功标记 `scoped:<name>`。 |
 | Go impact analysis / Go 影响分析 | `inspect --impact` | Advisory only: reverse native import graph proposes affected packages. **只读影子计划**，不自动执行候选、不写回执、不减少全量验证。 [Details / 边界](docs/impact-shadow.md) |
+| **Unreleased / 未发布:** Go impact execution / 图选测执行 | `[tests.impact].enabled = true`, `run` | Select affected Go packages against the last genuine full baseline, including declared non-import dependencies. 签发 `impact:<selected>/<total>`，实跑/复用分开记录；未知影响或基线失效回退全量。 |
+| **Unreleased / 未发布:** Multi-entry cache / 多条目增量缓存 | `[tests.cache]` (Go only, opt-in; also active with impact) | Matching full-tree results (default 8, max 32) and input-bound package proofs with impact. 默认绑定完整环境；失败、未知状态或输入变化不复用不可信证据。 |
 | Full-pass cache / 全量结果复用 | `[tests].reuse_full = true` (Go only, opt-in) | Reuse one matching verified result; tree, command, toolchain and environment identity checked. 命中明确显示复用而非重跑，保留原验证时间；`run --fresh` 重新验证。 |
 | Shard resume / 分片续跑 | `[tests].resume = true` (opt-in) | pytest files / Go packages checkpoint completed shards. 同树、同有效命令下可跳过已完成分片；变更使旧进度失效。全部分片覆盖后才签 Stop 回执，不保证同进程全套通过。 |
 | Soft timeout / 软超时 | `[tests].run_timeout_s` | Bounded run; preserves applicable completed-shard progress. 到限终止当前子进程，保留可信续跑进度；不延长宿主硬超时。 |
@@ -36,6 +38,22 @@ command = ["go", "test", "./..."]
 
 - **Scopes:** use this repository's [`.dfs.toml`](.dfs.toml) as a syntax example, not a universal policy. Configure explicit dependencies and opt-in no-test paths only for proven prose-only changes. 不与 `fast_command` 混用；未知影响范围保守回退。
 - **Reuse:** only eligible bare Go suite commands (`go test ./...`, `go test -count=1 ./...`). No cache on targets, fast commands, resume, acceptance or CI; uncertain inputs fall back. 依赖时间、外部服务、忽略文件或仓外可变输入的项目不要启用。缓存不是环境密封证明。
+- **Unreleased / 未发布 — impact & cache:** opt in with the configuration below; run once to establish a verified full baseline. Static scopes take precedence where eligible. The graph does not infer subprocess, dynamic file or external-service dependencies: declare `triggers` / `always_run`, or keep the full suite. Fresh/CI bypass selection and reuse; configured independent acceptance stays separate. Trigger targets default to non-cacheable; explicitly cacheable trigger targets bind the entire tree. Prior failed units and `always_run` cannot be bypassed by a full-cache hit. Omit `env_keys` unless all relevant environment inputs are reviewed; Go/CGO/toolchain and CI keys remain mandatory. [ADR-0006](docs/adr/0006-impact-selection-and-trusted-cache.md).
+
+```toml
+# Unreleased: single Go module; adapt these examples to your repository.
+[tests.impact]
+enabled = true
+max_affected_ratio = 0.6
+[[tests.impact.triggers]]
+name = "e2e-cli"
+paths = ["cmd/**", "internal/**"]
+packages = ["./tests/e2e"]
+cacheable = false
+[tests.cache]
+max_full_entries = 8
+```
+
 - **Resume:** keep the soft budget below the caller's hard timeout. 与快测、定向和独立验收分开；仅绑定工作树与命令，不证明环境或跨分片状态不变。CI 独立全量测试。
 - **Discovery:** if a root runner is ambiguous, configure `[tests].command` explicitly. Flat pytest inference is conservative; nested projects, conflicting locks or unsupported scripts need review. 不要直接把 `inspect --toml` 重定向到已有配置。
 
@@ -57,13 +75,14 @@ command = ["go", "test", "./..."]
 | `check --mode pre-commit` | Staged anti-leak, local `.dfs/` isolation, hygiene including size, source length, conflict markers, local paths and line endings. 暂存区检查而非全仓测试。 |
 | `check --mode pre-push` | Optional push-time anti-leak over the ref input or explicit `--range`; incomplete Git evidence or budget exhaustion blocks. 可独立接入推送钩子，不由普通安装自动启用。 |
 | `check --mode ci` | Whole-tree hygiene, Python AST structure, map freshness and leak audit; `--only hygiene\|structure\|map-status\|leak` selects checks. 这是审计而非替代测试，CI 仍应运行实际测试。 |
-| `receipt [--markdown]` | Read-only scope and freshness summary: full/scoped/independent acceptance, current/stale/no evidence. 不运行测试、不改回执；匹配缓存元数据不能断定实际执行来源。Markdown 省略命令参数。 |
+| `receipt [--markdown]` | Read-only scope and freshness summary: full/scoped/independent acceptance, current/stale/no evidence. **Unreleased:** impact scope, baseline and recorded execution/reuse provenance. 不运行测试、不改回执；旧回执来源不明时不能凭缓存推断。Markdown 省略命令参数。 |
 
 **Contract / 契约：** `0` allow / `1` block. Blocks carry `[BLOCK]` (cause) and `[NEXT]` (action). Receipts bind the worktree tree rather than just HEAD; hashing does not modify the real index. Ordinary receipts are not a proof of independent acceptance or a replacement for CI. 运行态位于各 worktree 的 Git 目录，而非代码工作区。
 
 - `dfs-state.json`: ordinary and acceptance evidence / 验证回执。
 - `dfs-run-progress.json`: applicable shard progress / 分片进度。
-- `dfs-run-last-pass.json`: latest eligible full-pass cache / 最近全量缓存。
+- `dfs-run-last-pass.json`: legacy single-entry full-pass cache / 最近全量缓存。
+- **Unreleased / 未发布**: `dfs-impact-baseline.json` + `dfs-unit-cache.json`: anchored Go graph and bounded full/unit proofs. `dfs-scope-invalidated` requires fresh ordinary full evidence after a failed/unsettled attempt; cached, targeted and acceptance results cannot clear it.
 - **Unreleased / 未发布**: `dfs-state.lock` and `dfs-run-pending.json` protect receipt transactions. A failed same-tree re-verification invalidates contradictory proof and an interrupted transaction blocks until recovery. 同树重跑失败撤销旧通过证据，异常中断不放行。
 - **Unreleased / 未发布**: native Go/Node require positive test evidence; zero or fully skipped cases cannot sign `all`. Explicit zero summaries from recognized runners are rejected. Opaque custom commands retain configured command semantics. 原生测试防零用例假绿并非对任意脚本的通用测试覆盖证明。
 
@@ -100,7 +119,7 @@ Pi checks Stop at `agent_before_settle`; up to three extra continuations per run
 
 ## 5. Not yet provided / 当前没有的能力
 
-- Automatic semantic selection across Go/Python/Node graphs, and graph-driven execution. 跨语言自动智能选测仍未落地，现有 Go 图谱仅供参考。
+- Cross-language graph-driven execution (Python/Node) or Go function-level selection. Go package-level execution is opt-in and unreleased; inspect remains advisory. 跨语言和函数级智能选测仍未落地。
 - Historical-duration critical-path scheduler or a new asynchronous task service. 尚无 DFS 自有最长路径调度器；优先使用原生测试并发。
 - Environment-hermetic, cross-machine acceptance cache or proof of arbitrary test coverage. 本地回执不是远程可信证明，不承诺任意项目缓存安全。
 
