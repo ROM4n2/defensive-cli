@@ -46,20 +46,33 @@ func newOutputPolicy(cfg config.Config) outputPolicy {
 }
 
 func (p outputPolicy) preview(argv []string) func(int, string) string {
+	fn, _ := p.previewWithSignal(argv)
+	return fn
+}
+
+func (p outputPolicy) previewWithSignal(argv []string) (func(int, string) string, func() (HeartbeatSignal, string)) {
 	if p.invalid {
-		return func(int, string) string { return "[NOTE] output withheld: invalid [leak] extra_patterns" }
+		const msg = "[NOTE] output withheld: invalid [leak] extra_patterns"
+		return func(int, string) string { return msg }, func() (HeartbeatSignal, string) { return HeartbeatWithheld, msg }
 	}
 	streams := [2]*leak.Preview{leak.NewPreview(p.extra), leak.NewPreview(p.extra)}
 	if !engine.IsGoTest(argv) {
-		return func(stream int, chunk string) string { return streams[stream].Write(chunk) }
+		return func(stream int, chunk string) string { return streams[stream].Write(chunk) },
+			func() (HeartbeatSignal, string) { return HeartbeatAuto, "" }
 	}
-	native := &goPreview{}
+	native := &goPreview{
+		redactStatic: func(text string) string {
+			safe, _ := leak.RedactSecrets(text, p.extra)
+			return safe
+		},
+	}
 	return func(stream int, chunk string) string {
-		if stream == 0 {
-			return native.write(chunk, streams[stream].Write)
-		}
-		return streams[stream].Write(chunk)
-	}
+			if stream == 0 {
+				return native.write(chunk, streams[stream].Write)
+			}
+			return streams[stream].Write(chunk)
+		},
+		native.snapshot
 }
 
 // finishRunOutput redacts all final engine output before rendering or saving.

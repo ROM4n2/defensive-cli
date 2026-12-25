@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/ROM4n2/defensive-cli/internal/storage"
 )
 
 func TestRunFastEngineEmitsZeroHeartbeats(t *testing.T) {
@@ -134,4 +136,74 @@ func main() {
 		t.Fatalf("reason = %q, want exited 3", result.Reason)
 	}
 	assertNoReceipt(t, repo)
+}
+
+func TestRunNonGoPostExitPipeLeakFailsClosedAndLogsEvent(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "leak.go")
+	bin := filepath.Join(dir, "leak")
+	if os.PathSeparator == '\\' {
+		bin += ".exe"
+	}
+	code := `package main
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"time"
+)
+func main() {
+	if os.Getenv("LEAK_CHILD") == "1" {
+		time.Sleep(30 * time.Second)
+		return
+	}
+	c := exec.Command(os.Args[0])
+	c.Env = append(os.Environ(), "LEAK_CHILD=1")
+	c.Stdout = os.Stdout
+	c.Stderr = os.Stderr
+	if err := c.Start(); err != nil {
+		os.Exit(2)
+	}
+	fmt.Println("1 passed in 0.01s")
+}
+`
+	if err := os.WriteFile(src, []byte(code), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("go", "build", "-o", bin, src).CombinedOutput(); err != nil {
+		t.Fatalf("build leak stub: %v\n%s", err, out)
+	}
+	repo := initTestRepo(t)
+	if err := os.WriteFile(filepath.Join(repo, ".dfs.toml"), []byte("[tests]\ncommand = "+tomlArray(bin)+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("git", "-C", repo, "add", ".dfs.toml").CombinedOutput(); err != nil {
+		t.Fatalf("git add: %v\n%s", err, out)
+	}
+	if out, err := exec.Command("git", "-C", repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "chore: leak stub").CombinedOutput(); err != nil {
+		t.Fatalf("git commit: %v\n%s", err, out)
+	}
+
+	prev := runPostExitWaitDelay
+	runPostExitWaitDelay = 150 * time.Millisecond
+	defer func() { runPostExitWaitDelay = prev }()
+
+	res := Run(Options{ExplicitCwd: repo, Version: "5.1.0"})
+	if res.ExitCode != 1 || res.Kind != KindBlocked {
+		t.Fatalf("expected fail-closed block on post-exit pipe leak, got %+v", res)
+	}
+	if !strings.Contains(res.Reason, "cleanup incomplete") {
+		t.Fatalf("expected cleanup incomplete reason, got %q", res.Reason)
+	}
+	assertNoReceipt(t, repo)
+	events := storage.LoadCLIEvents(storage.CLIEventsPath(filepath.Join(repo, ".git")))
+	found := false
+	for _, ev := range events {
+		if ev.Kind == storage.CLIEventCleanupIncomplete {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected cleanup_incomplete CLI event, got %+v", events)
+	}
 }

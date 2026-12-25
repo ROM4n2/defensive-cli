@@ -87,10 +87,11 @@ func decodeGoEvent(line string) (goEvent, bool) {
 
 // GoEventInfo exposes decoded lifecycle fields from a single native go test -json event.
 type GoEventInfo struct {
-	Action  string
-	Package string
-	Test    string
-	Output  string
+	Action     string
+	Package    string
+	ImportPath string
+	Test       string
+	Output     string
 }
 
 // GoEventLifecycle extracts Action, Package, Test, and Output from a valid native
@@ -101,10 +102,11 @@ func GoEventLifecycle(line string) (GoEventInfo, bool) {
 		return GoEventInfo{}, false
 	}
 	return GoEventInfo{
-		Action:  event.Action,
-		Package: event.Package,
-		Test:    event.Test,
-		Output:  event.Output,
+		Action:     event.Action,
+		Package:    event.Package,
+		ImportPath: event.ImportPath,
+		Test:       event.Test,
+		Output:     event.Output,
 	}, true
 }
 

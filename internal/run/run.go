@@ -58,6 +58,17 @@ const (
 	ProgressHeartbeat
 )
 
+// HeartbeatSignal classifies live progress heartbeats for rendering and telemetry.
+type HeartbeatSignal int
+
+const (
+	HeartbeatAuto HeartbeatSignal = iota
+	HeartbeatRoutine
+	HeartbeatFailure
+	HeartbeatPostExit
+	HeartbeatWithheld
+)
+
 // ProgressEvent reports live run progress to the interaction layer.
 type ProgressEvent struct {
 	Kind       ProgressKind
@@ -70,6 +81,8 @@ type ProgressEvent struct {
 	Idle       time.Duration
 	LastOutput string
 	HasOutput  bool
+	Signal     HeartbeatSignal
+	MainExited bool
 }
 
 type Result struct {
