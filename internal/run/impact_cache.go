@@ -178,6 +178,7 @@ func triggerRulesFromConfig(rules []config.ImpactTrigger) []testplan.ImpactTrigg
 			Name:      r.Name,
 			Paths:     append([]string(nil), r.Paths...),
 			Packages:  append([]string(nil), r.Packages...),
+			Targets:   append([]string(nil), r.Targets...),
 			All:       r.All,
 			Cacheable: r.Cacheable,
 		})

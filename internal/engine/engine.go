@@ -24,7 +24,9 @@ func For(command []string) string {
 		return ""
 	}
 	head := strings.ToLower(path.Base(filepath.ToSlash(command[0])))
-	head = strings.TrimSuffix(head, ".exe")
+	for _, ext := range []string{".exe", ".cmd", ".bat"} {
+		head = strings.TrimSuffix(head, ext)
+	}
 	switch head {
 	case "npm", "yarn", "pnpm", "node":
 		return "node"
@@ -113,7 +115,7 @@ func EmptyRunReason(engineName, output string) string {
 		}
 		return ""
 	}
-	if engineName == "node" {
+	if engineName == "node" || engineName == "vitest" || engineName == "jest" || engineName == "vitest.cmd" || engineName == "jest.cmd" {
 		if strings.Contains(output, "no test specified") || zeroPassingNode.MatchString(nodeReporterANSI.ReplaceAllString(output, "")) || nodeExplicitZero(output) {
 			return "node test runner reported 0 passing"
 		}

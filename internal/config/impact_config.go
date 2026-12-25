@@ -12,11 +12,12 @@ const (
 	MaxFullEntriesLimit     = 32
 )
 
-// ImpactTrigger maps matching changed paths to explicit non-import packages or a full run.
+// ImpactTrigger maps matching changed paths to explicit non-import targets/packages or a full run.
 type ImpactTrigger struct {
 	Name      string
 	Paths     []string
 	Packages  []string
+	Targets   []string
 	All       bool
 	Cacheable bool
 }
@@ -25,6 +26,7 @@ type ImpactTrigger struct {
 type ImpactConfig struct {
 	Configured       bool
 	Enabled          bool
+	Adapter          string
 	MaxAffectedRatio float64
 	AlwaysRun        []string
 	Triggers         []ImpactTrigger
@@ -38,9 +40,11 @@ type CacheConfig struct {
 	MaxFullEntries int
 }
 
-var allowedImpactKeys = []string{"always_run", "enabled", "max_affected_ratio", "triggers"}
+var allowedImpactKeys = []string{"adapter", "always_run", "enabled", "max_affected_ratio", "triggers"}
 
-var allowedImpactTriggerKeys = []string{"all", "cacheable", "name", "packages", "paths"}
+var allowedImpactAdapters = []string{"auto", "go", "vitest", "jest", "pytest"}
+
+var allowedImpactTriggerKeys = []string{"all", "cacheable", "name", "packages", "paths", "targets"}
 
 var allowedCacheKeys = []string{"env_keys", "max_full_entries"}
 
@@ -63,6 +67,10 @@ func decodeImpact(tests map[string]any) (ImpactConfig, error) {
 	if err != nil {
 		return ImpactConfig{}, err
 	}
+	adapter, err := decodeImpactAdapter(table)
+	if err != nil {
+		return ImpactConfig{}, err
+	}
 	ratio, ratioPresent, err := asRatio(table, "max_affected_ratio", "tests.impact.max_affected_ratio")
 	if err != nil {
 		return ImpactConfig{}, err
@@ -81,10 +89,28 @@ func decodeImpact(tests map[string]any) (ImpactConfig, error) {
 	return ImpactConfig{
 		Configured:       true,
 		Enabled:          enabled,
+		Adapter:          adapter,
 		MaxAffectedRatio: ratio,
 		AlwaysRun:        alwaysRun,
 		Triggers:         triggers,
 	}, nil
+}
+
+func decodeImpactAdapter(table map[string]any) (string, error) {
+	value, ok := table["adapter"]
+	if !ok || value == nil {
+		return "", nil
+	}
+	adapter, ok := value.(string)
+	if !ok {
+		return "", configError("tests.impact.adapter must be a string")
+	}
+	for _, allowed := range allowedImpactAdapters {
+		if adapter == allowed {
+			return adapter, nil
+		}
+	}
+	return "", configError("tests.impact.adapter must be one of %s (got %q)", strings.Join(allowedImpactAdapters, ", "), adapter)
 }
 
 func decodeImpactTriggers(table map[string]any) ([]ImpactTrigger, error) {
@@ -137,19 +163,26 @@ func decodeImpactTriggers(table map[string]any) ([]ImpactTrigger, error) {
 		if err != nil {
 			return nil, err
 		}
-		packages, _, err := asNonEmptyStrings(raw, "packages", prefix+".packages")
+		packages, packagesPresent, err := asNonEmptyStrings(raw, "packages", prefix+".packages")
 		if err != nil {
 			return nil, err
 		}
-		if !all && len(packages) == 0 {
-			return nil, configError("%s must set all = true or non-empty packages", prefix)
+		targets, targetsPresent, err := asNonEmptyStrings(raw, "targets", prefix+".targets")
+		if err != nil {
+			return nil, err
+		}
+		if packagesPresent && targetsPresent {
+			return nil, configError("%s cannot set both packages and targets", prefix)
+		}
+		if !all && len(packages) == 0 && len(targets) == 0 {
+			return nil, configError("%s must set all = true or non-empty packages or targets", prefix)
 		}
 		cacheable, _, err := asBool(raw, "cacheable", prefix+".cacheable")
 		if err != nil {
 			return nil, err
 		}
 		triggers = append(triggers, ImpactTrigger{
-			Name: name, Paths: paths, Packages: packages, All: all, Cacheable: cacheable,
+			Name: name, Paths: paths, Packages: packages, Targets: targets, All: all, Cacheable: cacheable,
 		})
 	}
 	return triggers, nil

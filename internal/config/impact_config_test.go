@@ -201,6 +201,36 @@ func TestLoadRejectsInvalidImpactAndCache(t *testing.T) {
 			needle: "tests.impact.triggers[0].cacheable must be a boolean",
 		},
 		{
+			name:   "impact-adapter-unknown",
+			body:   "[tests.impact]\nadapter = \"mocha\"\n",
+			needle: "tests.impact.adapter must be one of",
+		},
+		{
+			name:   "impact-adapter-empty",
+			body:   "[tests.impact]\nadapter = \"\"\n",
+			needle: "tests.impact.adapter must be one of",
+		},
+		{
+			name:   "impact-adapter-type",
+			body:   "[tests.impact]\nadapter = 42\n",
+			needle: "tests.impact.adapter must be a string",
+		},
+		{
+			name:   "trigger-packages-and-targets-both",
+			body:   "[[tests.impact.triggers]]\nname = \"e2e\"\npaths = [\"src/**\"]\npackages = [\"./a\"]\ntargets = [\"tests/a.test.ts\"]\n",
+			needle: "cannot set both packages and targets",
+		},
+		{
+			name:   "trigger-empty-targets",
+			body:   "[[tests.impact.triggers]]\nname = \"e2e\"\npaths = [\"src/**\"]\ntargets = []\nall = false\n",
+			needle: "tests.impact.triggers[0] must set all = true or non-empty packages",
+		},
+		{
+			name:   "trigger-blank-target-item",
+			body:   "[[tests.impact.triggers]]\nname = \"e2e\"\npaths = [\"src/**\"]\ntargets = [\"  \"]\n",
+			needle: "tests.impact.triggers[0].targets[0] must be a non-empty string",
+		},
+		{
 			name:   "non-table-cache",
 			body:   "[tests]\ncache = true\n",
 			needle: "tests.cache must be a table",
@@ -250,6 +280,35 @@ func TestLoadRejectsInvalidImpactAndCache(t *testing.T) {
 			}
 			if !strings.Contains(err.Error(), item.needle) {
 				t.Fatalf("error %q lacks %q", err.Error(), item.needle)
+			}
+		})
+	}
+}
+
+func TestLoadImpactAdapterAndTargets(t *testing.T) {
+	for _, adapter := range []string{"auto", "go", "vitest", "jest", "pytest"} {
+		t.Run("adapter-"+adapter, func(t *testing.T) {
+			root := t.TempDir()
+			writeFile(t, filepath.Join(root, ".dfs.toml"), `
+[tests.impact]
+enabled = true
+adapter = "`+adapter+`"
+
+[[tests.impact.triggers]]
+name = "shared-target"
+paths = ["schema/**"]
+targets = ["tests/schema.test.ts"]
+`)
+			cfg, err := Load(root)
+			if err != nil {
+				t.Fatalf("load: %v", err)
+			}
+			if cfg.Impact.Adapter != adapter {
+				t.Fatalf("adapter = %q, want %q", cfg.Impact.Adapter, adapter)
+			}
+			wantTargets := []string{"tests/schema.test.ts"}
+			if len(cfg.Impact.Triggers) != 1 || !reflect.DeepEqual(cfg.Impact.Triggers[0].Targets, wantTargets) || len(cfg.Impact.Triggers[0].Packages) != 0 {
+				t.Fatalf("triggers = %+v", cfg.Impact.Triggers)
 			}
 		})
 	}

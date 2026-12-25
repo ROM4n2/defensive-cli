@@ -14,7 +14,9 @@ func MandatoryEnvKey(name string) bool {
 		return true
 	}
 	switch upper {
-	case "CC", "CXX", "CI", "GITHUB_ACTIONS", "TF_BUILD", "BUILD_BUILDID":
+	case "CC", "CXX", "CI", "GITHUB_ACTIONS", "TF_BUILD", "BUILD_BUILDID",
+		"NODE_ENV", "NODE_OPTIONS", "NODE_PATH", "VITEST", "JEST_WORKER_ID",
+		"TZ", "LC_ALL", "LANG":
 		return true
 	default:
 		return false

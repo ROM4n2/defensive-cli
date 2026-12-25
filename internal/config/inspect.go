@@ -1,7 +1,6 @@
 package config
 
 import (
-	"encoding/json"
 	"errors"
 	"io"
 	"io/fs"
@@ -176,74 +175,12 @@ func TestCommandTOML(command []string) (string, error) {
 }
 
 func inspectNode(dir *os.Root) ProjectHint {
-	hint := ProjectHint{Engine: "Node", Runner: "unknown", Capabilities: "runner-specific targeted tests",
-		Note: "test script is not an unambiguous supported full-run entry"}
-	body, ok := readInspectManifest(dir, "package.json")
-	var pkg struct {
-		Scripts         map[string]string
-		Dependencies    map[string]string
-		DevDependencies map[string]string
-		PackageManager  string
-		Workspaces      json.RawMessage
+	info := detectNodeRunnerInRoot(dir)
+	return ProjectHint{
+		Engine:       "Node",
+		Runner:       info.DisplayRunner,
+		Command:      info.Command,
+		Capabilities: info.Capabilities,
+		Note:         info.Note,
 	}
-	if !ok || json.Unmarshal(body, &pkg) != nil {
-		hint.Note = "package.json could not be parsed safely"
-		return hint
-	}
-	if len(pkg.Workspaces) != 0 && string(pkg.Workspaces) != "null" {
-		hint.Note = "workspace declarations require a reviewed whole-repository command"
-		return hint
-	}
-	declares := func(name string) bool {
-		return pkg.Dependencies[name] != "" || pkg.DevDependencies[name] != ""
-	}
-	if declares("jest") && declares("vitest") {
-		hint.Runner = "Jest and Vitest (declared)"
-		hint.Note = "multiple test runners require manual review"
-		return hint
-	}
-	switch strings.TrimSpace(pkg.Scripts["test"]) {
-	case "jest", "jest --ci", "jest --runInBand":
-		hint.Runner, hint.Capabilities = "Jest", "--findRelatedTests (later adapter)"
-	case "vitest run", "vitest --run":
-		hint.Runner, hint.Capabilities = "Vitest", "affected tests (later adapter)"
-	case "node --test":
-		hint.Runner = "node --test"
-	default:
-		if declares("jest") {
-			hint.Runner, hint.Capabilities = "Jest (declared)", "--findRelatedTests (later adapter)"
-		} else if declares("vitest") {
-			hint.Runner, hint.Capabilities = "Vitest (declared)", "affected tests (later adapter)"
-		}
-		return hint
-	}
-	if _, ok := pkg.Scripts["pretest"]; ok {
-		hint.Note = "pretest lifecycle script requires manual review"
-		return hint
-	}
-	if _, ok := pkg.Scripts["posttest"]; ok {
-		hint.Note = "posttest lifecycle script requires manual review"
-		return hint
-	}
-	manager := strings.SplitN(pkg.PackageManager, "@", 2)[0]
-	for _, pair := range [][2]string{{"package-lock.json", "npm"}, {"npm-shrinkwrap.json", "npm"}, {"pnpm-lock.yaml", "pnpm"}, {"yarn.lock", "yarn"}, {"bun.lock", "bun"}, {"bun.lockb", "bun"}} {
-		if markerPresent(dir, pair[0]) {
-			if manager != "" && manager != pair[1] {
-				hint.Note = "package-manager declaration and lockfiles disagree"
-				return hint
-			}
-			manager = pair[1]
-		}
-	}
-	switch manager {
-	case "", "npm":
-		hint.Command = []string{"npm", "test", "--silent"}
-	case "pnpm", "yarn":
-		hint.Command = []string{manager, "test"}
-	default:
-		hint.Note = "unsupported package-manager declaration"
-		return hint
-	}
-	hint.Note = ""
-	return hint
 }

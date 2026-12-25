@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/ROM4n2/defensive-cli/internal/fsio"
 )
@@ -33,13 +34,16 @@ type BaselineGraphNode struct {
 }
 
 // ImpactBaselineRecord persists the verified full-suite tree hash, fingerprint,
-// and Go dependency graph snapshot strictly under <git-dir>/.
+// and adapter-specific baseline snapshot strictly under <git-dir>/.
 type ImpactBaselineRecord struct {
-	Schema      int                          `json:"schema"`
-	Tree        string                       `json:"tree"`
-	Fingerprint string                       `json:"fingerprint"`
-	VerifiedAt  string                       `json:"verified_at"`
-	Nodes       map[string]BaselineGraphNode `json:"nodes"`
+	Schema        int                          `json:"schema"`
+	Adapter       string                       `json:"adapter,omitempty"`
+	Tree          string                       `json:"tree"`
+	Fingerprint   string                       `json:"fingerprint"`
+	VerifiedAt    string                       `json:"verified_at"`
+	Nodes         map[string]BaselineGraphNode `json:"nodes,omitempty"`
+	TotalTestable int                          `json:"total_testable,omitempty"`
+	TestFiles     []string                     `json:"test_files,omitempty"`
 }
 
 func ImpactBaselinePath(gitDir string) string {
@@ -88,7 +92,24 @@ func LoadImpactBaseline(path string) (ImpactBaselineRecord, bool) {
 	if err := json.Unmarshal(body, &record); err != nil {
 		return ImpactBaselineRecord{}, false
 	}
-	if record.Schema != ImpactBaselineSchema || record.Tree == "" || len(record.Nodes) == 0 {
+	if record.Schema != ImpactBaselineSchema || record.Tree == "" {
+		return ImpactBaselineRecord{}, false
+	}
+	switch record.Adapter {
+	case "", "go":
+		if len(record.Nodes) == 0 {
+			return ImpactBaselineRecord{}, false
+		}
+	case "vitest", "jest":
+		if record.TotalTestable <= 0 || len(record.TestFiles) == 0 || record.TotalTestable != len(record.TestFiles) {
+			return ImpactBaselineRecord{}, false
+		}
+		for _, file := range record.TestFiles {
+			if strings.TrimSpace(file) == "" {
+				return ImpactBaselineRecord{}, false
+			}
+		}
+	default:
 		return ImpactBaselineRecord{}, false
 	}
 	return record, true
