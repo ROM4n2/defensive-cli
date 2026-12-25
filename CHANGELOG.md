@@ -1,25 +1,42 @@
 # Changelog
 
-## Unreleased
+## v5.1.0 (2026-12-25)
 
 ### Added
 
-- Opt-in Go package-level impact execution and bounded local full/unit proof reuse (`[tests.impact]`, `[tests.cache]`, ADR-0006, #110). Static scopes remain separate; execution uses the last verified full baseline and reports selected scope and recorded provenance rather than claiming `all`. Review non-import triggers and always-run packages; unsupported or uncertain plans fall back to full execution. Default full-cache capacity is 8, maximum 32.
-- Enable this policy for the CLI repository (#111/#112), including an explicit non-cacheable E2E dependency on all CLI production inputs. CI still executes the full Go suite independently.
+- **Go package-level impact execution and bounded local cache (`[tests.impact]`, `[tests.cache]`, ADR-0006, #110):** static scopes remain separate; execution uses the last verified full baseline and reports selected scope and recorded provenance rather than claiming `all`. Review non-import triggers and always-run packages; unsupported or uncertain plans fall back to full execution. Default full-cache capacity is 8, maximum 32.
+- **CLI repository impact policy (#111, #112):** enables `[tests.impact]` and `[tests.cache]` for this repository, including an explicit non-cacheable E2E dependency on `cmd/**` and `internal/**`. CI still executes the full Go suite independently.
+- **Vitest and Jest impact selection and full-tree cache (ADR-0007 Phase 1, #120):** adds optional `adapter = "auto" | "go" | "vitest" | "jest" | "pytest"` and neutral `targets` on triggers, unified Node runner detection shared between `inspect` and `run`, `vitest/node` `createVitest` → `getRelevantTestSpecifications()` (`>= 3.0`) and `jest --listTests --json --findRelatedTests` discovery (blocking `--changed`/`--onlyChanged` and unallowlisted scripts), strict JSON positive per-file evidence parsing (accepting Jest `"focused"` only when `failed == 0`), and tiered caching (full-tree LRU enabled for Node; black-box single-file `UnitProof` reuse disabled).
+- **L1 diagnostics and bounded CLI friction events (#119):** adds `<git-dir>/dfs-cli-events.jsonl` (max 20 entries, 16 KiB file, 200 B sanitized detail), config-independent `dfs-cli inspect --events`, active remaining Go package tracking in heartbeat previews, unknown-key version-mismatch hints, terminal `dfs-cli receipt` `CLI notices` (omitted in `--markdown`), and slow-check (`>= 2s`) / stalled-heartbeat (`>= 60s`) events.
 
 ### Fixed
 
-- Failed or unsettled ordinary runs retire uncertain impact proofs and require a genuine ordinary full baseline before static scopes can sign again (#113/#117).
+- Failed or unsettled ordinary runs retire uncertain impact proofs and require a genuine ordinary full baseline before static scopes can sign again (#113, #117).
 - Cacheable explicit trigger targets bind the complete current tree, preventing non-import input changes from reusing stale package results (#114).
-- Cache fingerprints include the entire environment by default; only a reviewed explicit environment allowlist can omit keys, and mandatory toolchain/CI keys are retained (#115).
+- Cache fingerprints include the entire environment by default; only a reviewed explicit environment allowlist can omit keys, and mandatory toolchain/CI keys (including Node/locale keys) are retained (#115, #120).
 - On the Go impact/cache path, fresh/full execution does not accept native cached results as newly executed evidence; always-run and previously failed units bypass full-cache hits (#116).
+- A failed same-tree re-verification retires contradictory Stop/cache evidence; an interrupted receipt transaction and concurrent writers fail closed until recovery (#103, #106). Independent acceptance and different-tree historical baselines remain separately scoped.
+- Live test heartbeats and successful output now use the same known-secret redaction rules as failure logs. Partial lines with possible secret prefixes and unknown redaction state are withheld; raw engine evidence still determines the verdict (#107).
+- Failure diagnostics and spilled logs now redact entire recognized PEM private-key blocks before truncation or display. Invalid custom leak patterns withhold captured failure output instead of persisting incompletely redacted logs; failure verdicts remain unchanged (#102).
+- Native Go and Node test runs no longer sign receipts on package-only/zero/fully skipped evidence. Go uses native JSON test events without rerunning the suite; native Node requires a spec or TAP positive count, and explicit Jest/Vitest/Mocha zero summaries remain blocked. Old Go resume progress and local full-pass cache keys are rechecked under the stronger evidence contract. Existing explicit opaque checks keep their configured command semantics (#108).
 
-- A failed same-tree re-verification retires contradictory Stop/cache evidence; an interrupted receipt transaction and concurrent writers fail closed until recovery (#103). Independent acceptance and different-tree historical baselines remain separately scoped.
-- Live test heartbeats and successful output now use the same known-secret redaction rules as failure logs. Partial lines with possible secret prefixes and unknown redaction state are withheld; raw engine evidence still determines the verdict.
+### Documentation
 
-- Failure diagnostics and spilled logs now redact entire recognized PEM private-key blocks before truncation or display. Invalid custom leak patterns withhold captured failure output instead of persisting incompletely redacted logs; failure verdicts remain unchanged.
+- Streamlined entrypoint documentation and introduced the maintained [FEATURES.md](FEATURES.md) capability catalog alongside ADR-0006/ADR-0007 and CLI observation rules (#109, #118, #119, #120).
 
-- Native Go and Node test runs no longer sign receipts on package-only/zero/fully skipped evidence. Go uses native JSON test events without rerunning the suite; native Node requires a spec or TAP positive count, and explicit Jest/Vitest/Mocha zero summaries remain blocked. Old Go resume progress and local full-pass cache keys are rechecked under the stronger evidence contract. Existing explicit opaque checks keep their configured command semantics.
+### Known Limitations
+
+- Python `pytest` static-graph impact execution (ADR-0007 Phase 2), Go function-level selection, and Node monorepo `workspaces` impact selection are not implemented in `v5.1.0`.
+- Default `[tests.cache]` hashes the full process environment; transient env changes cause cache misses unless an explicit reviewed `env_keys` allowlist is configured.
+- Node Vitest/Jest CI contract tests run against deterministic local stubs; black-box Node adapters do not perform single-file `UnitProof` caching across runs.
+- `govulncheck` was not installed on the local Windows release host (`go.mod` and `go.sum` are unchanged since `v5.0.1`).
+
+### Rollback Procedure
+
+1. **Artifact:** downgrade to the previous `v5.0.1` release binary from GitHub Releases (`dfs-cli-windows-amd64.exe` / `dfs-cli-linux-amd64` with `SHA256SUMS`).
+2. **Data:** delete newly added `<git-dir>/` runtime files if downgrading (`dfs-impact-baseline.json`, `dfs-unit-cache.json`, `dfs-scope-invalidated`, `dfs-cli-events.jsonl`, `dfs-run-pending.json`, `dfs-state.lock`) and run `dfs-cli run --fresh` to regenerate a clean `v5.0.1` receipt.
+3. **Schema:** N/A for database/external schemas (no external schema migrations; `dfs-state.json` remains additive, though `v5.0.1` does not read `v5.1.0` impact/cache fields).
+4. **Config / Channel:** remove `[tests.impact]` and `[tests.cache]` from `.dfs.toml` before running `v5.0.1`, because `v5.0.1` rejects unknown keys under `[tests]`.
 
 ## v5.0.1 (2026-12-24)
 
