@@ -119,6 +119,50 @@ func TestCLIEventHeartbeatStalledThreshold(t *testing.T) {
 	}
 }
 
+func TestCLIEventHeartbeatStalledSkippedWhenMainExitedOrAllPackagesFinished(t *testing.T) {
+	repo := t.TempDir()
+	cmd := exec.Command("git", "init", "-q")
+	cmd.Dir = repo
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v\n%s", err, out)
+	}
+	var events []ProgressEvent
+	req := withHeartbeat(process.Request{Dir: repo}, Options{
+		Version: "5.1.0",
+		OnProgress: func(ev ProgressEvent) {
+			events = append(events, ev)
+		},
+	}, []string{"go", "test", "-json", "./..."})
+	eventsPath := storage.CLIEventsPath(filepath.Join(repo, ".git"))
+
+	// Case 1: MainExited=true must NOT record heartbeat_stalled and must signal PostExit.
+	req.OnHeartbeat(process.Heartbeat{Argv: []string{"go", "test"}, Elapsed: 75 * time.Second, Idle: 70 * time.Second, HasOutput: true, LastOutput: "ok pkg 1.0s", MainExited: true})
+	if got := storage.LoadCLIEvents(eventsPath); len(got) != 0 {
+		t.Fatalf("MainExited must not emit heartbeat_stalled: %+v", got)
+	}
+	if len(events) != 1 || !events[0].MainExited || events[0].Signal != HeartbeatPostExit {
+		t.Fatalf("expected MainExited PostExit event, got %+v", events)
+	}
+
+	// Case 2: Idle gap between Go packages (len(running)==0 && donePkgs>0) WITHOUT MainExited
+	// must NOT suppress heartbeat_stalled or claim PostExit.
+	req.Preview(0, "{\"Action\":\"start\",\"Package\":\"example.com/p\"}\n{\"Action\":\"pass\",\"Package\":\"example.com/p\"}\n")
+	req.OnHeartbeat(process.Heartbeat{Argv: []string{"go", "test"}, Elapsed: 90 * time.Second, Idle: 80 * time.Second, HasOutput: true, LastOutput: "ok example.com/p 1.0s"})
+	if got := storage.LoadCLIEvents(eventsPath); len(got) != 1 || got[0].Kind != storage.CLIEventHeartbeatStalled {
+		t.Fatalf("idle gap without MainExited must still record heartbeat_stalled: %+v", got)
+	}
+	if len(events) != 2 || events[1].Signal != HeartbeatRoutine || !strings.Contains(events[1].LastOutput, "1 package(s) done") {
+		t.Fatalf("expected Routine idle-gap event, got %+v", events)
+	}
+
+	// Case 3: Active package with completed count uses counter-first "running (...):" summary.
+	req.Preview(0, "{\"Action\":\"start\",\"Package\":\"github.com/ROM4n2/defensive-cli/internal/run\"}\n{\"Action\":\"start\",\"Package\":\"github.com/ROM4n2/defensive-cli/tests/e2e\"}\n")
+	req.OnHeartbeat(process.Heartbeat{Argv: []string{"go", "test"}, Elapsed: 100 * time.Second, Idle: 1 * time.Second, HasOutput: true, LastOutput: "=== RUN TestSomething"})
+	if len(events) != 3 || events[2].LastOutput != "running (1 done, 2 active): internal/run, tests/e2e" {
+		t.Fatalf("expected counter-first compact active package summary, got %+v", events)
+	}
+}
+
 func TestCLIEventRecordsCleanupIncomplete(t *testing.T) {
 	repo := t.TempDir()
 	cmd := exec.Command("git", "init", "-q")

@@ -43,10 +43,11 @@ type Request struct {
 	Argv            []string
 	Dir             string
 	Env             []string
-	Timeout         time.Duration
-	Heartbeat       time.Duration
-	OnHeartbeat     func(Heartbeat)
-	MaxCaptureBytes int // Optional per-stream bound; overflow marks the result truncated.
+	Timeout           time.Duration
+	PostExitWaitDelay time.Duration // Optional grace after main process exits before reclaiming open pipes.
+	Heartbeat         time.Duration
+	OnHeartbeat       func(Heartbeat)
+	MaxCaptureBytes   int // Optional per-stream bound; overflow marks the result truncated.
 
 	// Preview receives ordered per-stream chunks under the tracker lock.
 	// Raw capture for the result is independent of preview transformation.
@@ -60,6 +61,7 @@ type Heartbeat struct {
 	LastOutput string
 	Idle       time.Duration
 	HasOutput  bool
+	MainExited bool
 }
 
 type Result struct {
@@ -295,18 +297,37 @@ func Run(ctx context.Context, request Request) (Result, error) {
 		ticks = ticker.C
 	}
 	mainExited := false
+	var postExitTimer *time.Timer
+	var postExitC <-chan time.Time
+	defer func() {
+		if postExitTimer != nil {
+			postExitTimer.Stop()
+		}
+	}()
 	for mainDone != nil || readersDone != nil {
 		select {
 		case <-mainDone:
 			mainDone = nil
 			mainExited = true
+			if readersDone != nil && request.PostExitWaitDelay > 0 {
+				postExitTimer = time.NewTimer(request.PostExitWaitDelay)
+				postExitC = postExitTimer.C
+			}
 		case <-readersDone:
 			readersDone = nil
+			if postExitTimer != nil {
+				postExitTimer.Stop()
+				postExitC = nil
+			}
+		case <-postExitC:
+			return finishPostExitTimeout(
+				tree, cmd, readersDone, stdoutR, stderrR, stdout, stderr, argv,
+			)
 		case now := <-ticks:
 			lastOutput, idle, hasOutput := tracker.snapshot(now)
 			request.OnHeartbeat(Heartbeat{
 				Argv: append([]string(nil), argv...), Elapsed: time.Since(started),
-				LastOutput: lastOutput, Idle: idle, HasOutput: hasOutput,
+				LastOutput: lastOutput, Idle: idle, HasOutput: hasOutput, MainExited: mainExited,
 			})
 		case <-runCtx.Done():
 			return finishInterrupted(

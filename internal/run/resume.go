@@ -9,7 +9,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/ROM4n2/defensive-cli/internal/engine"
@@ -32,40 +31,6 @@ type shardResult struct {
 }
 
 var ansiPattern = regexp.MustCompile(`\x1b\[[0-9;]*m`)
-
-// progressInterval matches the v4.5.0 heartbeat interval until SPEC 03 numeric budgets are approved.
-var progressInterval = 10 * time.Second
-
-func emitProgress(options Options, event ProgressEvent) {
-	if options.OnProgress != nil {
-		options.OnProgress(event)
-	}
-}
-
-func withHeartbeat(request process.Request, options Options, argv []string) process.Request {
-	if options.OnProgress == nil || progressInterval <= 0 {
-		return request
-	}
-	request.Heartbeat = progressInterval
-	request.Preview = options.previewPolicy.preview(argv)
-	var stalledRecorded atomic.Bool
-	request.OnHeartbeat = func(heartbeat process.Heartbeat) {
-		if heartbeat.HasOutput && heartbeat.Idle >= runHeartbeatStalledThreshold {
-			if stalledRecorded.CompareAndSwap(false, true) {
-				detail := fmt.Sprintf("stalled %.1fs on %s", heartbeat.Idle.Seconds(), heartbeat.LastOutput)
-				recordRunEventForRoot(request.Dir, storage.CLIEventHeartbeatStalled, options.Version, detail)
-			}
-		} else {
-			stalledRecorded.Store(false)
-		}
-		options.OnProgress(ProgressEvent{
-			Kind: ProgressHeartbeat, Argv: append([]string(nil), heartbeat.Argv...),
-			Elapsed: heartbeat.Elapsed, Idle: heartbeat.Idle,
-			LastOutput: heartbeat.LastOutput, HasOutput: heartbeat.HasOutput,
-		})
-	}
-	return request
-}
 
 func startFailure(startErr error) Result {
 	var typed *process.StartError
