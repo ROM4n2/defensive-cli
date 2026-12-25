@@ -46,6 +46,31 @@ func TestCommand(argv []string) []string {
 	return append(out, argv[index+1:]...)
 }
 
+// UncachedGoTestCommand adds -count=1 only if neither the configured command
+// nor the effective GOFLAGS already specifies a test repeat count. Explicit
+// counts (including -test.count) and all other flags are left in place.
+func UncachedGoTestCommand(argv []string, goflags string) []string {
+	index := goTestIndex(argv)
+	if index < 0 {
+		return argv
+	}
+	for _, arg := range argv[index+1:] {
+		name, _, _ := strings.Cut(strings.TrimLeft(arg, "-"), "=")
+		if name == "count" || name == "test.count" {
+			return argv
+		}
+	}
+	// Be conservative about quoted GOFLAGS and count-like arguments: Go owns
+	// their syntax. If a count could already be supplied, preserve it and
+	// let native package evidence reject a cached outcome.
+	if strings.Contains(goflags, "-count") || strings.Contains(goflags, "-test.count") {
+		return argv
+	}
+	out := append([]string(nil), argv[:index+1]...)
+	out = append(out, "-count=1")
+	return append(out, argv[index+1:]...)
+}
+
 type goEvent struct {
 	Action     string
 	Package    string

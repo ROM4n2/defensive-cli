@@ -172,17 +172,16 @@ func triggerRulesFromConfig(rules []config.ImpactTrigger) []testplan.ImpactTrigg
 
 func impactFingerprint(root string, cfg config.Config, invocations []invocation, deadline time.Time) (string, bool) {
 	candidates := make([]reuse.Candidate, 0, len(invocations))
-	probeInvs := make([]invocation, 0, len(invocations))
 	for _, inv := range invocations {
-		argv := engine.TestCommand(reuse.FreshGoCommand(inv.Argv))
-		probeInvs = append(probeInvs, invocation{Argv: argv, Label: inv.Label})
-		candidates = append(candidates, reuse.Candidate{Argv: argv, Label: inv.Label})
+		// Full fallback receives these exact normalized invocations. Never
+		// fingerprint a hypothetical command that will not be executed.
+		candidates = append(candidates, reuse.Candidate{Argv: inv.Argv, Label: inv.Label})
 	}
 	probeEnd := time.Now().Add(3 * time.Second)
 	if !deadline.IsZero() && deadline.Before(probeEnd) {
 		probeEnd = deadline
 	}
-	tools, ok := probeGoInputs(root, probeInvs, probeEnd)
+	tools, ok := probeGoInputs(root, invocations, probeEnd)
 	if !ok {
 		return "", false
 	}
