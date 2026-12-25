@@ -2,7 +2,17 @@
 
 ## Unreleased
 
+### Added
+
+- Opt-in Go package-level impact execution and bounded local full/unit proof reuse (`[tests.impact]`, `[tests.cache]`, ADR-0006, #110). Static scopes remain separate; execution uses the last verified full baseline and reports selected scope and recorded provenance rather than claiming `all`. Review non-import triggers and always-run packages; unsupported or uncertain plans fall back to full execution. Default full-cache capacity is 8, maximum 32.
+- Enable this policy for the CLI repository (#111/#112), including an explicit non-cacheable E2E dependency on all CLI production inputs. CI still executes the full Go suite independently.
+
 ### Fixed
+
+- Failed or unsettled ordinary runs retire uncertain impact proofs and require a genuine ordinary full baseline before static scopes can sign again (#113/#117).
+- Cacheable explicit trigger targets bind the complete current tree, preventing non-import input changes from reusing stale package results (#114).
+- Cache fingerprints include the entire environment by default; only a reviewed explicit environment allowlist can omit keys, and mandatory toolchain/CI keys are retained (#115).
+- On the Go impact/cache path, fresh/full execution does not accept native cached results as newly executed evidence; always-run and previously failed units bypass full-cache hits (#116).
 
 - A failed same-tree re-verification retires contradictory Stop/cache evidence; an interrupted receipt transaction and concurrent writers fail closed until recovery (#103). Independent acceptance and different-tree historical baselines remain separately scoped.
 - Live test heartbeats and successful output now use the same known-secret redaction rules as failure logs. Partial lines with possible secret prefixes and unknown redaction state are withheld; raw engine evidence still determines the verdict.
