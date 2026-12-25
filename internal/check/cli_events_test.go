@@ -1,0 +1,117 @@
+package check
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ROM4n2/defensive-cli/internal/storage"
+)
+
+func initCleanCheckRepo(t *testing.T) (string, string) {
+	t.Helper()
+	repo := t.TempDir()
+	if err := os.WriteFile(filepath.Join(repo, ".dfs.toml"), []byte("[tests]\ncommand = [\"go\", \"test\", \"./...\"]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"init", "-q"},
+		{"config", "user.name", "Test"},
+		{"config", "user.email", "test@example.com"},
+		{"add", "."},
+		{"commit", "-q", "-m", "init"},
+	} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repo
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	return repo, filepath.Join(repo, ".git")
+}
+
+func TestCheckSlowThresholdAndUnwritableEvents(t *testing.T) {
+	if SlowCheckThreshold != 2*time.Second {
+		t.Fatalf("SlowCheckThreshold = %v, want 2s", SlowCheckThreshold)
+	}
+
+	repo, gitDir := initCleanCheckRepo(t)
+	eventsPath := storage.CLIEventsPath(gitDir)
+
+	// Normal fast PreCommit and Stop must NOT emit slow_check.
+	if res := PreCommit(Options{ExplicitCwd: repo, Version: "5.0.1"}); res.ExitCode != 0 {
+		t.Fatalf("unexpected PreCommit failure: %+v", res)
+	}
+	if res := Stop(Options{ExplicitCwd: repo, Version: "5.0.1"}); res.ExitCode != 0 || !res.Allowed {
+		t.Fatalf("unexpected Stop failure: %+v", res)
+	}
+	if got := storage.LoadCLIEvents(eventsPath); len(got) != 0 {
+		t.Fatalf("fast checks emitted unexpected events: %+v", got)
+	}
+
+	// Exercise the real PreCommit/Stop defer wiring with threshold lowered to 0.
+	prev := slowCheckThreshold
+	slowCheckThreshold = 0
+	defer func() { slowCheckThreshold = prev }()
+
+	if res := PreCommit(Options{ExplicitCwd: repo, Version: "5.0.1"}); res.ExitCode != 0 {
+		t.Fatalf("PreCommit failed with lowered threshold: %+v", res)
+	}
+	if res := Stop(Options{ExplicitCwd: repo, Version: "5.0.1"}); res.ExitCode != 0 || !res.Allowed {
+		t.Fatalf("Stop failed with lowered threshold: %+v", res)
+	}
+	events := storage.LoadCLIEvents(eventsPath)
+	seenPreCommit := false
+	seenStop := false
+	for _, ev := range events {
+		if ev.Kind == storage.CLIEventSlowCheck && ev.Command == "check" {
+			if strings.HasPrefix(ev.Detail, "pre-commit took ") {
+				seenPreCommit = true
+			}
+			if strings.HasPrefix(ev.Detail, "stop took ") {
+				seenStop = true
+			}
+		}
+	}
+	if !seenPreCommit || !seenStop {
+		t.Fatalf("expected slow_check from both PreCommit and Stop defers, got %+v", events)
+	}
+
+	// Replace events file with a directory so AppendCLIEvent fails deterministically;
+	// neither PreCommit nor Stop may change its 0/allow verdict.
+	if err := os.Remove(eventsPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(eventsPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if res := PreCommit(Options{ExplicitCwd: repo, Version: "5.0.1"}); res.ExitCode != 0 {
+		t.Fatalf("unwritable event path altered PreCommit verdict: %+v", res)
+	}
+	if res := Stop(Options{ExplicitCwd: repo, Version: "5.0.1"}); res.ExitCode != 0 || !res.Allowed {
+		t.Fatalf("unwritable event path altered Stop verdict: %+v", res)
+	}
+}
+
+func TestCheckConfigUnknownKeyEmitsEvent(t *testing.T) {
+	repo := t.TempDir()
+	cmd := exec.Command("git", "init", "-q")
+	cmd.Dir = repo
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v\n%s", err, out)
+	}
+	if err := os.WriteFile(filepath.Join(repo, ".dfs.toml"), []byte("[tests]\nfuture_key = true\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res := Stop(Options{ExplicitCwd: repo, Version: "5.0.1"})
+	if res.ExitCode != 1 || !res.ConfigUnknownKey {
+		t.Fatalf("expected ConfigUnknownKey=true, got %+v", res)
+	}
+	events := storage.LoadCLIEvents(storage.CLIEventsPath(filepath.Join(repo, ".git")))
+	if len(events) != 1 || events[0].Kind != storage.CLIEventConfigVersionMismatch {
+		t.Fatalf("expected config_version_mismatch event, got %+v", events)
+	}
+}

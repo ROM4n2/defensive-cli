@@ -8,12 +8,14 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/ROM4n2/defensive-cli/internal/audit/leak"
 	"github.com/ROM4n2/defensive-cli/internal/audit/repomap"
 	"github.com/ROM4n2/defensive-cli/internal/config"
 	"github.com/ROM4n2/defensive-cli/internal/git"
+	"github.com/ROM4n2/defensive-cli/internal/storage"
 )
 
 const fixInputAction = "fix the input above and re-run `dfs-cli check`."
@@ -46,23 +48,34 @@ func errorEvents(reason, action string) []Event {
 	return []Event{{Kind: EventBlock, Text: reason}, {Kind: EventNext, Text: action}}
 }
 
-func loadCheckConfig(root string) (config.Config, []Event, bool) {
+func loadCheckConfig(root, version string) (config.Config, []Event, bool, bool) {
 	cfg, err := config.Load(root)
 	if err != nil {
+		var cfgErr *config.ConfigError
+		unknownKey := errors.As(err, &cfgErr) && cfgErr.UnknownKey
+		if unknownKey {
+			recordCheckEventForRoot(root, storage.CLIEventConfigVersionMismatch, version, cfgErr.Error())
+		}
 		action := fixInputAction
 		var unsupported *config.UnsupportedError
 		if errors.As(err, &unsupported) {
 			action = config.CoverageGapAction
 		}
-		return cfg, errorEvents(err.Error(), action), false
+		return cfg, errorEvents(err.Error(), action), false, unknownKey
 	}
-	return cfg, nil, true
+	return cfg, nil, true, false
+}
+
+func configFailureResult(events []Event, unknownKey bool) Result {
+	res := resultWithEvents(1, events)
+	res.ConfigUnknownKey = unknownKey
+	return res
 }
 
 func StopOnly(options Options) Result {
 	root := git.ResolveRoot(options.ExplicitCwd)
-	if _, events, ok := loadCheckConfig(root); !ok {
-		return resultWithEvents(1, events)
+	if _, events, ok, unknownKey := loadCheckConfig(root, options.Version); !ok {
+		return configFailureResult(events, unknownKey)
 	}
 	return resultWithEvents(1, errorEvents("--only applies to --mode pre-commit|ci, not stop", fixInputAction))
 }
@@ -232,8 +245,8 @@ func fileExists(path string) (*os.FileInfo, bool) {
 
 func EmitBaseline(options Options) Result {
 	root := git.ResolveRoot(options.ExplicitCwd)
-	if _, events, ok := loadCheckConfig(root); !ok {
-		return resultWithEvents(1, events)
+	if _, events, ok, unknownKey := loadCheckConfig(root, options.Version); !ok {
+		return configFailureResult(events, unknownKey)
 	}
 	switch options.Only {
 	case "structure":
@@ -248,10 +261,16 @@ func EmitBaseline(options Options) Result {
 }
 
 func PreCommit(options Options) Result {
+	start := time.Now()
 	root := git.ResolveRoot(options.ExplicitCwd)
-	cfg, events, ok := loadCheckConfig(root)
+	cfg, events, ok, unknownKey := loadCheckConfig(root, options.Version)
 	if !ok {
-		return resultWithEvents(1, events)
+		return configFailureResult(events, unknownKey)
+	}
+	if gitDir, hasDir := git.Dir(root); hasDir {
+		defer func() {
+			recordSlowCheck(gitDir, "pre-commit", options.Version, time.Since(start))
+		}()
 	}
 	if options.Only != "" && options.Only != "leak" && options.Only != "hygiene" {
 		return resultWithEvents(1, errorEvents(

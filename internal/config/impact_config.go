@@ -54,7 +54,7 @@ func decodeImpact(tests map[string]any) (ImpactConfig, error) {
 		return ImpactConfig{}, configError("tests.impact must be a table")
 	}
 	if unknown := unknownScopeKeys(table, allowedImpactKeys); len(unknown) > 0 {
-		return ImpactConfig{}, configError(
+		return ImpactConfig{}, unknownConfigError(
 			"unknown key(s) in [tests.impact]: %s (allowed: %s)",
 			strings.Join(unknown, ", "), strings.Join(allowedImpactKeys, ", "),
 		)
@@ -105,7 +105,7 @@ func decodeImpactTriggers(table map[string]any) ([]ImpactTrigger, error) {
 			return nil, configError("%s must be a table", prefix)
 		}
 		if unknown := unknownScopeKeys(raw, allowedImpactTriggerKeys); len(unknown) > 0 {
-			return nil, configError(
+			return nil, unknownConfigError(
 				"unknown key(s) in %s: %s (allowed: %s)",
 				prefix, strings.Join(unknown, ", "), strings.Join(allowedImpactTriggerKeys, ", "),
 			)
@@ -165,7 +165,7 @@ func decodeCache(tests map[string]any) (CacheConfig, error) {
 		return CacheConfig{}, configError("tests.cache must be a table")
 	}
 	if unknown := unknownScopeKeys(table, allowedCacheKeys); len(unknown) > 0 {
-		return CacheConfig{}, configError(
+		return CacheConfig{}, unknownConfigError(
 			"unknown key(s) in [tests.cache]: %s (allowed: %s)",
 			strings.Join(unknown, ", "), strings.Join(allowedCacheKeys, ", "),
 		)

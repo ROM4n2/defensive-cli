@@ -18,6 +18,9 @@ import (
 )
 
 func runFullWithImpactBaseline(ctx context.Context, root, gitDir string, cfg config.Config, plan testplan.Plan, initialTree, fingerprint, fallbackReason string, saveBaseline bool, timeout time.Duration, deadline time.Time, invocations []invocation, options Options) Result {
+	if cfg.Impact.Enabled && fallbackReason != "" {
+		recordRunEvent(gitDir, storage.CLIEventImpactFallback, options.Version, fallbackReason)
+	}
 	results, failure := executeInvocations(ctx, root, invocations, timeout, deadline, options)
 	if failure != nil {
 		err := persistFailureCache(gitDir, initialTree, nil)
@@ -112,7 +115,7 @@ func runWithImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 	}
 	invocations = freshInvocations
 	isCI := reuse.DisabledByCI(os.Environ())
-	cacheState := loadUnitCacheState(gitDir)
+	cacheState := loadUnitCacheStateWithTelemetry(gitDir, options.Version)
 
 	// 1. Multi-entry full-suite LRU hit across branch/tree switches.
 	// A prior failure and explicitly always-run packages require execution,
@@ -160,8 +163,12 @@ func runWithImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 	if isCI {
 		return runFullWithImpactBaseline(ctx, root, gitDir, cfg, plan, initialTree, fingerprint, "CI environment disables impact selection", true, timeout, deadline, invocations, options), true
 	}
-	baseline, baseOK := storage.LoadImpactBaseline(storage.ImpactBaselinePath(gitDir))
+	baselinePath := storage.ImpactBaselinePath(gitDir)
+	baseline, baseOK := storage.LoadImpactBaseline(baselinePath)
 	if !baseOK {
+		if isExistingRegularFile(baselinePath) {
+			recordRunEvent(gitDir, storage.CLIEventCorruptStateDiscarded, options.Version, storage.ImpactBaselineFileName+" unreadable or schema mismatch")
+		}
 		return runFullWithImpactBaseline(ctx, root, gitDir, cfg, plan, initialTree, fingerprint, "missing or unreadable impact baseline", true, timeout, deadline, invocations, options), true
 	}
 	if baseline.Fingerprint != fingerprint {
@@ -282,6 +289,7 @@ func runWithImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 		return appendCacheInvalidationErr(blocked("run: could not start go test — "+startErr.Error(), "check your Go toolchain and re-run `dfs-cli run`."), err), true
 	}
 	if proc.Outcome == process.OutcomeTimedOut {
+		recordCleanupIncomplete(root, options.Version, proc.CleanupError)
 		err := persistFailureCache(gitDir, initialTree, toRunIDs)
 		return appendCacheInvalidationErr(timeoutBlocked(resultOutput(proc), timeout, proc.CleanupError), err), true
 	}
@@ -289,11 +297,13 @@ func runWithImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 		err := persistFailureCache(gitDir, initialTree, toRunIDs)
 		reason := "run: canceled; no new receipt was issued."
 		if proc.CleanupError != nil {
+			recordCleanupIncomplete(root, options.Version, proc.CleanupError)
 			reason += " Process-tree cleanup incomplete: " + proc.CleanupError.Error() + "."
 		}
 		return appendCacheInvalidationErr(blockedWithTail(resultOutput(proc), reason, "re-run `dfs-cli run` when ready."), err), true
 	}
 	if proc.CleanupError != nil {
+		recordCleanupIncomplete(root, options.Version, proc.CleanupError)
 		err := persistFailureCache(gitDir, initialTree, toRunIDs)
 		return appendCacheInvalidationErr(blockedWithTail(resultOutput(proc), "run: process-tree cleanup incomplete — "+proc.CleanupError.Error()+".",
 			"check for leftover test processes, then re-run `dfs-cli run`."), err), true

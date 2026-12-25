@@ -99,6 +99,22 @@ func Show(options Options) Result {
 			Triggers: record.ImpactSummary.Triggers,
 		}
 	}
+	var cliEvents []receipt.CLIEventSummary
+	if !options.Markdown {
+		stored := storage.LoadCLIEvents(storage.CLIEventsPath(gitDir))
+		if len(stored) > 0 {
+			cliEvents = make([]receipt.CLIEventSummary, len(stored))
+			for i, ev := range stored {
+				cliEvents[i] = receipt.CLIEventSummary{
+					Timestamp: ev.Timestamp,
+					Kind:      ev.Kind,
+					Command:   ev.Command,
+					Version:   ev.Version,
+					Detail:    ev.Detail,
+				}
+			}
+		}
+	}
 	view := receipt.Describe(receipt.ViewInput{
 		HasReceipt:           hasReceipt,
 		TreeHash:             record.TreeHash,
@@ -118,6 +134,7 @@ func Show(options Options) Result {
 		Source:               record.Source,
 		BaselineTree:         record.BaselineTree,
 		ImpactSummary:        summary,
+		CLIEvents:            cliEvents,
 	})
 	text := view.RenderText()
 	if options.Markdown {

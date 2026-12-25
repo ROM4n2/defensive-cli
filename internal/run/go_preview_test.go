@@ -55,3 +55,40 @@ func TestGoJSONPreviewBoundsIncompleteEvents(t *testing.T) {
 		t.Fatalf("oversized event preview = %q", got)
 	}
 }
+
+func TestGoJSONPreviewTracksActiveParallelPackages(t *testing.T) {
+	preview := newOutputPolicy(config.Config{}).preview([]string{"go", "test", "-json", "./..."})
+	lines := strings.Join([]string{
+		`{"Action":"start","Package":"example.com/pkgA"}`,
+		`{"Action":"start","Package":"example.com/pkgB"}`,
+		`{"Action":"output","Package":"example.com/pkgA","Output":"ok  \texample.com/pkgA\t0.02s\n"}`,
+		`{"Action":"pass","Package":"example.com/pkgA"}`,
+	}, "\n") + "\n"
+	got := preview(0, lines)
+	if !strings.Contains(got, "example.com/pkgB") {
+		t.Fatalf("expected active package pkgB in preview, got %q", got)
+	}
+	if strings.Contains(got, "ok  \texample.com/pkgA") {
+		t.Fatalf("preview froze on completed package pkgA: %q", got)
+	}
+	// Malformed JSON still fails closed even after active packages were tracked.
+	broken := preview(0, "{broken}\n")
+	if !strings.Contains(broken, "withheld") || strings.Contains(broken, "pkgB") {
+		t.Fatalf("malformed event did not withhold preview safely: %q", broken)
+	}
+}
+
+func TestGoJSONPreviewBlankLineFromActivePackageDoesNotShowStaleCompleted(t *testing.T) {
+	preview := newOutputPolicy(config.Config{}).preview([]string{"go", "test", "-json", "./..."})
+	lines := strings.Join([]string{
+		`{"Action":"start","Package":"example.com/pkgA"}`,
+		`{"Action":"start","Package":"example.com/pkgB"}`,
+		`{"Action":"output","Package":"example.com/pkgA","Output":"ok  \texample.com/pkgA\t0.02s\n"}`,
+		`{"Action":"pass","Package":"example.com/pkgA"}`,
+		`{"Action":"output","Package":"example.com/pkgB","Output":"\n"}`,
+	}, "\n") + "\n"
+	got := preview(0, lines)
+	if got != "running: example.com/pkgB" {
+		t.Fatalf("blank line from active pkgB reverted to stale output: got %q, want %q", got, "running: example.com/pkgB")
+	}
+}

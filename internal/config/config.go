@@ -92,7 +92,8 @@ func (e *UnsupportedError) Error() string {
 
 // ConfigError is a malformed or unknown .dfs.toml; it always blocks, never silently skips.
 type ConfigError struct {
-	Message string
+	Message    string
+	UnknownKey bool
 }
 
 func (e *ConfigError) Error() string {
@@ -101,6 +102,10 @@ func (e *ConfigError) Error() string {
 
 func configError(format string, args ...any) error {
 	return &ConfigError{Message: fmt.Sprintf(format, args...)}
+}
+
+func unknownConfigError(format string, args ...any) error {
+	return &ConfigError{Message: fmt.Sprintf(format, args...), UnknownKey: true}
 }
 
 func GapSummary() string {
@@ -299,7 +304,7 @@ func validateSchema(raw map[string]any) error {
 	if len(unknown) > 0 {
 		for _, name := range unknown {
 			if name == "run" {
-				return configError("unknown section [run] in .dfs.toml (did you mean [tests]?)")
+				return unknownConfigError("unknown section [run] in .dfs.toml (did you mean [tests]?)")
 			}
 		}
 		allowed := make([]string, 0, len(allowedSectionKeys))
@@ -307,7 +312,7 @@ func validateSchema(raw map[string]any) error {
 			allowed = append(allowed, name)
 		}
 		sort.Strings(allowed)
-		return configError(
+		return unknownConfigError(
 			"unknown section(s) in .dfs.toml: %s (allowed: %s)", strings.Join(unknown, ", "), strings.Join(allowed, ", "),
 		)
 	}
@@ -334,7 +339,7 @@ func validateSchema(raw map[string]any) error {
 		}
 		sort.Strings(unknownKeys)
 		if len(unknownKeys) > 0 {
-			return configError(
+			return unknownConfigError(
 				"unknown key(s) in [%s]: %s (allowed: %s)",
 				name, strings.Join(unknownKeys, ", "), strings.Join(allowedKeys, ", "),
 			)

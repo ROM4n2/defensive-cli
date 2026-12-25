@@ -109,7 +109,7 @@ func quote(value string) string {
 
 func printHelp(w io.Writer) {
 	fmt.Fprintln(w, "usage: dfs-cli [-C DIR] <run|check|handoff|receipt|install|inspect> ...")
-	fmt.Fprintln(w, "  inspect [--toml]  read-only runner discovery and configuration proposal")
+	fmt.Fprintln(w, "  inspect [--toml|--impact|--events]  read-only runner discovery, impact graph, or local CLI events")
 	fmt.Fprintln(w, "  run [TARGET] [--acceptance|--discover|--fresh]  run tests and issue a tree-hash receipt")
 	fmt.Fprintln(w, "  receipt [--format text|markdown] [--markdown]  read-only receipt summary (does not run tests or issue a receipt)")
 	fmt.Fprintln(w, "  check --mode stop [--claude-hook|--pi-hook|--require-acceptance]  progressive gate (Stop)")
@@ -173,7 +173,7 @@ func runCommand(explicitCwd string, args []string, stdout, stderr io.Writer) int
 	var heartbeats output.HeartbeatReporter
 	result := run.Run(run.Options{
 		Context: ctx, ExplicitCwd: explicitCwd, Target: target, Acceptance: acceptance,
-		Fresh: fresh, OnProgress: func(event run.ProgressEvent) {
+		Fresh: fresh, Version: version, OnProgress: func(event run.ProgressEvent) {
 			switch event.Kind {
 			case run.ProgressResumeSkipped:
 				output.ProgressResumeSkipped(stderr, event.Completed, event.Total, event.ShardIDs)
@@ -223,7 +223,7 @@ func runCommand(explicitCwd string, args []string, stdout, stderr io.Writer) int
 		}
 		output.ReusedWithProvenance(stdout, result.Scope, result.TreeHash, result.Source, result.BaselineTree, reused)
 	case run.KindBlocked:
-		output.Block(stderr, result.Reason, result.Action)
+		output.Block(stderr, result.Reason, appendVersionHint(result.Action, result.ConfigUnknownKey))
 	}
 	if result.Recovery != nil {
 		output.ResumeRecovery(stderr, output.ResumeNotice{
@@ -344,7 +344,7 @@ func renderCheckEvents(stdout, stderr io.Writer, result check.Result) int {
 		case check.EventBlock:
 			output.BlockLine(stderr, event.Text)
 		case check.EventNext:
-			output.NextLine(stderr, event.Text)
+			output.NextLine(stderr, appendVersionHint(event.Text, result.ConfigUnknownKey))
 		case check.EventFinding:
 			output.FindingLine(stderr, event.Text)
 		case check.EventDetail:
@@ -386,12 +386,12 @@ func checkCommand(explicitCwd string, args []string, stdout, stderr io.Writer) i
 		if parsed.mode != "stop" || parsed.only != "" || parsed.emitBaseline || parsed.ratchetGuard || parsed.claudeHook {
 			return usage(stderr, "--require-acceptance is a standalone local receipt check")
 		}
-		result := check.RequireAcceptance(check.Options{ExplicitCwd: explicitCwd})
+		result := check.RequireAcceptance(check.Options{ExplicitCwd: explicitCwd, Version: version})
 		if result.ExitCode == 0 {
 			fmt.Fprintln(stdout, result.Pass)
 			return 0
 		}
-		output.Block(stderr, result.Reason, result.Action)
+		output.Block(stderr, result.Reason, appendVersionHint(result.Action, result.ConfigUnknownKey))
 		return 1
 	}
 	if parsed.claudeHook && (parsed.mode != "stop" || parsed.only != "" || parsed.emitBaseline || parsed.ratchetGuard) {
@@ -407,6 +407,7 @@ func checkCommand(explicitCwd string, args []string, stdout, stderr io.Writer) i
 		StructureBase: parsed.structureBase,
 		BudgetS:       parsed.budgetS,
 		Range:         parsed.rangeSpec,
+		Version:       version,
 	}
 	if parsed.emitBaseline && parsed.mode != "pre-push" {
 		return renderCheckEvents(stdout, stderr, check.EmitBaseline(options))
@@ -423,7 +424,7 @@ func checkCommand(explicitCwd string, args []string, stdout, stderr io.Writer) i
 			return renderCheckEvents(stdout, stderr, check.StopOnly(options))
 		}
 	}
-	result := check.Stop(check.Options{ExplicitCwd: explicitCwd, ClaudeHook: parsed.claudeHook})
+	result := check.Stop(check.Options{ExplicitCwd: explicitCwd, ClaudeHook: parsed.claudeHook, Version: version})
 	if parsed.piHook {
 		return renderPiHook(stdout, stderr, result)
 	}
@@ -450,7 +451,7 @@ func checkCommand(explicitCwd string, args []string, stdout, stderr io.Writer) i
 		return 0
 	}
 	if !result.Allowed {
-		output.Block(stderr, result.Reason, result.Action)
+		output.Block(stderr, result.Reason, appendVersionHint(result.Action, result.ConfigUnknownKey))
 		return 1
 	}
 	return 0
