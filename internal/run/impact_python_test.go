@@ -168,6 +168,7 @@ func runGitCmd(t *testing.T, dir string, args ...string) {
 }
 
 func TestRunPythonImpactLifecycleUnitProofAndFailures(t *testing.T) {
+	clearScopedCIEnv(t)
 	root, stub, modePath := initPythonImpactStubRepo(t, nil)
 	setStubMode := func(mode string) {
 		t.Helper()
