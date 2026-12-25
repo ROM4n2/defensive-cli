@@ -89,7 +89,7 @@ func runFullWithImpactBaseline(ctx context.Context, root, gitDir string, cfg con
 
 func isImpactEngine(engineName string) bool {
 	switch strings.ToLower(engineName) {
-	case "go", "node", "vitest", "jest", "vitest.cmd", "jest.cmd":
+	case "go", "node", "vitest", "jest", "vitest.cmd", "jest.cmd", "pytest":
 		return true
 	default:
 		return false
@@ -105,12 +105,7 @@ func runWithImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 	case "vitest", "jest":
 		return runNodeImpactAndCache(ctx, root, cfg, plan, initialTree, timeout, deadline, invocations, options)
 	case "pytest":
-		if cfg.Impact.Enabled {
-			if gitDir, ok := git.Dir(root); ok {
-				return runFullWithImpactBaseline(ctx, root, gitDir, cfg, plan, initialTree, "", "pytest impact adapter is not yet available", false, timeout, deadline, invocations, options), true
-			}
-		}
-		return Result{}, false
+		return runPythonImpactAndCache(ctx, root, cfg, plan, initialTree, timeout, deadline, invocations, options)
 	case "go":
 		if !isRegularFile(root, "go.mod") || !engine.IsGoTest(plan.Argv) {
 			if cfg.Impact.Enabled {
@@ -129,6 +124,9 @@ func runWithImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 				}
 			}
 			return Result{}, false
+		}
+		if eng == "pytest" {
+			return runPythonImpactAndCache(ctx, root, cfg, plan, initialTree, timeout, deadline, invocations, options)
 		}
 		if eng != "go" {
 			return runNodeImpactAndCache(ctx, root, cfg, plan, initialTree, timeout, deadline, invocations, options)

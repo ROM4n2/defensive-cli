@@ -20,6 +20,17 @@ func moduleName(rel string) string {
 
 // ResolveImports returns the known internal modules imported by mod.
 func ResolveImports(mod string, tree *ast.Module, known map[string]bool) map[string]bool {
+	return resolveImports(mod, false, tree, known, false)
+}
+
+// ResolvePackageImports resolves known internal modules imported by mod while
+// distinguishing package __init__.py files (isPackage=true) from regular
+// modules and failing closed when relative imports climb above the root package.
+func ResolvePackageImports(mod string, isPackage bool, tree *ast.Module, known map[string]bool) map[string]bool {
+	return resolveImports(mod, isPackage, tree, known, true)
+}
+
+func resolveImports(mod string, isPackage bool, tree *ast.Module, known map[string]bool, strictRelative bool) map[string]bool {
 	targets := make(map[string]bool)
 	consider := func(candidate string) {
 		if candidate != "" && candidate != mod && known[candidate] {
@@ -39,7 +50,9 @@ func ResolveImports(mod string, tree *ast.Module, known map[string]bool) map[str
 			base := typed.Module
 			if typed.Level > 0 {
 				pkg := ""
-				if index := strings.LastIndex(mod, "."); index >= 0 {
+				if isPackage {
+					pkg = mod
+				} else if index := strings.LastIndex(mod, "."); index >= 0 {
 					pkg = mod[:index]
 				}
 				pkgParts := make([]string, 0)
@@ -47,6 +60,9 @@ func ResolveImports(mod string, tree *ast.Module, known map[string]bool) map[str
 					pkgParts = strings.Split(pkg, ".")
 				}
 				up := typed.Level - 1
+				if strictRelative && up >= len(pkgParts) {
+					return
+				}
 				if up > 0 && up <= len(pkgParts) {
 					pkgParts = pkgParts[:len(pkgParts)-up]
 				}
@@ -56,7 +72,14 @@ func ResolveImports(mod string, tree *ast.Module, known map[string]bool) map[str
 					base = strings.Join(pkgParts, ".")
 				}
 			}
-			consider(base)
+			if strictRelative && base != "" {
+				parts := strings.Split(base, ".")
+				for i := 1; i <= len(parts); i++ {
+					consider(strings.Join(parts[:i], "."))
+				}
+			} else {
+				consider(base)
+			}
 			for _, alias := range typed.Names {
 				if alias.Name != "*" {
 					if base != "" {

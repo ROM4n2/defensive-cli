@@ -33,17 +33,29 @@ type BaselineGraphNode struct {
 	InvalidGoFiles []string `json:"invalid_go_files,omitempty"`
 }
 
+// BaselinePythonNode mirrors one normalized Python module node persisted in <git-dir>/.
+type BaselinePythonNode struct {
+	Path         string   `json:"path"`
+	Module       string   `json:"module"`
+	IsPackage    bool     `json:"is_package,omitempty"`
+	IsTest       bool     `json:"is_test,omitempty"`
+	IsConftest   bool     `json:"is_conftest,omitempty"`
+	Imports      []string `json:"imports,omitempty"`
+	DynamicRisks []string `json:"dynamic_risks,omitempty"`
+}
+
 // ImpactBaselineRecord persists the verified full-suite tree hash, fingerprint,
 // and adapter-specific baseline snapshot strictly under <git-dir>/.
 type ImpactBaselineRecord struct {
-	Schema        int                          `json:"schema"`
-	Adapter       string                       `json:"adapter,omitempty"`
-	Tree          string                       `json:"tree"`
-	Fingerprint   string                       `json:"fingerprint"`
-	VerifiedAt    string                       `json:"verified_at"`
-	Nodes         map[string]BaselineGraphNode `json:"nodes,omitempty"`
-	TotalTestable int                          `json:"total_testable,omitempty"`
-	TestFiles     []string                     `json:"test_files,omitempty"`
+	Schema        int                           `json:"schema"`
+	Adapter       string                        `json:"adapter,omitempty"`
+	Tree          string                        `json:"tree"`
+	Fingerprint   string                        `json:"fingerprint"`
+	VerifiedAt    string                        `json:"verified_at"`
+	Nodes         map[string]BaselineGraphNode  `json:"nodes,omitempty"`
+	PythonNodes   map[string]BaselinePythonNode `json:"python_nodes,omitempty"`
+	TotalTestable int                           `json:"total_testable,omitempty"`
+	TestFiles     []string                      `json:"test_files,omitempty"`
 }
 
 func ImpactBaselinePath(gitDir string) string {
@@ -106,6 +118,20 @@ func LoadImpactBaseline(path string) (ImpactBaselineRecord, bool) {
 		}
 		for _, file := range record.TestFiles {
 			if strings.TrimSpace(file) == "" {
+				return ImpactBaselineRecord{}, false
+			}
+		}
+	case "pytest":
+		if len(record.PythonNodes) == 0 || record.TotalTestable <= 0 || len(record.TestFiles) == 0 || record.TotalTestable != len(record.TestFiles) {
+			return ImpactBaselineRecord{}, false
+		}
+		for _, file := range record.TestFiles {
+			if strings.TrimSpace(file) == "" {
+				return ImpactBaselineRecord{}, false
+			}
+		}
+		for key, node := range record.PythonNodes {
+			if strings.TrimSpace(key) == "" || strings.TrimSpace(node.Path) == "" {
 				return ImpactBaselineRecord{}, false
 			}
 		}

@@ -10,12 +10,15 @@ import (
 // and therefore can never be excluded by an explicit [tests.cache].env_keys allowlist.
 func MandatoryEnvKey(name string) bool {
 	upper := strings.ToUpper(name)
-	if strings.HasPrefix(upper, "GO") || strings.HasPrefix(upper, "CGO") {
+	if strings.HasPrefix(upper, "GO") || strings.HasPrefix(upper, "CGO") ||
+		strings.HasPrefix(upper, "PYTHON") || strings.HasPrefix(upper, "PYTEST_") ||
+		strings.HasPrefix(upper, "CONDA_") {
 		return true
 	}
 	switch upper {
 	case "CC", "CXX", "CI", "GITHUB_ACTIONS", "TF_BUILD", "BUILD_BUILDID",
 		"NODE_ENV", "NODE_OPTIONS", "NODE_PATH", "VITEST", "JEST_WORKER_ID",
+		"VIRTUAL_ENV", "UV_PROJECT_ENVIRONMENT",
 		"TZ", "LC_ALL", "LANG":
 		return true
 	default:
