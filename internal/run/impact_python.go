@@ -1,0 +1,419 @@
+package run
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/ROM4n2/defensive-cli/internal/config"
+	"github.com/ROM4n2/defensive-cli/internal/engine"
+	"github.com/ROM4n2/defensive-cli/internal/git"
+	"github.com/ROM4n2/defensive-cli/internal/process"
+	"github.com/ROM4n2/defensive-cli/internal/receipt"
+	"github.com/ROM4n2/defensive-cli/internal/reuse"
+	"github.com/ROM4n2/defensive-cli/internal/storage"
+	"github.com/ROM4n2/defensive-cli/internal/testplan"
+)
+
+func savePythonImpactBaselineAfterFull(ctx context.Context, root, gitDir, tree, fingerprint, verifiedAt, version string, maxEntries int, saveBaseline bool) {
+	if saveBaseline && ctx.Err() == nil {
+		if blobs, ok := git.TreeBlobHashes(root, tree); ok {
+			if sources, _, readOK := readPythonSources(root, blobs); readOK {
+				if snap, _, snapOK := testplan.BuildPythonGraphSnapshot(sources); snapOK && snap.TotalTestable > 0 {
+					if err := storage.SaveImpactBaseline(
+						storage.ImpactBaselinePath(gitDir),
+						pythonSnapshotToBaseline(tree, fingerprint, verifiedAt, snap),
+					); err != nil {
+						recordRunEvent(gitDir, storage.CLIEventImpactFallback, version, "python baseline save skipped: "+err.Error())
+					}
+				}
+			}
+		}
+	}
+	state := loadUnitCacheStateSilent(gitDir)
+	reuse.UpsertFullPass(&state, tree, fingerprint, verifiedAt, maxEntries)
+	state.LastFailedUnits = nil
+	_ = storage.SaveUnitCache(storage.UnitCachePath(gitDir), reuseToStorageUnitCache(state))
+}
+
+func runPythonFullWithBaseline(ctx context.Context, root, gitDir string, cfg config.Config, plan testplan.Plan, initialTree, fingerprint, fallbackReason string, saveBaseline bool, timeout time.Duration, deadline time.Time, invocations []invocation, options Options) Result {
+	if cfg.Impact.Enabled && fallbackReason != "" {
+		recordRunEvent(gitDir, storage.CLIEventImpactFallback, options.Version, fallbackReason)
+	}
+	results, failure := executeInvocations(ctx, root, invocations, timeout, deadline, options)
+	if failure != nil {
+		err := persistFailureCache(gitDir, initialTree, nil)
+		failure.Notice = fallbackReason
+		failure.ImpactFallback = fallbackReason != ""
+		return appendCacheInvalidationErr(*failure, err)
+	}
+	combined, exitCode, _ := aggregateResults(results, invocations)
+	if exitCode != 0 {
+		err := persistFailureCache(gitDir, initialTree, nil)
+		reason := fmt.Sprintf("run: `%s` exited %d.", strings.Join(plan.Argv, " "), exitCode)
+		if exitCode == 5 {
+			reason = fmt.Sprintf("run: zero test cases executed — pytest collected nothing (exit 5) for `%s` (#104).", strings.Join(plan.Argv, " "))
+		}
+		res := blockedWithTail(combined, reason, "fix the failure above, then re-run `dfs-cli run`.")
+		res.Notice = fallbackReason
+		res.ImpactFallback = fallbackReason != ""
+		return appendCacheInvalidationErr(res, err)
+	}
+	if emptyReason := runEvidence(results); emptyReason != "" {
+		err := persistFailureCache(gitDir, initialTree, nil)
+		res := blockedWithTail(combined, fmt.Sprintf("run: zero test cases executed — %s.", emptyReason), "point the target at real tests; an empty run is not a pass.")
+		res.Notice = fallbackReason
+		res.ImpactFallback = fallbackReason != ""
+		return appendCacheInvalidationErr(res, err)
+	}
+	finalTree, ok := git.WorktreeTreeHash(root)
+	if !ok {
+		return blockedWithTail(combined, "run: cannot compute the worktree tree hash.", "check that `git add -A` / `git write-tree` work in this repo.")
+	}
+	if finalTree != initialTree {
+		return changedTreeResult(combined, "run: worktree changed while tests were running; no new receipt was issued.",
+			"stop concurrent edits or tracked output writes, then re-run `dfs-cli run`.")
+	}
+	record, recFail := recordPassWithProvenance(root, initialTree, "all", "", combined, nowUTC(), receipt.ProvenanceExecuted, initialTree, nil)
+	if recFail != nil {
+		return *recFail
+	}
+	if fingerprint != "" {
+		savePythonImpactBaselineAfterFull(ctx, root, gitDir, initialTree, fingerprint, record.VerifiedAt, options.Version, maxFullEntriesForConfig(cfg), saveBaseline)
+	}
+	return Result{
+		ExitCode:       0,
+		Kind:           KindVerified,
+		Tail:           combined,
+		Scope:          "all",
+		TreeHash:       initialTree,
+		Notice:         fallbackReason,
+		ImpactFallback: fallbackReason != "",
+		Source:         receipt.ProvenanceExecuted,
+		BaselineTree:   initialTree,
+	}
+}
+
+func runPythonImpactAndCache(ctx context.Context, root string, cfg config.Config, plan testplan.Plan, initialTree string, timeout time.Duration, deadline time.Time, invocations []invocation, options Options) (Result, bool) {
+	if ctx.Err() != nil {
+		return blocked("run: canceled; no new receipt was issued.", "re-run `dfs-cli run` when ready."), true
+	}
+	gitDir, ok := git.Dir(root)
+	if !ok {
+		return Result{}, false
+	}
+	pyOK, mismatch := resolvePythonImpactAdapter(root, cfg)
+	if mismatch != "" {
+		if cfg.Impact.Enabled {
+			return runPythonFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, "", mismatch, false, timeout, deadline, invocations, options), true
+		}
+		return Result{}, false
+	}
+	if !pyOK {
+		return Result{}, false
+	}
+	// Check canonical command eligibility BEFORE cache lookup or writing FullEntries.
+	if eligible, reason := engine.PythonCommandAllowlisted(plan.Argv); !eligible {
+		return runPythonFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, "", reason, false, timeout, deadline, invocations, options), true
+	}
+	fingerprint, fpOK := pythonImpactFingerprint(ctx, root, initialTree, cfg, plan.Argv, deadline)
+	if ctx.Err() != nil {
+		return blocked("run: canceled; no new receipt was issued.", "re-run `dfs-cli run` when ready."), true
+	}
+	if !fpOK {
+		if cfg.Impact.Enabled {
+			return runPythonFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, "", "cannot probe Python/pytest toolchain inputs", false, timeout, deadline, invocations, options), true
+		}
+		return Result{}, false
+	}
+	isCI := reuse.DisabledByCI(os.Environ())
+	cacheState := loadUnitCacheStateWithTelemetry(gitDir, options.Version)
+
+	// 1. Multi-entry full-suite LRU hit (requires no pending failures or always_run, #116).
+	if !options.Fresh && !isCI && len(cacheState.LastFailedUnits) == 0 && (!cfg.Impact.Enabled || len(cfg.Impact.AlwaysRun) == 0) {
+		if ts, hit := reuse.LookupFullPass(cacheState, initialTree, fingerprint); hit {
+			currentTree, treeOK := git.WorktreeTreeHash(root)
+			if !treeOK {
+				return blockedWithTail("", "run: cannot compute the worktree tree hash.", "check that `git add -A` / `git write-tree` work in this repo."), true
+			}
+			if currentTree == initialTree {
+				reuse.UpsertFullPass(&cacheState, initialTree, fingerprint, ts, maxFullEntriesForConfig(cfg))
+				_ = storage.SaveUnitCache(storage.UnitCachePath(gitDir), reuseToStorageUnitCache(cacheState))
+				if _, failure := recordPassWithProvenance(root, initialTree, "all", "", "", ts, receipt.ProvenanceReused, initialTree, nil); failure != nil {
+					return *failure, true
+				}
+				return Result{
+					ExitCode:     0,
+					Kind:         KindReused,
+					Scope:        "all",
+					TreeHash:     initialTree,
+					Source:       receipt.ProvenanceReused,
+					BaselineTree: initialTree,
+				}, true
+			}
+		}
+	}
+
+	if !cfg.Impact.Enabled {
+		reason := ""
+		if options.Fresh {
+			reason = "fresh run bypasses cache"
+		} else if isCI {
+			reason = "CI environment disables cache"
+		}
+		return runPythonFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, fingerprint, reason, false, timeout, deadline, invocations, options), true
+	}
+	if options.Fresh {
+		return runPythonFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, fingerprint, "fresh run bypasses impact selection", true, timeout, deadline, invocations, options), true
+	}
+	if isCI {
+		return runPythonFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, fingerprint, "CI environment disables impact selection", true, timeout, deadline, invocations, options), true
+	}
+
+	baselinePath := storage.ImpactBaselinePath(gitDir)
+	baseline, baseOK := storage.LoadImpactBaseline(baselinePath)
+	if !baseOK {
+		if isExistingRegularFile(baselinePath) {
+			recordRunEvent(gitDir, storage.CLIEventCorruptStateDiscarded, options.Version, storage.ImpactBaselineFileName+" unreadable or schema mismatch")
+		}
+		return runPythonFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, fingerprint, "missing or unreadable impact baseline", true, timeout, deadline, invocations, options), true
+	}
+	if baseline.Adapter != "pytest" {
+		return runPythonFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, fingerprint, "impact baseline adapter changed", true, timeout, deadline, invocations, options), true
+	}
+	if baseline.Fingerprint != fingerprint {
+		return runPythonFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, fingerprint, "impact baseline fingerprint changed", true, timeout, deadline, invocations, options), true
+	}
+	rawChanges, diffOK := git.DiffTreeStatus(root, baseline.Tree, initialTree)
+	if !diffOK {
+		return runPythonFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, fingerprint, "cannot diff impact baseline tree against worktree", true, timeout, deadline, invocations, options), true
+	}
+	if len(rawChanges) == 0 {
+		return runPythonFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, fingerprint, "no changed paths since baseline", true, timeout, deadline, invocations, options), true
+	}
+	blobs, blobsOK := git.TreeBlobHashes(root, initialTree)
+	if !blobsOK {
+		return runPythonFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, fingerprint, "cannot read worktree blob hashes", true, timeout, deadline, invocations, options), true
+	}
+	sources, readErr, readOK := readPythonSources(root, blobs)
+	if !readOK {
+		return runPythonFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, fingerprint, readErr, true, timeout, deadline, invocations, options), true
+	}
+	newSnap, snapErr, snapOK := testplan.BuildPythonGraphSnapshot(sources)
+	if !snapOK {
+		return runPythonFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, fingerprint, snapErr, true, timeout, deadline, invocations, options), true
+	}
+	changes := make([]testplan.TreeChange, len(rawChanges))
+	for i, c := range rawChanges {
+		changes[i] = testplan.TreeChange{Status: c.Status, Path: c.Path}
+	}
+	oldSnap := baselineToPythonSnapshot(baseline)
+	decision := testplan.SelectPythonImpact(testplan.PythonImpactInput{
+		Changes:          changes,
+		ChangeOK:         true,
+		OldGraph:         &oldSnap,
+		NewGraph:         &newSnap,
+		SharedPaths:      append([]string(nil), cfg.Scopes.SharedPaths...),
+		Triggers:         triggerRulesFromConfig(cfg.Impact.Triggers),
+		AlwaysRun:        append([]string(nil), cfg.Impact.AlwaysRun...),
+		LastFailedUnits:  append([]string(nil), cacheState.LastFailedUnits...),
+		MaxAffectedRatio: cfg.Impact.MaxAffectedRatio,
+	})
+	if decision.Fallback {
+		return runPythonFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, fingerprint, decision.FallbackReason, true, timeout, deadline, invocations, options), true
+	}
+
+	failedSet := make(map[string]bool, len(cacheState.LastFailedUnits))
+	for _, id := range cacheState.LastFailedUnits {
+		failedSet[id] = true
+	}
+	reusedIDs := make([]string, 0)
+	toRunUnits := make([]testplan.SelectedUnit, 0, len(decision.Units))
+	toRunIDs := make([]string, 0, len(decision.Units))
+	unitHashes := make(map[string]string, len(decision.Units))
+
+	for _, unit := range decision.Units {
+		hash := pythonUnitHash(unit, plan.Argv, initialTree, newSnap, blobs)
+		unitHashes[unit.ID] = hash
+		if unit.Cacheable && !failedSet[unit.ID] {
+			if _, hit := reuse.LookupUnitPass(cacheState, unit.ID, baseline.Tree, fingerprint, hash, unit.Cacheable); hit {
+				reusedIDs = append(reusedIDs, unit.ID)
+				continue
+			}
+		}
+		toRunUnits = append(toRunUnits, unit)
+		toRunIDs = append(toRunIDs, unit.ID)
+	}
+
+	scopeLabel := fmt.Sprintf("impact:%d/%d", len(decision.Units), decision.TotalTestable)
+	if len(toRunUnits) == 0 {
+		finalTree, treeOK := git.WorktreeTreeHash(root)
+		if !treeOK {
+			return blockedWithTail("", "run: cannot compute the worktree tree hash.", "check that `git add -A` / `git write-tree` work in this repo."), true
+		}
+		if finalTree != initialTree {
+			return changedTreeResult("", "run: worktree changed during cache check; no new receipt was issued.",
+				"stop concurrent edits or tracked output writes, then re-run `dfs-cli run`."), true
+		}
+		summary := &receipt.ImpactSummary{
+			Ran:      0,
+			Reused:   len(reusedIDs),
+			Total:    decision.TotalTestable,
+			Units:    reusedIDs,
+			Triggers: decision.MatchedTriggers,
+		}
+		if _, failure := recordPassWithProvenance(root, initialTree, scopeLabel, "", "", nowUTC(), receipt.ProvenanceReused, baseline.Tree, summary); failure != nil {
+			return *failure, true
+		}
+		return Result{
+			ExitCode:      0,
+			Kind:          KindReused,
+			Scope:         scopeLabel,
+			TreeHash:      initialTree,
+			Source:        receipt.ProvenanceReused,
+			BaselineTree:  baseline.Tree,
+			ImpactSummary: summary,
+		}, true
+	}
+
+	tmpFile, err := os.CreateTemp(gitDir, pythonReportTempPattern)
+	if err != nil {
+		return runPythonFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, fingerprint, "cannot create ephemeral JUnit XML report file", true, timeout, deadline, invocations, options), true
+	}
+	reportPath := tmpFile.Name()
+	_ = tmpFile.Close()
+	defer os.Remove(reportPath)
+
+	argv := append(append([]string(nil), plan.Argv...), "--junitxml="+reportPath)
+	argv = append(argv, toRunIDs...)
+	if argvByteLen(argv) > maxNodeArgvBytes {
+		return runPythonFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, fingerprint, "impact run command exceeds 16 KiB argv limit", true, timeout, deadline, invocations, options), true
+	}
+
+	reqTimeout := time.Duration(0)
+	if timeout > 0 {
+		rem := time.Until(deadline)
+		if rem <= 0 {
+			invErr := persistFailureCache(gitDir, initialTree, toRunIDs)
+			return appendCacheInvalidationErr(timeoutBlocked("", timeout, nil), invErr), true
+		}
+		reqTimeout = rem
+	}
+	proc, startErr := process.Run(ctx, withHeartbeat(process.Request{
+		Argv: argv, Dir: root, Env: engine.SpawnEnv(root, argv, os.Environ()), Timeout: reqTimeout,
+	}, options, argv))
+	if startErr != nil {
+		invErr := persistFailureCache(gitDir, initialTree, toRunIDs)
+		return appendCacheInvalidationErr(blocked("run: could not start pytest — "+startErr.Error(), "check your local pytest runner and re-run `dfs-cli run`."), invErr), true
+	}
+	if proc.Outcome == process.OutcomeTimedOut {
+		invErr := persistFailureCache(gitDir, initialTree, toRunIDs)
+		return appendCacheInvalidationErr(timeoutBlocked(resultOutput(proc), timeout, proc.CleanupError), invErr), true
+	}
+	if proc.Outcome == process.OutcomeCanceled {
+		invErr := persistFailureCache(gitDir, initialTree, toRunIDs)
+		reason := "run: canceled; no new receipt was issued."
+		if proc.CleanupError != nil {
+			reason += " Process-tree cleanup incomplete: " + proc.CleanupError.Error() + "."
+		}
+		return appendCacheInvalidationErr(blockedWithTail(resultOutput(proc), reason, "re-run `dfs-cli run` when ready."), invErr), true
+	}
+	if proc.CleanupError != nil {
+		invErr := persistFailureCache(gitDir, initialTree, toRunIDs)
+		return appendCacheInvalidationErr(blockedWithTail(resultOutput(proc), "run: process-tree cleanup incomplete — "+proc.CleanupError.Error()+".",
+			"check for leftover test processes, then re-run `dfs-cli run`."), invErr), true
+	}
+
+	tail := resultOutput(proc)
+	if proc.ExitCode != 0 {
+		failedIDs := failedPythonUnitsFromReport(root, reportPath, toRunIDs)
+		invErr := persistFailureCache(gitDir, initialTree, failedIDs)
+		reason := fmt.Sprintf("run: impact test failed in %s (exit %d).", strings.Join(failedIDs, ", "), proc.ExitCode)
+		if proc.ExitCode == 5 {
+			reason = fmt.Sprintf("run: zero test cases executed — pytest collected nothing (exit 5) for %s (#104).", strings.Join(toRunIDs, ", "))
+		}
+		return appendCacheInvalidationErr(blockedWithTail(tail, reason, "fix the failure above, then re-run `dfs-cli run`."), invErr), true
+	}
+
+	rawReport, reportOK := readBoundedReport(reportPath)
+	if !reportOK {
+		invErr := persistFailureCache(gitDir, initialTree, toRunIDs)
+		return appendCacheInvalidationErr(blockedWithTail(tail, "run: zero test cases executed — missing or unreadable pytest JUnit XML report (#104).",
+			"ensure pytest supports --junitxml and writes a readable report."), invErr), true
+	}
+	ev, parseOK := engine.ParsePytestJUnitXML(rawReport)
+	if !parseOK || !ev.Success || ev.TotalPassed <= 0 {
+		invErr := persistFailureCache(gitDir, initialTree, toRunIDs)
+		return appendCacheInvalidationErr(blockedWithTail(tail, "run: zero test cases executed — invalid or empty pytest JUnit XML report (#104).",
+			"add real tests and verify pytest emits positive pass counts."), invErr), true
+	}
+
+	passedCounts := make(map[string]int, len(toRunIDs))
+	passedSet := make(map[string]bool, len(toRunIDs))
+	for _, id := range toRunIDs {
+		f, exists := matchPythonFileEvidence(root, ev, id)
+		if !exists || !f.OK || f.Failed > 0 || f.Passed <= 0 {
+			invErr := persistFailureCache(gitDir, initialTree, []string{id})
+			return appendCacheInvalidationErr(blockedWithTail(tail, fmt.Sprintf("run: zero test cases executed in selected test file %s (#104).", id),
+				"add real tests or remove the empty file from impact triggers/always_run."), invErr), true
+		}
+		passedCounts[id] = f.Passed
+		passedSet[id] = true
+	}
+
+	finalTree, treeOK := git.WorktreeTreeHash(root)
+	if !treeOK {
+		return blockedWithTail(tail, "run: cannot compute the worktree tree hash.", "check that `git add -A` / `git write-tree` work in this repo."), true
+	}
+	if finalTree != initialTree {
+		return changedTreeResult(tail, "run: worktree changed while tests were running; no new receipt was issued.",
+			"stop concurrent edits or tracked output writes, then re-run `dfs-cli run`."), true
+	}
+
+	source := receipt.ProvenanceExecuted
+	if len(reusedIDs) > 0 {
+		source = receipt.ProvenanceMixed
+	}
+	allUnits := append(append([]string(nil), reusedIDs...), toRunIDs...)
+	summary := &receipt.ImpactSummary{
+		Ran:      len(toRunIDs),
+		Reused:   len(reusedIDs),
+		Total:    decision.TotalTestable,
+		Units:    allUnits,
+		Triggers: decision.MatchedTriggers,
+	}
+	verifiedAt := nowUTC()
+	if _, failure := recordPassWithProvenance(root, initialTree, scopeLabel, "", tail, verifiedAt, source, baseline.Tree, summary); failure != nil {
+		return *failure, true
+	}
+	unitPasses := make(map[string]reuse.UnitProof, len(toRunUnits))
+	for _, unit := range toRunUnits {
+		if unit.Cacheable {
+			unitPasses[unit.ID] = reuse.UnitProof{
+				BaselineTree: baseline.Tree,
+				Fingerprint:  fingerprint,
+				UnitHash:     unitHashes[unit.ID],
+				PassedCount:  passedCounts[unit.ID],
+				VerifiedAt:   verifiedAt,
+			}
+		}
+	}
+	if len(unitPasses) > 0 {
+		reuse.RecordUnitPasses(&cacheState, unitPasses)
+	}
+	clearPassedFromLastFailed(&cacheState, passedSet)
+	_ = storage.SaveUnitCache(storage.UnitCachePath(gitDir), reuseToStorageUnitCache(cacheState))
+
+	return Result{
+		ExitCode:      0,
+		Kind:          KindVerified,
+		Tail:          tail,
+		Scope:         scopeLabel,
+		TreeHash:      initialTree,
+		Source:        source,
+		BaselineTree:  baseline.Tree,
+		ImpactSummary: summary,
+	}, true
+}

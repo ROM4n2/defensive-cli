@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Python `pytest` static-graph impact selection and cache (ADR-0007 Phase 2, #123):** adds static-graph impact selection via the approved `grove` Python AST parser with ancestor `conftest.py` BFS tracking and fail-closed fallback on dynamic imports, syntax errors, or unowned `.py` files; stdlib `encoding/xml` JUnit XML positive per-file evidence (blocking missing XML, exit 5, and skipped-only runs); `dfs-cli-python-env-policy-v2` environment fingerprinting (`PYTHONPATH`, `VIRTUAL_ENV`, and Python toolchain/env keys); full-tree LRU and input-bound `UnitProof` caching (`always_run` and `last_failed_units` bypass full-cache hits); and cross-platform stubbed E2E contract tests.
+
 ## v5.1.0 (2026-12-25)
 
 ### Added
