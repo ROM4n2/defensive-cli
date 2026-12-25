@@ -64,16 +64,16 @@ decision-makers: defensive-cli maintainers
 
 ### 决策 4：可信增量缓存的环境变量指纹、前置红线与失效契约
 - **Option 4A（采用）**：**混合严格策略 + `#103`/`#104` 硬失效 + Azure TIA 失败必重跑 + `<git-dir>/` 有界存储**：
-  - **默认 fail-closed 环境指纹**：缓存键由 `GOOS/GOARCH`、Go 与 `compile` 二进制文件身份、`go.mod`/`go.sum`/local replace 清单、有效 argv，以及**仅剔除极小审定终端/UI 噪声表**（`PWD`, `OLDPWD`, `SHLVL`, `TERM`, `TERM_PROGRAM`, `TERM_PROGRAM_VERSION`, `WT_SESSION`, `WT_PROFILE_ID`, `COLORTERM`, `LINES`, `COLUMNS`, `PS1`, `_`）后的**全部其余环境变量**组成。任何未声明测试开关（如 `#103` 复现开关）、`DFS_*`、`GO*`、`CGO*`、`CI` 变动均立即失配。
-  - **可选 Nx 风格显式白名单**：仅当仓库在 `[tests.cache]` 显式声明 `env_keys = [...]` 时，才按白名单计算环境指纹，且强制保留不可排除的工具链与 CI 键集合（`GO*`, `CGO*`, `CC`, `CXX`, `CI`, `GITHUB_ACTIONS`, `TF_BUILD`, `BUILD_BUILDID`）。
+  - **默认 fail-closed 环境指纹**：缓存键由 `GOOS/GOARCH`、Go 与 `compile` 二进制文件身份、`go.mod`/`go.sum`/local replace 清单、有效 argv，以及**全部环境变量**组成，默认不剔除任何终端/UI 变量。真实反例：测试读取 `TERM`，从 `xterm` 切换为 `dumb` 后原策略错误复用通过结果而实际测试失败。故撤销隐式噪声过滤，改用版本化指纹域，旧基线及缓存键失配并重建。任何测试开关或环境变量变动均默认失配。
+  - **可选 Nx 风格显式白名单**：仅当仓库审阅自身测试与子进程的环境输入，在 `[tests.cache]` 显式声明 `env_keys = [...]` 时，才按白名单计算环境指纹（遗漏实际输入会导致错误复用；无声明最安全），且强制保留不可排除的工具链与 CI 键集合（`GO*`, `CGO*`, `CC`, `CXX`, `CI`, `GITHUB_ACTIONS`, `TF_BUILD`, `BUILD_BUILDID`）。
   - **失效与失败记忆**：遵守 `#103`（同树/单元失败、超时、取消立即作废对应缓存）与 `#104`（零用例永不写入缓存、永不签发回执）；记录 `last_failed_units`，确保上次失败的包在下一次选测时**无条件必跑**且不可命中缓存。
   - **有界持久化**：所有缓存与基线快照严格保存在 `<git-dir>/`（`dfs-impact-baseline.json` 与 `dfs-unit-cache.json`），经 `internal/fsio` 原子替换；单文件硬上限 `2 MiB`，同树全量缓存有界 LRU（默认 8 条）；遇文件损坏、超限、schema 不匹配或校验失败一律静默丢弃并 fail-closed 回退全量。
-  - **Pros**：根治 `#103` 式环境变量假绿，同时消除跨终端会话噪声导致的无效失配；失败必重跑与有界容量兼顾可靠性和磁盘安全。
-  - **Cons**：若用户在审定噪声表之外存在高频变动的无害壳变量，默认模式下可能仍需通过 `[tests.cache] env_keys` 显式收窄。
+  - **Pros**：默认阻断环境变量变化造成的错误复用；显式且完整的环境白名单仍可消除经仓库审阅的终端噪声；失败必重跑与有界容量兼顾可靠性和磁盘安全。
+  - **Cons**：默认完整指纹可能因无害终端变量变化而降低命中率；仅在仓库确实审阅了测试环境依赖的情况下，才通过 `[tests.cache] env_keys` 显式收窄。
 - **Option 4B（弃用）**：效仿 Nx 默认仅哈希 `GO*` + 用户手动配置的 `env_keys`，忽略其余全部环境变量。
   - **Pros**：默认命中率最高。
   - **Cons**：任何读取未声明环境变量的测试（正是 `#103` 的复现路径）都会命中旧缓存造成假绿，违背 fail-closed 原则。
-- **Option 4C（弃用）**：保留 `reuse.go` 对完整 `os.Environ()` 零过滤哈希。
+- **Option 4C（缺少显式白名单，故不单独采用）**：保留 `reuse.go` 对完整 `os.Environ()` 零过滤哈希。
   - **Pros**：实现零改动。
   - **Cons**：新开终端或切换 Agent 会话几乎必然失配，使多条目同树全量缓存收益大打折扣。
 
@@ -93,7 +93,7 @@ decision-makers: defensive-cli maintainers
 
 - **Positive**：
   - 日常修改 Go 生产代码从全量回归压至受影响包 + 显式 E2E 触发边，兼顾秒级反馈与可信 Stop 回执；
-  - 切回已验证树/分支可通过多条目同树全量缓存秒级复用，且不再被终端会话噪声反复击穿；
+  - 切回已验证树/分支可在输入一致时通过多条目同树全量缓存复用；只有经审阅的显式环境白名单才允许忽略无关终端变量；
   - 预留 `ImpactAdapter` 与 `SelectedUnit.SubTests` 接缝，未来扩充 Vitest/Jest 或函数级选测无须推倒重来；
   - 通过 `dfs-cli receipt` 渐进式披露完整证据，保持常规输出简洁、审计链条完整。
 - **Negative & Mitigations**：
@@ -102,7 +102,7 @@ decision-makers: defensive-cli maintainers
   - `dfs-state.json` 增加可选溯源字段（**缓解**：严格保持 `schema_version = "1"` 向后兼容，缺省字段按 `unknown` 处理，不破坏旧回执读取与 `v4.5.0`/`v5.0.x` 兼容边界）。
 - **Compliance Guardrails**：
   - `go test -count=1 ./tests/architecture`：守住四层单向依赖与用例隔离；
-  - 纯单测反例矩阵（`internal/testplan/impact_select_test.go`、`internal/reuse/cache_test.go`）：覆盖删除/重命名/新增文件、移除旧 import（验证 `old_graph ∪ new_graph`）、`EmbedFiles`/`TestEmbedFiles`/`XTestEmbedFiles`、`testdata/`、`code vs testOnly`、`triggers` `cacheable=false`、`max_affected_ratio` 回退、`last_failed_units` 必重跑、审定噪声表 vs 非噪声环境开关（`#103` 反例）、`#104` 零用例禁缓存、`CI`/`--fresh`/`--acceptance` 强制绕过；
+  - 纯单测反例矩阵（`internal/testplan/impact_select_test.go`、`internal/reuse/cache_test.go`）：覆盖删除/重命名/新增文件、移除旧 import（验证 `old_graph ∪ new_graph`）、`EmbedFiles`/`TestEmbedFiles`/`XTestEmbedFiles`、`testdata/`、`code vs testOnly`、`triggers` `cacheable=false`、`max_affected_ratio` 回退、`last_failed_units` 必重跑、默认完整环境指纹、显式白名单复用与环境开关（`#103` 及 `TERM` 反例）、`#104` 零用例禁缓存、`CI`/`--fresh`/`--acceptance` 强制绕过；
   - 影子对照验收：在 `defensive-cli` 本仓启用前须做实测对照（真实改动下对比选测耗时、命中包集合与全量结果一致性，不得用未测假设替代实测数据）。
 
 ## 6. Four Known Defect Classes Pre-Check

@@ -113,6 +113,11 @@ func TestImpactCacheE2ELifecycleAndReceiptDisclosure(t *testing.T) {
 
 func TestImpactCacheE2EBranchSwitchNoiseFailureAndCorruptCache(t *testing.T) {
 	repo := seedImpactE2ERepo(t)
+	// This fixture's tested environment input is MY_TEST_SWITCH; opt into it
+	// explicitly instead of globally assuming terminal variables are noise.
+	writeFile(t, filepath.Join(repo, ".dfs.toml"), e2eImpactTOML+"\nenv_keys = [\"MY_TEST_SWITCH\"]\n")
+	runGit(t, repo, "add", ".dfs.toml")
+	runGit(t, repo, "commit", "-qm", "declare reviewed test environment inputs")
 	gitDir := strings.TrimSpace(runGit(t, repo, "rev-parse", "--absolute-git-dir").Stdout)
 
 	// Record baseline on tree1 (main).
@@ -138,7 +143,7 @@ func TestImpactCacheE2EBranchSwitchNoiseFailureAndCorruptCache(t *testing.T) {
 		t.Fatalf("expected multi-tree full cache hit across terminal noise:\n%s", reused.Stdout)
 	}
 
-	// Undeclared test env switch misses cache, fails, revokes receipt, records last_failed_units.
+	// Declared test env switch misses cache, fails, revokes receipt, records last_failed_units.
 	failed := runCLI(t, repo, 1, []string{"run"},
 		withUnset(unsetCIEnv()...),
 		withEnv(map[string]string{"WT_SESSION": "s9", "SHLVL": "12", "MY_TEST_SWITCH": "fail"}))

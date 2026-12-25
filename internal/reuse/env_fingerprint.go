@@ -6,24 +6,6 @@ import (
 	"strings"
 )
 
-// AuditedNoiseEnvKeys are terminal/session display variables that do not alter
-// test semantics. Every other environment variable stays in the default cache key.
-var AuditedNoiseEnvKeys = []string{
-	"PWD",
-	"OLDPWD",
-	"SHLVL",
-	"TERM",
-	"TERM_PROGRAM",
-	"TERM_PROGRAM_VERSION",
-	"WT_SESSION",
-	"WT_PROFILE_ID",
-	"COLORTERM",
-	"LINES",
-	"COLUMNS",
-	"PS1",
-	"_",
-}
-
 // MandatoryEnvKey reports whether an env key controls toolchain or CI behavior
 // and therefore can never be excluded by an explicit [tests.cache].env_keys allowlist.
 func MandatoryEnvKey(name string) bool {
@@ -39,28 +21,31 @@ func MandatoryEnvKey(name string) bool {
 	}
 }
 
-// NormalizeEnv filters env using the explicit allowlist when non-empty, or the
-// audited terminal-noise denylist when empty.
+// NormalizeEnv filters env using the explicit allowlist when non-empty, or
+// preserves every environment entry when empty.
 func NormalizeEnv(env, allowlist []string) []string {
 	return NormalizeEnvWithMode(env, allowlist, len(allowlist) > 0)
 }
 
-// NormalizeEnvWithMode distinguishes omitted env_keys (denylist mode) from an
+// NormalizeEnvWithMode distinguishes omitted env_keys (full environment) from an
 // explicit empty env_keys = [] (allowlist mode keeping only mandatory keys).
 func NormalizeEnvWithMode(env, allowlist []string, allowlistSet bool) []string {
 	return normalizeEnvForOS(env, allowlist, allowlistSet, runtime.GOOS == "windows")
 }
 
 func normalizeEnvForOS(env, allowlist []string, allowlistSet, caseInsensitive bool) []string {
+	if !allowlistSet {
+		// Even terminal/display variables may control real test behavior.
+		// Preserve every entry (including Windows drive-directory entries).
+		out := append([]string(nil), env...)
+		sort.Strings(out)
+		return out
+	}
 	normKey := func(name string) string {
 		if caseInsensitive {
 			return strings.ToUpper(name)
 		}
 		return name
-	}
-	noiseSet := make(map[string]bool, len(AuditedNoiseEnvKeys))
-	for _, key := range AuditedNoiseEnvKeys {
-		noiseSet[normKey(key)] = true
 	}
 	allowSet := make(map[string]bool, len(allowlist))
 	for _, key := range allowlist {
@@ -72,13 +57,7 @@ func normalizeEnvForOS(env, allowlist []string, allowlistSet, caseInsensitive bo
 		if !found || name == "" {
 			continue
 		}
-		if allowlistSet {
-			if MandatoryEnvKey(name) || allowSet[normKey(name)] {
-				out = append(out, entry)
-			}
-			continue
-		}
-		if !noiseSet[normKey(name)] {
+		if MandatoryEnvKey(name) || allowSet[normKey(name)] {
 			out = append(out, entry)
 		}
 	}
@@ -89,5 +68,14 @@ func normalizeEnvForOS(env, allowlist []string, allowlistSet, caseInsensitive bo
 // FingerprintWithAllowlist computes the canonical toolchain/command/env fingerprint
 // using the single NormalizeEnvWithMode rule for both full-suite and unit caches.
 func FingerprintWithAllowlist(candidates []Candidate, tools any, env, allowlist []string, allowlistSet bool) string {
-	return Fingerprint(candidates, tools, NormalizeEnvWithMode(env, allowlist, allowlistSet))
+	// Version the policy domain, including explicit declarations. Old keys
+	// produced with the implicit terminal-noise filter cannot authorize reuse,
+	// even when the current environment happens to contain none of those keys.
+	policy := []any{"dfs-cli-go-env-policy-v2", "full"}
+	if allowlistSet {
+		keys := append([]string(nil), allowlist...)
+		sort.Strings(keys)
+		policy = []any{"dfs-cli-go-env-policy-v2", "allowlist", keys}
+	}
+	return Fingerprint(candidates, []any{policy, tools}, NormalizeEnvWithMode(env, allowlist, allowlistSet))
 }
