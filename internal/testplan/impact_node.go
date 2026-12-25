@@ -110,7 +110,7 @@ func SelectNodeImpact(input NodeImpactInput) ImpactDecision {
 		target string
 		reason string
 	}
-	triggerTargets := make([]triggerTarget, 0)
+	triggerTargetsList := make([]triggerTarget, 0)
 
 	for _, change := range input.Changes {
 		path, ok := safeNodeRelativePath(change.Path)
@@ -135,12 +135,8 @@ func SelectNodeImpact(input NodeImpactInput) ImpactDecision {
 				return impactFallback("trigger matched full suite: " + trig.Name)
 			}
 			matchedTriggers[trig.Name] = true
-			targets := trig.Targets
-			if len(targets) == 0 {
-				targets = trig.Packages
-			}
-			for _, t := range targets {
-				triggerTargets = append(triggerTargets, triggerTarget{target: t, reason: "trigger:" + trig.Name})
+			for _, t := range triggerTargets(trig) {
+				triggerTargetsList = append(triggerTargetsList, triggerTarget{target: t, reason: "trigger:" + trig.Name})
 			}
 		}
 	}
@@ -170,7 +166,7 @@ func SelectNodeImpact(input NodeImpactInput) ImpactDecision {
 		}
 		upsertNodeUnit(units, path, "related")
 	}
-	for _, tt := range triggerTargets {
+	for _, tt := range triggerTargetsList {
 		path, ok := safeNodeRelativePath(tt.target)
 		if !ok {
 			return impactFallback(fmt.Sprintf("%s target %q is not a valid relative path", tt.reason, tt.target))

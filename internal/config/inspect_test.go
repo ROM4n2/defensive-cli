@@ -185,4 +185,15 @@ func TestDetectNodeRunnerParityWithInspect(t *testing.T) {
 			}
 		})
 	}
+
+	// jest --runInBand stays ScriptMatched for inspect parity, but must NOT authorize
+	// impact/cache execution that omits --runInBand.
+	runInBand := DetectNodeRunner(inspectFixture(t, map[string]string{"package.json": `{"scripts":{"test":"jest --runInBand"},"devDependencies":{"jest":"^30.0.0"}}`}))
+	if !runInBand.ScriptMatched || runInBand.CanonicalImpactScript {
+		t.Fatalf("jest --runInBand = %+v, want ScriptMatched=true CanonicalImpactScript=false", runInBand)
+	}
+	jestCI := DetectNodeRunner(inspectFixture(t, map[string]string{"package.json": `{"scripts":{"test":"jest --ci"},"devDependencies":{"jest":"^30.0.0"}}`}))
+	if !jestCI.ScriptMatched || !jestCI.CanonicalImpactScript {
+		t.Fatalf("jest --ci = %+v, want ScriptMatched=true CanonicalImpactScript=true", jestCI)
+	}
 }

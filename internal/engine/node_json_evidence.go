@@ -100,7 +100,7 @@ func ParseNodeJSONReport(raw []byte) (NodeJSONEvidence, bool) {
 				}
 			}
 		}
-		fileOK := status == "passed" && failed == 0
+		fileOK := (status == "passed" || status == "focused") && failed == 0
 		if !fileOK {
 			allFilesOK = false
 		}
@@ -212,13 +212,24 @@ func NodeCommandAllowlisted(argv []string, adapter string, scriptMatched bool) (
 		if len(rest) == 0 {
 			return false, "empty node invocation"
 		}
-		entryBase := baseLowerNoExt(rest[0])
-		if !strings.Contains(entryBase, adapter) {
-			return false, "node script does not identify " + adapter + " runner"
+		scriptPath := strings.ReplaceAll(strings.TrimSpace(rest[0]), "\\", "/")
+		for strings.HasPrefix(scriptPath, "./") {
+			scriptPath = scriptPath[2:]
+		}
+		for _, seg := range strings.Split(scriptPath, "/") {
+			if seg == ".." {
+				return false, "node script path must not traverse parent directories"
+			}
+		}
+		if !strings.HasPrefix(scriptPath, "node_modules/") && !strings.Contains(scriptPath, "/node_modules/") {
+			return false, "node script must live under node_modules/ for canonical " + adapter + " impact/cache"
+		}
+		if baseLowerNoExt(scriptPath) != adapter {
+			return false, "node script basename must match " + adapter + " runner"
 		}
 		return canonicalDirectRunnerArgs(rest[1:], adapter)
 	default:
-		if head == adapter || strings.HasSuffix(head, "/"+adapter) {
+		if head == adapter {
 			return canonicalDirectRunnerArgs(rest, adapter)
 		}
 		return false, "command is not a canonical " + adapter + " full-suite entry"

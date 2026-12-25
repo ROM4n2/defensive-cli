@@ -90,6 +90,47 @@ func TestParseNodeJSONReport(t *testing.T) {
 		}
 	})
 
+	t.Run("jest-focused-with-pass-and-all-skipped", func(t *testing.T) {
+		focusedPass := []byte(`{
+			"success": true,
+			"numPassedTests": 3,
+			"numFailedTests": 0,
+			"numFailedTestSuites": 0,
+			"testResults": [
+				{
+					"name": "src/math.test.js",
+					"status": "focused",
+					"assertionResults": [
+						{"status": "passed"},
+						{"status": "passed"},
+						{"status": "passed"},
+						{"status": "pending"}
+					]
+				}
+			]
+		}`)
+		ev, ok := ParseNodeJSONReport(focusedPass)
+		if !ok || !ev.Success || ev.TotalPassed != 3 || !ev.Files["src/math.test.js"].OK || ev.Files["src/math.test.js"].Passed != 3 {
+			t.Fatalf("expected Jest focused status with passing tests to succeed: ok=%v ev=%+v", ok, ev)
+		}
+		focusedAllSkip := []byte(`{
+			"success": true,
+			"numPassedTests": 0,
+			"numFailedTests": 0,
+			"testResults": [
+				{
+					"name": "src/skip.test.js",
+					"status": "focused",
+					"assertionResults": [{"status": "pending"}]
+				}
+			]
+		}`)
+		evSkip, okSkip := ParseNodeJSONReport(focusedAllSkip)
+		if !okSkip || evSkip.TotalPassed != 0 || evSkip.Files["src/skip.test.js"].Passed != 0 {
+			t.Fatalf("focused file with 0 passed must still report 0 passed for #104 block: ok=%v ev=%+v", okSkip, evSkip)
+		}
+	})
+
 	t.Run("malformed-and-incomplete-reports-fail-closed", func(t *testing.T) {
 		for _, raw := range [][]byte{
 			nil,
@@ -111,6 +152,9 @@ func TestParseNodeJSONReport(t *testing.T) {
 }
 
 func TestEmptyRunReasonCoversDirectVitestAndJest(t *testing.T) {
+	if got := For([]string{"npm.cmd", "test"}); got != "node" {
+		t.Fatalf("For(npm.cmd) = %q, want node", got)
+	}
 	if reason := EmptyRunReason("vitest", "No test files found"); reason == "" {
 		t.Fatal("expected non-empty reason for direct vitest zero tests")
 	}
@@ -158,6 +202,10 @@ func TestNodeImpactCommandEligible(t *testing.T) {
 	rejectCases := [][]string{
 		{},
 		{"npm", "run", "test:integration"},
+		{"node", "scripts/run-vitest-smoke.js", "run"},
+		{"node", "tools/jest-subset.mjs"},
+		{"node", "scripts/vitest.js", "run"},
+		{"node", "node_modules/../scripts/vitest.js", "run"},
 		{"vitest", "run", "--config", "vitest.e2e.ts"},
 		{"vitest", "run", "--project", "unit"},
 		{"vitest", "run", "--passWithNoTests"},

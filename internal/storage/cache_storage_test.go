@@ -113,6 +113,10 @@ func TestImpactBaselineMultiLangValidation(t *testing.T) {
 			rec:  ImpactBaselineRecord{Schema: ImpactBaselineSchema, Adapter: "jest", Tree: strings.Repeat("c", 40), TotalTestable: 0, TestFiles: []string{"a.test.js"}},
 		},
 		{
+			name: "jest-count-mismatch",
+			rec:  ImpactBaselineRecord{Schema: ImpactBaselineSchema, Adapter: "jest", Tree: strings.Repeat("c", 40), TotalTestable: 2, TestFiles: []string{"a.test.js"}},
+		},
+		{
 			name: "vitest-blank-test-file",
 			rec:  ImpactBaselineRecord{Schema: ImpactBaselineSchema, Adapter: "vitest", Tree: strings.Repeat("c", 40), TotalTestable: 1, TestFiles: []string{""}},
 		},

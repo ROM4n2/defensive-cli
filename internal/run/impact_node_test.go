@@ -8,11 +8,14 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ROM4n2/defensive-cli/internal/config"
 	"github.com/ROM4n2/defensive-cli/internal/receipt"
 	"github.com/ROM4n2/defensive-cli/internal/storage"
 )
 
 const stubVitestNodeESM = `
+import path from "node:path";
+
 export async function createVitest(mode, opts) {
   if (mode !== "test") throw new Error("expected mode 'test', got " + mode);
   if (!opts || opts.watch !== false || opts.run !== true) {
@@ -21,18 +24,31 @@ export async function createVitest(mode, opts) {
   if (Object.prototype.hasOwnProperty.call(opts, "changed")) {
     throw new Error("must not pass --changed / opts.changed");
   }
-  const all = ["src/a.test.ts", "src/b.test.ts", "src/c.test.ts", "src/d.test.ts"];
+  if (process.env.VITEST !== "true" || process.env.TEST !== "true") {
+    throw new Error("expected VITEST=true and TEST=true during createVitest probe");
+  }
+  const cwd = process.cwd();
+  const customRoot = process.env.STUB_VITEST_ROOT ? path.join(cwd, process.env.STUB_VITEST_ROOT) : cwd;
+  const all = process.env.STUB_VITEST_ROOT
+    ? ["web/src/a.test.ts", "web/src/b.test.ts", "web/src/c.test.ts", "web/src/d.test.ts"]
+    : ["src/a.test.ts", "src/b.test.ts", "src/c.test.ts", "src/d.test.ts"];
   return {
     async getRelevantTestSpecifications() {
       if (!opts.related || opts.related.length === 0) {
-        return all.map((f) => ({ moduleId: f }));
+        return all.map((f) => ({ moduleId: path.join(cwd, f) }));
       }
       const out = [];
       for (const c of opts.related) {
-        const norm = String(c).replace(/\\/g, "/");
-        if (norm === "src/a.ts") out.push({ moduleId: "src/a.test.ts" });
-        if (norm === "src/b.ts") out.push({ moduleId: "src/b.test.ts" });
-        if (norm === "src/concurrent.ts") out.push({ moduleId: "src/c.test.ts" });
+        if (!path.isAbsolute(c)) {
+          throw new Error("expected absolute opts.related entry, got " + c);
+        }
+        // Mirror real Vitest resolveConfig.ts: resolve(resolved.root, file)
+        const resolved = path.resolve(customRoot, c);
+        const norm = path.relative(cwd, resolved).replace(/\\/g, "/");
+        if (norm === "src/a.ts") out.push({ moduleId: path.join(cwd, "src/a.test.ts") });
+        if (norm === "src/b.ts") out.push({ moduleId: path.join(cwd, "src/b.test.ts") });
+        if (norm === "src/concurrent.ts") out.push({ moduleId: path.join(cwd, "src/c.test.ts") });
+        if (norm === "web/src/b.ts") out.push({ moduleId: path.join(cwd, "web/src/b.test.ts") });
       }
       return out;
     },
@@ -172,7 +188,7 @@ func initNodeImpactRepo(t *testing.T, tomlBody, pkgJSON string) string {
 		"src/c.test.ts":                     "// test c\n",
 		"src/d.ts":                          "export const d = 4;\n",
 		"src/d.test.ts":                     "// test d\n",
-		"node_modules/vitest/package.json":  `{"name":"vitest","version":"2.1.4","bin":{"vitest":"./vitest.js"},"exports":{"./node":{"types":"./dist/node.d.ts","default":"./dist/node.js"}}}`,
+		"node_modules/vitest/package.json":  `{"name":"vitest","version":"3.2.4","bin":{"vitest":"./vitest.js"},"exports":{"./node":{"types":"./dist/node.d.ts","default":"./dist/node.js"}}}`,
 		"node_modules/vitest/vitest.js":     stubVitestJS,
 		"node_modules/vitest/dist/node.js":  stubVitestNodeESM,
 	}
@@ -455,5 +471,35 @@ func TestNodeImpactMixedRepoAdaptersAndDisqualifiedCaching(t *testing.T) {
 	}
 	if uc, ok := storage.LoadUnitCache(storage.UnitCachePath(impactGitDir(t, zeroRepo))); ok && len(uc.FullEntries) > 0 {
 		t.Fatalf("zero-test full run must not write FullEntries: %+v", uc.FullEntries)
+	}
+	t.Setenv("STUB_NODE_MODE", "")
+
+	// 7. jest --runInBand via npm test must NOT enter impact/cache (would drop --runInBand).
+	runInBandPkg := `{"name":"fixture","scripts":{"test":"jest --runInBand"},"devDependencies":{"jest":"^30.0.0"}}`
+	runInBandTOML := strings.Replace(nodeVitestTOML, `["node", "node_modules/vitest/vitest.js", "run"]`, `["npm", "test", "--silent"]`, 1)
+	ribRepo := initNodeImpactRepo(t, runInBandTOML, runInBandPkg)
+	cfg, cfgErr := config.Load(ribRepo)
+	if cfgErr != nil {
+		t.Fatal(cfgErr)
+	}
+	if adapter, canonical, mismatch := resolveNodeImpactAdapter(ribRepo, cfg); adapter != "jest" || canonical || mismatch != "" {
+		t.Fatalf("jest --runInBand adapter resolution = adapter=%q canonical=%v mismatch=%q", adapter, canonical, mismatch)
+	}
+	_ = Run(Options{ExplicitCwd: ribRepo})
+	if uc, ok := storage.LoadUnitCache(storage.UnitCachePath(impactGitDir(t, ribRepo))); ok && len(uc.FullEntries) > 0 {
+		t.Fatalf("jest --runInBand repo must never write FullEntries: %+v", uc.FullEntries)
+	}
+
+	// 8. Vitest custom root (root: "./web"): absolute opts.related resolves web/src/b.ts -> web/src/b.test.ts.
+	t.Setenv("STUB_VITEST_ROOT", "web")
+	webRepo := initNodeImpactRepo(t, nodeVitestTOML, nodeVitestPkgJSON)
+	scopedWrite(t, webRepo, "web/src/b.ts", "export const wb = 1;\n")
+	if cold := Run(Options{ExplicitCwd: webRepo}); cold.ExitCode != 0 {
+		t.Fatalf("custom root cold run failed: %+v", cold)
+	}
+	scopedWrite(t, webRepo, "web/src/b.ts", "export const wb = 2;\n")
+	imp := Run(Options{ExplicitCwd: webRepo})
+	if imp.ExitCode != 0 || imp.Scope != "impact:1/4" {
+		t.Fatalf("custom root Vitest impact failed (opts.related must be absolute): %+v", imp)
 	}
 }

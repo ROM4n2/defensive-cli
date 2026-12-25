@@ -8,14 +8,15 @@ import (
 
 // NodeRunnerInfo records single-source static detection facts for Node test runners.
 type NodeRunnerInfo struct {
-	Runner         string
-	DisplayRunner  string
-	ScriptMatched  bool
-	Ambiguous      bool
-	Command        []string
-	PackageManager string
-	Capabilities   string
-	Note           string
+	Runner                string
+	DisplayRunner         string
+	ScriptMatched         bool
+	CanonicalImpactScript bool
+	Ambiguous             bool
+	Command               []string
+	PackageManager        string
+	Capabilities          string
+	Note                  string
 }
 
 // DetectNodeRunner inspects package.json and lockfiles inside root without
@@ -66,15 +67,24 @@ func detectNodeRunnerInRoot(dir *os.Root) NodeRunnerInfo {
 		return info
 	}
 	switch strings.TrimSpace(pkg.Scripts["test"]) {
-	case "jest", "jest --ci", "jest --runInBand":
+	case "jest", "jest --ci":
 		info.Runner = "jest"
 		info.DisplayRunner = "Jest"
 		info.ScriptMatched = true
+		info.CanonicalImpactScript = true
+		info.Capabilities = "--findRelatedTests (later adapter)"
+	case "jest --runInBand":
+		info.Runner = "jest"
+		info.DisplayRunner = "Jest"
+		info.ScriptMatched = true
+		// Impact execution invokes Jest without --runInBand; do not drop it silently.
+		info.CanonicalImpactScript = false
 		info.Capabilities = "--findRelatedTests (later adapter)"
 	case "vitest run", "vitest --run":
 		info.Runner = "vitest"
 		info.DisplayRunner = "Vitest"
 		info.ScriptMatched = true
+		info.CanonicalImpactScript = true
 		info.Capabilities = "affected tests (later adapter)"
 	case "node --test":
 		info.Runner = "node --test"

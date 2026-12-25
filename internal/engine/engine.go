@@ -24,7 +24,9 @@ func For(command []string) string {
 		return ""
 	}
 	head := strings.ToLower(path.Base(filepath.ToSlash(command[0])))
-	head = strings.TrimSuffix(head, ".exe")
+	for _, ext := range []string{".exe", ".cmd", ".bat"} {
+		head = strings.TrimSuffix(head, ext)
+	}
 	switch head {
 	case "npm", "yarn", "pnpm", "node":
 		return "node"

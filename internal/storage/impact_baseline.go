@@ -101,7 +101,7 @@ func LoadImpactBaseline(path string) (ImpactBaselineRecord, bool) {
 			return ImpactBaselineRecord{}, false
 		}
 	case "vitest", "jest":
-		if record.TotalTestable <= 0 || len(record.TestFiles) == 0 {
+		if record.TotalTestable <= 0 || len(record.TestFiles) == 0 || record.TotalTestable != len(record.TestFiles) {
 			return ImpactBaselineRecord{}, false
 		}
 		for _, file := range record.TestFiles {

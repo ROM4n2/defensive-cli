@@ -8,6 +8,8 @@ import (
 )
 
 const e2eStubVitestNodeESM = `
+import path from "node:path";
+
 export async function createVitest(mode, opts) {
   if (mode !== "test") throw new Error("expected mode 'test'");
   if (!opts || opts.watch !== false || opts.run !== true) {
@@ -16,17 +18,24 @@ export async function createVitest(mode, opts) {
   if (Object.prototype.hasOwnProperty.call(opts, "changed")) {
     throw new Error("must not use opts.changed");
   }
+  if (process.env.VITEST !== "true" || process.env.TEST !== "true") {
+    throw new Error("expected VITEST=true and TEST=true");
+  }
+  const cwd = process.cwd();
   const all = ["src/a.test.ts", "src/b.test.ts", "src/c.test.ts", "src/d.test.ts"];
   return {
     async getRelevantTestSpecifications() {
       if (!opts.related || opts.related.length === 0) {
-        return all.map((f) => ({ moduleId: f }));
+        return all.map((f) => ({ moduleId: path.join(cwd, f) }));
       }
       const out = [];
       for (const c of opts.related) {
-        const norm = String(c).replace(/\\/g, "/");
-        if (norm === "src/a.ts") out.push({ moduleId: "src/a.test.ts" });
-        if (norm === "src/b.ts") out.push({ moduleId: "src/b.test.ts" });
+        if (!path.isAbsolute(c)) {
+          throw new Error("expected absolute opts.related entry, got " + c);
+        }
+        const norm = path.relative(cwd, c).replace(/\\/g, "/");
+        if (norm === "src/a.ts") out.push({ moduleId: path.join(cwd, "src/a.test.ts") });
+        if (norm === "src/b.ts") out.push({ moduleId: path.join(cwd, "src/b.test.ts") });
       }
       return out;
     },
@@ -154,7 +163,7 @@ func seedNodeE2ERepo(t *testing.T, adapter string) string {
 	stub := e2eStubVitestJS
 	script := "vitest run"
 	cmdLine := `["node", "node_modules/vitest/vitest.js", "run"]`
-	pkgManifest := `{"name":"vitest","version":"1.0.0","bin":{"vitest":"./vitest.js"},"exports":{"./node":{"types":"./dist/node.d.ts","default":"./dist/node.js"}}}`
+	pkgManifest := `{"name":"vitest","version":"3.2.4","bin":{"vitest":"./vitest.js"},"exports":{"./node":{"types":"./dist/node.d.ts","default":"./dist/node.js"}}}`
 	if adapter == "jest" {
 		ext = "js"
 		stub = e2eStubJestJS
