@@ -337,7 +337,7 @@ func runWithResume(ctx context.Context, root string, plan testplan.Plan, initial
 			}
 			requestTimeout = remaining
 		}
-		argv := engine.TestCommand(item.Argv)
+		argv := scopeRecoveryTestCommand(options, item.Argv)
 		env := engine.SpawnEnv(root, argv, os.Environ())
 		proc, startErr := process.Run(ctx, withHeartbeat(process.Request{Argv: argv, Dir: root, Env: env, Timeout: requestTimeout}, options, argv))
 		if startErr != nil {
@@ -382,6 +382,11 @@ func runWithResume(ctx context.Context, root string, plan testplan.Plan, initial
 			)
 			result.Recovery = progress.recovery(true)
 			return result
+		}
+		if failure := scopeRecoveryCacheFailure(options, proc); failure != nil {
+			progress.verifySaved()
+			failure.Recovery = progress.recovery(true)
+			return *failure
 		}
 		results = append(results, shardResult{Shard: item, Proc: proc})
 		if proc.ExitCode == 0 {

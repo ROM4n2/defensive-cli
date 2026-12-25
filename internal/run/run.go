@@ -31,7 +31,9 @@ type Options struct {
 	OnProgress  func(ProgressEvent)
 	store       progressStore
 
-	previewPolicy outputPolicy
+	previewPolicy        outputPolicy
+	scopeRecovery        bool
+	scopeRecoveryGoFlags *string
 }
 
 type Kind int
@@ -269,6 +271,7 @@ func Run(options Options) (out Result) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	options = prepareScopeRecovery(options, root, gitDir, plan, deadline)
 	resumeEligible := reuse.ResumeEligible(cfg.Resume, acceptance, options.Target, engineName, plan.Label, len(cfg.FastCommand) > 0)
 	attempt, failure := beginAttempt(gitDir, initialTree, plan.Argv, acceptance)
 	if failure != nil {
@@ -393,7 +396,7 @@ func executeInvocations(ctx context.Context, root string, invocations []invocati
 			}
 			requestTimeout = remaining
 		}
-		argv := engine.TestCommand(inv.Argv)
+		argv := scopeRecoveryTestCommand(options, inv.Argv)
 		env := engine.SpawnEnv(root, argv, os.Environ())
 		request := withHeartbeat(process.Request{
 			Argv: argv, Dir: root, Env: env, Timeout: requestTimeout,
@@ -433,6 +436,9 @@ func executeInvocations(ctx context.Context, root string, invocations []invocati
 				"check for leftover test processes, then re-run `dfs-cli run`.",
 			)
 			return nil, &result
+		}
+		if failure := scopeRecoveryCacheFailure(options, proc); failure != nil {
+			return nil, failure
 		}
 		results = append(results, proc)
 	}
