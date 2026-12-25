@@ -96,6 +96,7 @@ type ViewInput struct {
 	Source        string
 	BaselineTree  string
 	ImpactSummary *ImpactSummary
+	CLIEvents     []CLIEventSummary
 }
 
 // View is the classified, renderable form of a receipt.
@@ -124,6 +125,7 @@ type View struct {
 	AcceptanceNote     string
 	BaselineTree       string
 	ImpactSummary      *ImpactSummary
+	CLIEvents          []CLIEventSummary
 }
 
 func shortHash(value string) string {
@@ -270,6 +272,7 @@ func Describe(in ViewInput) View {
 		ConfigCommand: sanitizeCommand(in.ConfigCommand),
 		BaselineTree:  shortHash(in.BaselineTree),
 		ImpactSummary: sanitizeImpactSummary(in.ImpactSummary),
+		CLIEvents:     sanitizeCLIEvents(in.CLIEvents),
 	}
 	if !in.HasReceipt || in.TreeHash == "" {
 		view.Scope, view.ScopeLabel = ScopeUnknown, "unknown"
@@ -404,6 +407,7 @@ func (v View) RenderText() string {
 	b.WriteString("note: a targeted pass is not a full receipt, and a Stop pass is not independent acceptance.\n")
 	b.WriteString("note: this export does not modify the worktree, real Git index or receipt; Git may write temporary index/object data. It does not replace CI or Flow independent verification.\n")
 	b.WriteString("note: terminal argv can contain private data; use Markdown to omit arguments, and review before sharing.\n")
+	renderCLIEventsText(&b, v.CLIEvents)
 	return b.String()
 }
 

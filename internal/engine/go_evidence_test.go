@@ -102,3 +102,19 @@ func TestNativeGoPackageEvidence(t *testing.T) {
 		t.Fatal("non-json stream must fail")
 	}
 }
+
+func TestGoEventLifecycle(t *testing.T) {
+	info, ok := GoEventLifecycle(`{"Action":"start","Package":"example.com/pkg","Test":"TestOne","Output":"hello\n"}`)
+	if !ok {
+		t.Fatal("expected valid event")
+	}
+	if info.Action != "start" || info.Package != "example.com/pkg" || info.Test != "TestOne" || info.Output != "hello\n" {
+		t.Fatalf("unexpected lifecycle info: %+v", info)
+	}
+	if _, ok := GoEventLifecycle(`{broken`); ok {
+		t.Fatal("malformed JSON must return ok=false")
+	}
+	if _, ok := GoEventLifecycle(`{"Action":"start"}`); ok {
+		t.Fatal("event without Package or ImportPath must return ok=false")
+	}
+}

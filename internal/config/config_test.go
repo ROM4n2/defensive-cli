@@ -233,3 +233,51 @@ func TestDetectPytestCommandPrefersProjectVenv(t *testing.T) {
 		t.Fatalf("venv pytest command = %v", command)
 	}
 }
+
+func TestConfigErrorUnknownKeyClassification(t *testing.T) {
+	unknownCases := []struct {
+		name string
+		body string
+	}{
+		{"top-level-section", "[future]\nflag = true\n"},
+		{"top-level-run-hint", "[run]\ncommand = [\"go\", \"test\"]\n"},
+		{"tests-key", "[tests]\nfuture_opt = true\n"},
+		{"impact-key", "[tests.impact]\nfuture_opt = true\n"},
+		{"impact-trigger-key", "[[tests.impact.triggers]]\nname = \"a\"\npaths = [\"docs/**\"]\nall = true\nfuture_opt = true\n"},
+		{"cache-key", "[tests.cache]\nfuture_opt = true\n"},
+		{"scopes-key", "[tests.scopes]\nfuture_opt = true\n"},
+		{"scopes-rule-key", "[[tests.scopes.rules]]\nname = \"a\"\npaths = [\"a/**\"]\ncommand = [\"go\", \"test\"]\nfuture_opt = true\n"},
+	}
+	for _, tc := range unknownCases {
+		t.Run("unknown/"+tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			writeFile(t, filepath.Join(root, ".dfs.toml"), tc.body)
+			_, err := Load(root)
+			var cfgErr *ConfigError
+			if !errors.As(err, &cfgErr) || !cfgErr.UnknownKey {
+				t.Fatalf("expected ConfigError with UnknownKey=true, got %#v (%v)", cfgErr, err)
+			}
+		})
+	}
+	syntaxOrTypeCases := []struct {
+		name string
+		body string
+	}{
+		{"syntax", "[tests\ncommand = [\"go\"]\n"},
+		{"type", "[tests]\nresume = \"yes\"\n"},
+		{"value", "[gate]\nmax_files = 0\n"},
+		{"impact-ratio", "[tests.impact]\nmax_affected_ratio = 2.0\n"},
+		{"cache-range", "[tests.cache]\nmax_full_entries = 99\n"},
+	}
+	for _, tc := range syntaxOrTypeCases {
+		t.Run("non-unknown/"+tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			writeFile(t, filepath.Join(root, ".dfs.toml"), tc.body)
+			_, err := Load(root)
+			var cfgErr *ConfigError
+			if !errors.As(err, &cfgErr) || cfgErr.UnknownKey {
+				t.Fatalf("expected ConfigError with UnknownKey=false, got %#v (%v)", cfgErr, err)
+			}
+		})
+	}
+}

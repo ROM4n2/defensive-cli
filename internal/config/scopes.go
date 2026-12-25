@@ -52,7 +52,7 @@ func decodeScopes(tests map[string]any) (ScopeConfig, error) {
 		return ScopeConfig{}, configError("tests.scopes must be a table")
 	}
 	if unknown := unknownScopeKeys(table, allowedScopeKeys); len(unknown) > 0 {
-		return ScopeConfig{}, configError(
+		return ScopeConfig{}, unknownConfigError(
 			"unknown key(s) in [tests.scopes]: %s (allowed: %s)",
 			strings.Join(unknown, ", "), strings.Join(allowedScopeKeys, ", "),
 		)
@@ -113,7 +113,7 @@ func decodeScopeRules(table map[string]any) ([]ScopeRule, error) {
 			return nil, configError("%s must be a table", prefix)
 		}
 		if unknown := unknownScopeKeys(raw, allowedScopeRuleKeys); len(unknown) > 0 {
-			return nil, configError(
+			return nil, unknownConfigError(
 				"unknown key(s) in %s: %s (allowed: %s)",
 				prefix, strings.Join(unknown, ", "), strings.Join(allowedScopeRuleKeys, ", "),
 			)

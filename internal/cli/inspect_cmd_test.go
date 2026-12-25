@@ -92,3 +92,31 @@ func TestInspectDeclinesMixedAndUnknownCommands(t *testing.T) {
 		})
 	}
 }
+
+func TestInspectEventsFlagsAndBrokenConfig(t *testing.T) {
+	code, out, errOut := execCLI("inspect", "--help")
+	if code != 0 || !strings.Contains(out, "--events") || errOut != "" {
+		t.Fatalf("inspect --help missing --events: %d %q %q", code, out, errOut)
+	}
+	for _, argv := range [][]string{
+		{"inspect", "--events", "--toml"},
+		{"inspect", "--toml", "--events"},
+		{"inspect", "--events", "--impact"},
+		{"inspect", "--impact", "--events"},
+		{"inspect", "--events", "--events"},
+	} {
+		code, _, errOut := execCLI(argv...)
+		if code != 1 || !strings.HasPrefix(errOut, "[BLOCK] bad usage") {
+			t.Errorf("%v exit=%d, want 1 usage block, stderr=%q", argv, code, errOut)
+		}
+	}
+
+	repo := initCLIRepo(t)
+	if err := os.WriteFile(filepath.Join(repo, ".dfs.toml"), []byte("[tests\nbroken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errOut = execCLI("-C", repo, "inspect", "--events")
+	if code != 0 || errOut != "" || !strings.Contains(out, "CLI events") {
+		t.Fatalf("inspect --events failed on broken .dfs.toml: %d %q %q", code, out, errOut)
+	}
+}

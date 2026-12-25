@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/ROM4n2/defensive-cli/internal/engine"
@@ -47,7 +48,16 @@ func withHeartbeat(request process.Request, options Options, argv []string) proc
 	}
 	request.Heartbeat = progressInterval
 	request.Preview = options.previewPolicy.preview(argv)
+	var stalledRecorded atomic.Bool
 	request.OnHeartbeat = func(heartbeat process.Heartbeat) {
+		if heartbeat.HasOutput && heartbeat.Idle >= runHeartbeatStalledThreshold {
+			if stalledRecorded.CompareAndSwap(false, true) {
+				detail := fmt.Sprintf("stalled %.1fs on %s", heartbeat.Idle.Seconds(), heartbeat.LastOutput)
+				recordRunEventForRoot(request.Dir, storage.CLIEventHeartbeatStalled, options.Version, detail)
+			}
+		} else {
+			stalledRecorded.Store(false)
+		}
 		options.OnProgress(ProgressEvent{
 			Kind: ProgressHeartbeat, Argv: append([]string(nil), heartbeat.Argv...),
 			Elapsed: heartbeat.Elapsed, Idle: heartbeat.Idle,
@@ -90,17 +100,20 @@ func spawnDiscovery(ctx context.Context, root string, argv []string, timeout tim
 	tail := proc.Stdout + proc.Stderr
 	switch proc.Outcome {
 	case process.OutcomeTimedOut:
+		recordCleanupIncomplete(root, options.Version, proc.CleanupError)
 		result := timeoutBlocked(tail, timeout, proc.CleanupError)
 		return proc, &result
 	case process.OutcomeCanceled:
 		reason := "run: canceled; no new receipt was issued."
 		if proc.CleanupError != nil {
+			recordCleanupIncomplete(root, options.Version, proc.CleanupError)
 			reason += " Process-tree cleanup incomplete: " + proc.CleanupError.Error() + "."
 		}
 		result := blockedWithTail(tail, reason, "re-run `dfs-cli run` when ready.")
 		return proc, &result
 	}
 	if proc.CleanupError != nil {
+		recordCleanupIncomplete(root, options.Version, proc.CleanupError)
 		result := blockedWithTail(
 			tail,
 			"run: process-tree cleanup incomplete — "+proc.CleanupError.Error()+".",
@@ -351,6 +364,9 @@ func runWithResume(ctx context.Context, root string, plan testplan.Plan, initial
 			return result
 		}
 		if proc.Outcome == process.OutcomeTimedOut {
+			if proc.CleanupError != nil {
+				recordCleanupIncomplete(root, options.Version, proc.CleanupError)
+			}
 			results = append(results, shardResult{Shard: item, Proc: proc})
 			timedOut = true
 			break
@@ -360,6 +376,7 @@ func runWithResume(ctx context.Context, root string, plan testplan.Plan, initial
 			progress.verifySaved()
 			reason := "run: canceled; no new receipt was issued."
 			if proc.CleanupError != nil {
+				recordCleanupIncomplete(root, options.Version, proc.CleanupError)
 				reason += " Process-tree cleanup incomplete: " + proc.CleanupError.Error() + "."
 			}
 			if extra := progress.degradedReason(); extra != "" {
@@ -370,6 +387,7 @@ func runWithResume(ctx context.Context, root string, plan testplan.Plan, initial
 			return result
 		}
 		if proc.CleanupError != nil {
+			recordCleanupIncomplete(root, options.Version, proc.CleanupError)
 			results = append(results, shardResult{Shard: item, Proc: proc})
 			progress.verifySaved()
 			reason := "run: process-tree cleanup incomplete — " + proc.CleanupError.Error() + "."

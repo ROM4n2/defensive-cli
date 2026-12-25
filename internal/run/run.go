@@ -17,6 +17,7 @@ import (
 	"github.com/ROM4n2/defensive-cli/internal/process"
 	"github.com/ROM4n2/defensive-cli/internal/receipt"
 	"github.com/ROM4n2/defensive-cli/internal/reuse"
+	"github.com/ROM4n2/defensive-cli/internal/storage"
 	"github.com/ROM4n2/defensive-cli/internal/testplan"
 )
 
@@ -28,6 +29,7 @@ type Options struct {
 	Acceptance  bool
 	Discover    bool
 	Fresh       bool
+	Version     string
 	OnProgress  func(ProgressEvent)
 	store       progressStore
 
@@ -85,6 +87,7 @@ type Result struct {
 	ImpactSummary      *receipt.ImpactSummary
 	Recovery           *Recovery
 	LogSpill           *LogSpill
+	ConfigUnknownKey   bool
 	preservePriorProof bool
 }
 
@@ -124,10 +127,15 @@ func Run(options Options) (out Result) {
 	if err != nil {
 		var cfgErr *config.ConfigError
 		if errors.As(err, &cfgErr) {
-			return blocked(
+			if cfgErr.UnknownKey {
+				recordRunEventForRoot(root, storage.CLIEventConfigVersionMismatch, options.Version, cfgErr.Error())
+			}
+			res := blocked(
 				"run: cannot load .dfs.toml — "+err.Error(),
 				"fix .dfs.toml so it parses, then re-run `dfs-cli run`.",
 			)
+			res.ConfigUnknownKey = cfgErr.UnknownKey
+			return res
 		}
 		var unsupported *config.UnsupportedError
 		action := "fix .dfs.toml so it parses, then re-run `dfs-cli run`."
@@ -418,18 +426,21 @@ func executeInvocations(ctx context.Context, root string, invocations []invocati
 			return nil, &result
 		}
 		if proc.Outcome == process.OutcomeTimedOut {
+			recordCleanupIncomplete(root, options.Version, proc.CleanupError)
 			result := timeoutBlocked(combineResults(append(results, proc), invocations), timeout, proc.CleanupError)
 			return nil, &result
 		}
 		if proc.Outcome == process.OutcomeCanceled {
 			reason := "run: canceled; no new receipt was issued."
 			if proc.CleanupError != nil {
+				recordCleanupIncomplete(root, options.Version, proc.CleanupError)
 				reason += " Process-tree cleanup incomplete: " + proc.CleanupError.Error() + "."
 			}
 			result := blockedWithTail(combineResults(append(results, proc), invocations), reason, "re-run `dfs-cli run` when ready.")
 			return nil, &result
 		}
 		if proc.CleanupError != nil {
+			recordCleanupIncomplete(root, options.Version, proc.CleanupError)
 			result := blockedWithTail(
 				combineResults(append(results, proc), invocations),
 				"run: process-tree cleanup incomplete — "+proc.CleanupError.Error()+".",

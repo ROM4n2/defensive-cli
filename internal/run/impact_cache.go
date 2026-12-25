@@ -72,8 +72,23 @@ func reuseToStorageUnitCache(state reuse.UnitCacheState) storage.UnitCacheRecord
 }
 
 func loadUnitCacheState(gitDir string) reuse.UnitCacheState {
+	return loadUnitCacheStateWithTelemetry(gitDir, "")
+}
+
+func loadUnitCacheStateSilent(gitDir string) reuse.UnitCacheState {
 	if rec, ok := storage.LoadUnitCache(storage.UnitCachePath(gitDir)); ok {
 		return storageToReuseUnitCache(rec)
+	}
+	return reuse.UnitCacheState{Schema: reuse.UnitCacheSchema}
+}
+
+func loadUnitCacheStateWithTelemetry(gitDir, version string) reuse.UnitCacheState {
+	path := storage.UnitCachePath(gitDir)
+	if rec, ok := storage.LoadUnitCache(path); ok {
+		return storageToReuseUnitCache(rec)
+	}
+	if isExistingRegularFile(path) {
+		recordRunEvent(gitDir, storage.CLIEventCorruptStateDiscarded, version, storage.UnitCacheFileName+" unreadable or schema mismatch")
 	}
 	return reuse.UnitCacheState{Schema: reuse.UnitCacheSchema}
 }
@@ -82,7 +97,7 @@ func loadUnitCacheState(gitDir string) reuse.UnitCacheState {
 // returns write errors so callers never swallow #103 invalidation failures.
 func persistFailureCache(gitDir, tree string, failedUnits []string) error {
 	path := storage.UnitCachePath(gitDir)
-	state := loadUnitCacheState(gitDir)
+	state := loadUnitCacheStateSilent(gitDir)
 	reuse.InvalidateCacheForFailure(&state, tree, failedUnits)
 	return storage.SaveUnitCache(path, reuseToStorageUnitCache(state))
 }
@@ -271,7 +286,7 @@ func saveImpactBaselineAfterFull(ctx context.Context, root, gitDir, tree, finger
 			}
 		}
 	}
-	state := loadUnitCacheState(gitDir)
+	state := loadUnitCacheStateSilent(gitDir)
 	reuse.UpsertFullPass(&state, tree, fingerprint, verifiedAt, maxEntries)
 	// A passing full suite satisfies all prior failures, including deleted/renamed packages.
 	state.LastFailedUnits = nil

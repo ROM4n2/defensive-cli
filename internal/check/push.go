@@ -40,9 +40,9 @@ func prePush(options Options, stdin *os.File, now func() time.Time) Result {
 
 func prePushWithGit(options Options, stdin *os.File, now func() time.Time, reads pushGitReads) Result {
 	root := git.ResolveRoot(options.ExplicitCwd)
-	cfg, cfgEvents, ok := loadCheckConfig(root)
+	cfg, cfgEvents, ok, unknownKey := loadCheckConfig(root, options.Version)
 	if !ok {
-		return resultWithEvents(1, cfgEvents)
+		return configFailureResult(cfgEvents, unknownKey)
 	}
 	extra, err := leak.CompileExtraPatterns(cfg.LeakExtraPatterns)
 	if err != nil {

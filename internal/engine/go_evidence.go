@@ -85,6 +85,29 @@ func decodeGoEvent(line string) (goEvent, bool) {
 	return event, err == nil && event.Action != "" && (event.Package != "" || event.ImportPath != "")
 }
 
+// GoEventInfo exposes decoded lifecycle fields from a single native go test -json event.
+type GoEventInfo struct {
+	Action  string
+	Package string
+	Test    string
+	Output  string
+}
+
+// GoEventLifecycle extracts Action, Package, Test, and Output from a valid native
+// JSON event. Malformed events return ok=false.
+func GoEventLifecycle(line string) (GoEventInfo, bool) {
+	event, ok := decodeGoEvent(line)
+	if !ok {
+		return GoEventInfo{}, false
+	}
+	return GoEventInfo{
+		Action:  event.Action,
+		Package: event.Package,
+		Test:    event.Test,
+		Output:  event.Output,
+	}, true
+}
+
 // GoEventOutput extracts only decoded native event output for presentation;
 // valid metadata-only events return an empty string. Never echo malformed JSON.
 func GoEventOutput(line string) (string, bool) {

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/ROM4n2/defensive-cli/internal/config"
 	"github.com/ROM4n2/defensive-cli/internal/gate"
@@ -26,6 +27,7 @@ type Options struct {
 	StructureBase *string
 	BudgetS       int
 	Range         *string
+	Version       string
 }
 
 const (
@@ -42,9 +44,10 @@ type Result struct {
 	Retry    bool
 	Status   string
 	TreeHash string
-	Reason   string
-	Action   string
-	Events   []Event
+	Reason           string
+	Action           string
+	Events           []Event
+	ConfigUnknownKey bool
 }
 
 func errorResult(options Options, reason string, action string) Result {
@@ -64,21 +67,32 @@ func blockedResult(options Options, reason, action string, retry bool) Result {
 }
 
 func Stop(options Options) Result {
+	start := time.Now()
 	root := git.ResolveRoot(options.ExplicitCwd)
 	cfg, err := config.Load(root)
 	if err != nil {
+		var cfgErr *config.ConfigError
+		unknownKey := errors.As(err, &cfgErr) && cfgErr.UnknownKey
+		if unknownKey {
+			recordCheckEventForRoot(root, storage.CLIEventConfigVersionMismatch, options.Version, cfgErr.Error())
+		}
 		var unsupported *config.UnsupportedError
 		action := "fix the input above and re-run `dfs-cli check`."
 		if errors.As(err, &unsupported) {
 			action = config.CoverageGapAction
 		}
-		return errorResult(options, err.Error(), action)
+		res := errorResult(options, err.Error(), action)
+		res.ConfigUnknownKey = unknownKey
+		return res
 	}
 
 	gitDir, hasDir := git.Dir(root)
 	if !hasDir {
 		return errorResult(options, "cannot resolve the git directory", "run this from inside a Git repository.")
 	}
+	defer func() {
+		recordSlowCheck(gitDir, "stop", options.Version, time.Since(start))
+	}()
 	lock, err := storage.LockReceipt(gitDir)
 	if err != nil {
 		return errorResult(options, "receipt transaction unavailable — "+err.Error(), "wait for the run/check or fix Git directory permissions, then re-run `dfs-cli check`.")
@@ -170,10 +184,11 @@ func Stop(options Options) Result {
 }
 
 type AcceptanceResult struct {
-	ExitCode int
-	Pass     string
-	Reason   string
-	Action   string
+	ExitCode         int
+	Pass             string
+	Reason           string
+	Action           string
+	ConfigUnknownKey bool
 }
 
 func acceptanceError(reason, action string) AcceptanceResult {
@@ -185,12 +200,19 @@ func RequireAcceptance(options Options) AcceptanceResult {
 	root := git.ResolveRoot(options.ExplicitCwd)
 	cfg, err := config.Load(root)
 	if err != nil {
+		var cfgErr *config.ConfigError
+		unknownKey := errors.As(err, &cfgErr) && cfgErr.UnknownKey
+		if unknownKey {
+			recordCheckEventForRoot(root, storage.CLIEventConfigVersionMismatch, options.Version, cfgErr.Error())
+		}
 		action := "fix the input above and re-run `dfs-cli check`."
 		var unsupported *config.UnsupportedError
 		if errors.As(err, &unsupported) {
 			action = config.CoverageGapAction
 		}
-		return acceptanceError(err.Error(), action)
+		res := acceptanceError(err.Error(), action)
+		res.ConfigUnknownKey = unknownKey
+		return res
 	}
 	if len(cfg.AcceptanceCommand) == 0 {
 		return acceptanceError(

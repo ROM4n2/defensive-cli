@@ -70,3 +70,10 @@ Before editing Go code, adding files/packages, introducing dependencies, or chan
   [ADR-0003](docs/adr/0003-go-dependency-waiver.md) (`go-toml/v2` for `.dfs.toml`) and
   [ADR-0004](docs/adr/0004-python-parser-dependency-waiver.md) (Grove + `x/text` for Python structure audit).
 - Never vendor gate scripts into a target repository; hooks call `dfs-cli` from `PATH`.
+
+## CLI Observation (4 Triggers)
+Watch for local `dfs-cli` friction without derailing the active task or weakening gates:
+1. **Unknown config key / version mismatch**: Check `dfs-cli --version` and inspect `[NEXT]` before editing `.dfs.toml`.
+2. **Unexpected fallback or discarded state**: Review `CLI notices` in terminal `dfs-cli receipt` (never in `--markdown`).
+3. **Slow check or stalled heartbeat**: Inspect active remaining packages in `[RUN]` lines and check `dfs-cli inspect --events`.
+4. **Incomplete cleanup or corrupt local telemetry**: Run `dfs-cli inspect --events` (works even if `.dfs.toml` fails to parse) and report reproducible CLI bugs separately after finishing the current step.

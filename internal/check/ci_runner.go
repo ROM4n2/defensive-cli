@@ -31,9 +31,9 @@ func CI(options Options) Result {
 
 func ciRun(ctx context.Context, options Options, jobs int) Result {
 	root := git.ResolveRoot(options.ExplicitCwd)
-	cfg, events, ok := loadCheckConfig(root)
+	cfg, events, ok, unknownKey := loadCheckConfig(root, options.Version)
 	if !ok {
-		return resultWithEvents(1, events)
+		return configFailureResult(events, unknownKey)
 	}
 	names := []string{"hygiene", "structure", "map-status", "leak"}
 	if options.Only != "" {
