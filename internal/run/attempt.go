@@ -128,7 +128,7 @@ func changedTreeResult(tail, reason, action string) Result {
 	return result
 }
 
-func lockRunReceipt(root string) (string, *os.File, *Result) {
+func lockRunReceipt(root string, targeted bool) (string, *os.File, *Result) {
 	gitDir, ok := git.Dir(root)
 	if !ok {
 		result := blocked("run: cannot resolve the git directory.", "run this from inside a Git repository.")
@@ -136,7 +136,11 @@ func lockRunReceipt(root string) (string, *os.File, *Result) {
 	}
 	lock, err := storage.LockReceipt(gitDir)
 	if err != nil {
-		result := blocked("run: receipt transaction unavailable — "+err.Error(), "wait for the existing run/check or fix Git directory permissions, then re-run `dfs-cli run`.")
+		action := "wait for the existing run/check or fix Git directory permissions, then re-run `dfs-cli run`."
+		if targeted {
+			action = "wait for the existing run/check (dfs-cli serializes per-worktree receipt/failure invalidation), or run your native test command directly / use a separate worktree for parallel checks."
+		}
+		result := blocked("run: receipt transaction unavailable — "+err.Error(), action)
 		return "", nil, &result
 	}
 	if err := recoverAttempt(gitDir); err != nil {

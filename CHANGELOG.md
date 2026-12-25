@@ -4,9 +4,12 @@
 
 ### Added
 
+- **Cross-language `--filter <pattern>` for targeted `dfs-cli run` (#122):** maps `--filter` safely to `go test -run`, `pytest -k`, `vitest`/`jest -t`, and `node --test --test-name-pattern` (including unambiguous `npm`/`pnpm`/`yarn test` scripts via `DetectNodeRunner`). Always stays `targeted` (`RecordReceipt = false`, even with `./...`), bypasses scopes/impact/reuse/resume/`fast_command`, rejects flag-like patterns and duplicate/unsupported commands fail-closed, preserves `#103` failure invalidation and `#104` zero-test blocking, and guides mistaken `-run`/`-k`/`-t` flags to `--filter <pattern>`.
 - **Python `pytest` static-graph impact selection and cache (ADR-0007 Phase 2, #123):** adds static-graph impact selection via the approved `grove` Python AST parser with ancestor `conftest.py` BFS tracking and fail-closed fallback on dynamic imports, syntax errors, or unowned `.py` files; stdlib `encoding/xml` JUnit XML positive per-file evidence (blocking missing XML, exit 5, and skipped-only runs); `dfs-cli-python-env-policy-v2` environment fingerprinting (`PYTHONPATH`, `VIRTUAL_ENV`, and Python toolchain/env keys); full-tree LRU and input-bound `UnitProof` caching (`always_run` and `last_failed_units` bypass full-cache hits); and cross-platform stubbed E2E contract tests.
 
 ### Changed
+
+- **Clarified lock-conflict `[NEXT]` guidance on targeted runs (#122):** preserves per-worktree `dfs-state.lock` serialization (`#103`/`#117` fail-closed invalidation) and points concurrent diagnostic attempts to native test commands or separate worktrees.
 
 - **TTY/non-TTY split heartbeats, structured Go progress, and post-exit pipe-leak guard (#122):** non-TTY stderr (agent harnesses and CI) now sends ultra-sparse keepalives (`60s`, then every `120s`) while interrupting immediately on first failure (throttled `>= 10s` per distinct failure), real stall (`>= 60s`), `MainExited` post-exit phase, or withheld output; interactive TTY keeps `10s -> 30s -> 60s` backoff without resetting on routine progress. Go `go test -json` previews track absolute `done`/`active`/`failed` package counts (without falsely claiming completion during sequential package gaps) and suppress misleading `heartbeat_stalled` telemetry once `MainExited` is true. `process.Request.PostExitWaitDelay` (default `5s` in `run`, `0` at the low-level `process` boundary) reclaims descendants holding stdout/stderr open after main process exit and fails closed with `cleanup_incomplete`.
 

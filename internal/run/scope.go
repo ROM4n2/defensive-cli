@@ -46,7 +46,7 @@ func runScoped(ctx context.Context, options Options, root string, cfg config.Con
 	if !cfg.Scopes.Configured {
 		return Result{}, false, ""
 	}
-	if options.Acceptance || options.Target != nil || len(cfg.FastCommand) > 0 {
+	if options.Acceptance || options.Target != nil || options.Filter != "" || len(cfg.FastCommand) > 0 {
 		return Result{}, false, ""
 	}
 	if options.scopeRecovery {

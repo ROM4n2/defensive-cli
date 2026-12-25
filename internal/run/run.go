@@ -25,6 +25,7 @@ type Options struct {
 	Context     context.Context
 	ExplicitCwd string
 	Target      *string
+	Filter      string
 	Timeout     time.Duration
 	Acceptance  bool
 	Discover    bool
@@ -182,6 +183,9 @@ func Run(options Options) (out Result) {
 		changes          []testplan.Change
 	)
 	if acceptance {
+		if options.Filter != "" {
+			return blocked("run: --filter cannot be combined with --acceptance.", "drop --filter for acceptance verification.")
+		}
 		if len(cfg.AcceptanceCommand) == 0 {
 			return blocked(
 				"run: no repository acceptance command is configured.",
@@ -230,6 +234,7 @@ func Run(options Options) (out Result) {
 			FastCommand: cfg.FastCommand,
 			EngineName:  engineName,
 			Target:      options.Target,
+			Filter:      options.Filter,
 			Base:        base,
 			Changed:     changes,
 			FileExists: func(rel string) bool {
@@ -246,7 +251,14 @@ func Run(options Options) (out Result) {
 			return blocked("run: "+err.Error(), "pass a path that exists in the repo.")
 		}
 		targeted = !plan.RecordReceipt
-		if options.Target == nil && len(cfg.FastCommand) == 0 && engineName == "go" {
+		if options.Filter != "" {
+			filtered, filterFailure := applyRunFilter(root, engineName, plan.Argv, options.Filter)
+			if filterFailure != nil {
+				return *filterFailure
+			}
+			plan.Argv = filtered
+		}
+		if options.Target == nil && (len(cfg.FastCommand) == 0 || options.Filter != "") && engineName == "go" {
 			modules := testplan.GoModuleDirs(root)
 			if len(modules) > 1 {
 				invocations = make([]invocation, 0, len(modules))
@@ -267,7 +279,7 @@ func Run(options Options) (out Result) {
 		invocations = []invocation{{Argv: plan.Argv}}
 	}
 
-	gitDir, lock, failure := lockRunReceipt(root)
+	gitDir, lock, failure := lockRunReceipt(root, targeted)
 	if failure != nil {
 		return *failure
 	}
@@ -293,7 +305,7 @@ func Run(options Options) (out Result) {
 		ctx = context.Background()
 	}
 	options = prepareScopeRecovery(options, root, gitDir, plan, deadline)
-	resumeEligible := reuse.ResumeEligible(cfg.Resume, acceptance, options.Target, engineName, plan.Label, len(cfg.FastCommand) > 0)
+	resumeEligible := options.Filter == "" && reuse.ResumeEligible(cfg.Resume, acceptance, options.Target, engineName, plan.Label, len(cfg.FastCommand) > 0)
 	attempt, failure := beginAttempt(gitDir, initialTree, plan.Argv, acceptance)
 	if failure != nil {
 		return *failure
@@ -306,7 +318,7 @@ func Run(options Options) (out Result) {
 	} else if fallback != "" {
 		scopedFallback = fallback
 	}
-	if !acceptance && options.Target == nil && plan.Label == "all" && (cfg.Impact.Enabled || cfg.Cache.Configured) && (isImpactEngine(engineName) || (cfg.Impact.Enabled && cfg.Impact.Adapter != "")) {
+	if !acceptance && options.Target == nil && options.Filter == "" && plan.Label == "all" && (cfg.Impact.Enabled || cfg.Cache.Configured) && (isImpactEngine(engineName) || (cfg.Impact.Enabled && cfg.Impact.Adapter != "")) {
 		if result, handled := runWithImpactAndCache(ctx, root, cfg, plan, initialTree, timeout, deadline, invocations, options); handled {
 			return result
 		}
@@ -314,12 +326,9 @@ func Run(options Options) (out Result) {
 	if scopedFallback != "" {
 		defer func() { out.Notice = scopedFallback }()
 	}
-	invocationName := "dfs-cli run"
-	if plan.Label != "all" {
-		invocationName += " " + plan.Label
-	}
+	invocationName := runInvocationName(options, plan.Label)
 
-	if !acceptance && options.Target == nil && plan.Label == "all" && engineName == "go" && cfg.ReuseFull {
+	if !acceptance && options.Target == nil && options.Filter == "" && plan.Label == "all" && engineName == "go" && cfg.ReuseFull {
 		if result, handled := runWithLocalReuse(ctx, root, cfg, plan, initialTree, timeout, deadline, invocations, options); handled {
 			return result
 		}

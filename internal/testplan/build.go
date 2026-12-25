@@ -1,6 +1,9 @@
 package testplan
 
-import "strings"
+import (
+	"fmt"
+	"strings"
+)
 
 // BuildRequest is the value input for planning a single run invocation.
 type BuildRequest struct {
@@ -9,10 +12,18 @@ type BuildRequest struct {
 	FastCommand []string
 	EngineName  string
 	Target      *string
+	Filter      string
 	Base        string
 	Changed     []Change
 	FileExists  func(rel string) bool
 	FlatCommand []string
+}
+
+func withFilterLabel(label, filter string) string {
+	if filter == "" {
+		return label
+	}
+	return fmt.Sprintf("%s (--filter %s)", label, filter)
 }
 
 // BuildPlan owns explicit/target/fast/derived/all scope selection.
@@ -26,8 +37,8 @@ func BuildPlan(req BuildRequest) (Plan, error) {
 			argv := WithGoDir(GoTestArgv(req.TestCommand, target.ModuleArg), target.ModuleDir, req.Root)
 			return Plan{
 				Argv:          argv,
-				Label:         target.Label,
-				RecordReceipt: target.Label == "./...",
+				Label:         withFilterLabel(target.Label, req.Filter),
+				RecordReceipt: req.Filter == "" && target.Label == "./...",
 			}, nil
 		}
 		label, err := ValidateTarget(req.Root, *req.Target, req.Base)
@@ -35,7 +46,18 @@ func BuildPlan(req BuildRequest) (Plan, error) {
 			return Plan{}, err
 		}
 		argv := append(append([]string(nil), req.TestCommand...), label)
-		return Plan{Argv: argv, Label: label, RecordReceipt: false}, nil
+		return Plan{Argv: argv, Label: withFilterLabel(label, req.Filter), RecordReceipt: false}, nil
+	}
+	if req.Filter != "" {
+		command := req.TestCommand
+		if req.FlatCommand != nil {
+			command = req.FlatCommand
+		}
+		return Plan{
+			Argv:          append([]string(nil), command...),
+			Label:         withFilterLabel("all", req.Filter),
+			RecordReceipt: false,
+		}, nil
 	}
 	if len(req.FastCommand) > 0 {
 		return Plan{

@@ -17,7 +17,7 @@ func seedPythonE2ERepo(t *testing.T) (string, string) {
 	runGit(t, repo, "config", "user.email", "e2e@example.com")
 
 	stubDir := t.TempDir()
-	modePath := filepath.Join(stubDir, "mode.txt")
+	modePath := filepath.Join(stubDir, "dfs-pytest-impact.mode")
 	stubPath := writeE2EPytestStub(t, stubDir, modePath)
 
 	writeFile(t, filepath.Join(repo, "pyproject.toml"), "[tool.pytest.ini_options]\ntestpaths = [\"tests\"]\n")
@@ -50,95 +50,21 @@ max_full_entries = 8
 
 func writeE2EPytestStub(t *testing.T, dir, modePath string) string {
 	t.Helper()
-	if runtime.GOOS == "windows" {
-		psPath := filepath.Join(dir, "pytest.ps1")
-		script := strings.ReplaceAll(`$argsList = $args
-if ($argsList -contains '--version') {
-  Write-Output 'pytest 8.3.3'
-  exit 0
-}
-$mode = ''
-if (Test-Path '__MODE_PATH__') { $mode = (Get-Content -Raw '__MODE_PATH__').Trim() }
-$xmlPath = ''
-$targets = @()
-foreach ($a in $argsList) {
-  if ($a.StartsWith('--junitxml=')) { $xmlPath = $a.Substring(11) }
-  elseif (-not $a.StartsWith('-')) { $targets += $a }
-}
-if ($mode -eq 'exit5') {
-  Write-Output 'no tests ran in 0.01s'
-  exit 5
-}
-if ($mode -eq 'fail') {
-  Write-Output '1 failed'
-  exit 1
-}
-if ($targets.Count -eq 0) { $targets = @('tests/sub/test_math.py', 'tests/test_text.py', 'tests/test_a.py', 'tests/test_b.py') }
-if ($xmlPath -and $mode -ne 'noxml') {
-  $cases = ''
-  foreach ($tgt in $targets) {
-    $norm = $tgt.Replace('\', '/')
-    $cls = $norm.Substring(0, $norm.Length - 3).Replace('/', '.')
-    if ($mode -eq 'skipped') {
-      $cases += "<testcase classname=Q$clsQ name=Qtest_sQ file=Q$normQ><skipped /></testcase>"
-    } else {
-      $cases += "<testcase classname=Q$clsQ name=Qtest_okQ file=Q$normQ />"
-    }
-  }
-  $xml = "<?xml version=Q1.0Q encoding=Qutf-8Q?><testsuite name=QpytestQ errors=Q0Q failures=Q0Q skipped=Q0Q tests=Q$($targets.Count)Q>$cases</testsuite>"
-  [System.IO.File]::WriteAllText($xmlPath, $xml)
-}
-Write-Output "$($targets.Count) passed in 0.01s"
-exit 0
-`, "Q", "`\"")
-		script = strings.ReplaceAll(script, "__MODE_PATH__", strings.ReplaceAll(modePath, "'", "''"))
-		writeFile(t, psPath, script)
-		cmdPath := filepath.Join(dir, "pytest.cmd")
-		writeFile(t, cmdPath, "@echo off\npowershell -NoProfile -ExecutionPolicy Bypass -File \""+psPath+"\" %*\n")
-		return cmdPath
-	}
-	shPath := filepath.Join(dir, "pytest")
-	script := `#!/bin/sh
-for a in "$@"; do
-  if [ "$a" = "--version" ]; then echo "pytest 8.3.3"; exit 0; fi
-done
-mode=""
-if [ -f "__MODE_PATH__" ]; then mode=$(tr -d '\r\n' < "__MODE_PATH__"); fi
-xml=""
-targets=""
-for a in "$@"; do
-  case "$a" in
-    --junitxml=*) xml="${a#--junitxml=}" ;;
-    -*) ;;
-    *) targets="$targets $a" ;;
-  esac
-done
-if [ "$mode" = "exit5" ]; then echo "no tests ran in 0.01s"; exit 5; fi
-if [ "$mode" = "fail" ]; then echo "1 failed"; exit 1; fi
-if [ -z "$targets" ]; then targets="tests/sub/test_math.py tests/test_text.py tests/test_a.py tests/test_b.py"; fi
-count=0
-cases=""
-for tgt in $targets; do
-  count=$((count+1))
-  cls=$(echo "$tgt" | sed 's/\.py$//; s/\//./g')
-  if [ "$mode" = "skipped" ]; then
-    cases="$cases<testcase classname=\"$cls\" name=\"test_s\" file=\"$tgt\"><skipped /></testcase>"
-  else
-    cases="$cases<testcase classname=\"$cls\" name=\"test_ok\" file=\"$tgt\" />"
-  fi
-done
-if [ -n "$xml" ] && [ "$mode" != "noxml" ]; then
-  printf '<?xml version="1.0" encoding="utf-8"?><testsuite name="pytest" errors="0" failures="0" skipped="0" tests="%d">%s</testsuite>' "$count" "$cases" > "$xml"
-fi
-echo "$count passed in 0.01s"
-exit 0
-`
-	script = strings.ReplaceAll(script, "__MODE_PATH__", modePath)
-	writeFile(t, shPath, script)
-	if err := os.Chmod(shPath, 0o755); err != nil {
+	src := buildE2EEngineStub(t)
+	body, err := os.ReadFile(src)
+	if err != nil {
 		t.Fatal(err)
 	}
-	return shPath
+	name := "pytest"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	dst := filepath.Join(dir, name)
+	if err := os.WriteFile(dst, body, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, modePath, "")
+	return dst
 }
 
 func TestImpactPythonE2ELifecycleAndSafeguards(t *testing.T) {

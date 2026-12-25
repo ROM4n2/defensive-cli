@@ -9,13 +9,19 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
 
 var (
-	candidatePath   string
-	sharedGitConfig string
+	candidatePath     string
+	sharedGitConfig   string
+	harnessTmpDir     string
+	e2eModuleRoot     string
+	e2eEngineStubOnce sync.Once
+	e2eEngineStubPath string
+	e2eEngineStubErr  error
 )
 
 func TestMain(m *testing.M) {
@@ -29,11 +35,18 @@ func runMain(m *testing.M) int {
 		return 1
 	}
 	defer os.RemoveAll(tmp)
+	harnessTmpDir = tmp
 	sharedGitConfig = filepath.Join(tmp, "gitconfig")
 	if err := os.WriteFile(sharedGitConfig, nil, 0o644); err != nil {
 		fmt.Fprintf(os.Stderr, "write isolated gitconfig: %v\n", err)
 		return 1
 	}
+	_, thisFile, _, ok := runtime.Caller(0)
+	if !ok {
+		fmt.Fprintln(os.Stderr, "cannot locate test source file")
+		return 1
+	}
+	e2eModuleRoot = filepath.Dir(filepath.Dir(filepath.Dir(thisFile)))
 	if override := os.Getenv("DFS_E2E_TEST_BINARY"); override != "" {
 		candidatePath = override
 		return m.Run()
@@ -43,19 +56,35 @@ func runMain(m *testing.M) int {
 		name += ".exe"
 	}
 	candidatePath = filepath.Join(tmp, name)
-	_, thisFile, _, ok := runtime.Caller(0)
-	if !ok {
-		fmt.Fprintln(os.Stderr, "cannot locate test source file")
-		return 1
-	}
-	moduleRoot := filepath.Dir(filepath.Dir(filepath.Dir(thisFile)))
-	build := exec.Command("go", "-C", moduleRoot, "build", "-o", candidatePath, "./cmd/dfs-cli")
+	build := exec.Command("go", "-C", e2eModuleRoot, "build", "-o", candidatePath, "./cmd/dfs-cli")
 	build.Env = mergeEnv(os.Environ(), map[string]string{"CGO_ENABLED": "0"})
 	if out, err := build.CombinedOutput(); err != nil {
 		fmt.Fprintf(os.Stderr, "go build candidate failed: %v\n%s\n", err, out)
 		return 1
 	}
 	return m.Run()
+}
+
+func buildE2EEngineStub(t *testing.T) string {
+	t.Helper()
+	e2eEngineStubOnce.Do(func() {
+		name := "enginestub"
+		if runtime.GOOS == "windows" {
+			name += ".exe"
+		}
+		exe := filepath.Join(harnessTmpDir, name)
+		build := exec.Command("go", "-C", e2eModuleRoot, "build", "-o", exe, "./tests/enginestub")
+		build.Env = mergeEnv(os.Environ(), map[string]string{"CGO_ENABLED": "0"})
+		if out, err := build.CombinedOutput(); err != nil {
+			e2eEngineStubErr = fmt.Errorf("go build enginestub failed: %v\n%s", err, out)
+			return
+		}
+		e2eEngineStubPath = exe
+	})
+	if e2eEngineStubErr != nil {
+		t.Fatal(e2eEngineStubErr)
+	}
+	return e2eEngineStubPath
 }
 
 type procResult struct {

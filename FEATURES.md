@@ -11,7 +11,7 @@ Unless noted otherwise, entries describe released capabilities. For exact versio
 | Entry discovery / 测试入口发现 | `inspect`, `inspect --toml`, `run --discover` | Read-only Go, pytest and Node discovery. 只读探测根级和嵌套候选，明确入口可输出配置建议；不执行测试、不安装依赖、不写配置。 |
 | Local CLI diagnostics / 本地 CLI 诊断事件 | `inspect --events` | Read-only view of bounded `<git-dir>/dfs-cli-events.jsonl` (works even when `.dfs.toml` fails to parse). 仅读取本地有界诊断事件，不修改状态。 |
 | Full verification / 全量验证 | `run`, Go `run ./...` | Runs the repository's selected strategy with a tree-bound receipt. 裸跑可能按仓库配置启用快测、选测、复用或续跑，不等同于无条件全量。 |
-| Targeted feedback / 定向测试 | `run <target>` | Test file/directory/package inside the repo; no Stop receipt update. 适于小改动反馈，不更新 Stop 回执；嵌套 Go 模块目标也不是全仓验收。 |
+| Targeted feedback / 定向测试 | `run <target>`, `run [target] --filter <pattern>` | Test file/directory/package inside the repo or cross-language single-test filter (`go test -run`, `pytest -k`, `vitest`/`jest -t`, `node --test --test-name-pattern`); no Stop receipt update (even with `./...`). 适于小改动反馈，不更新 Stop 回执；失败仍撤销同树旧回执（`#103`）；零匹配仍阻断（`#104`）；不支持不透明自定义命令。嵌套 Go 模块目标也不是全仓验收。 |
 | Quick feedback / 快测 | `[tests].fast_command` | Explicit fast layer; not a full-suite proof. 配置快测或由变更测试文件推导的快速路径不冒充全量。 |
 | Scoped selection / 按需选测 | `[tests.scopes]` (opt-in) | Explicit reviewed path rules, comparing against last verified tree rather than HEAD. 首次、未知/共享路径、基线不可信、CI 或 `--fresh` 回退全量；成功标记 `scoped:<name>`。 |
 | Go impact analysis / Go 影响分析 | `inspect --impact` | Advisory only: reverse native import graph proposes affected packages. **只读影子计划**，不自动执行候选、不写回执、不减少全量验证。 [Details / 边界](docs/impact-shadow.md) |

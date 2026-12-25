@@ -110,7 +110,7 @@ func quote(value string) string {
 func printHelp(w io.Writer) {
 	fmt.Fprintln(w, "usage: dfs-cli [-C DIR] <run|check|handoff|receipt|install|inspect> ...")
 	fmt.Fprintln(w, "  inspect [--toml|--impact|--events]  read-only runner discovery, impact graph, or local CLI events")
-	fmt.Fprintln(w, "  run [TARGET] [--acceptance|--discover|--fresh]  run tests and issue a tree-hash receipt")
+	fmt.Fprintln(w, "  run [TARGET] [--filter PATTERN] [--acceptance|--discover|--fresh]  run tests and issue a tree-hash receipt")
 	fmt.Fprintln(w, "  receipt [--format text|markdown] [--markdown]  read-only receipt summary (does not run tests or issue a receipt)")
 	fmt.Fprintln(w, "  check --mode stop [--claude-hook|--pi-hook|--require-acceptance]  progressive gate (Stop)")
 	fmt.Fprintln(w, "  check --mode pre-commit|ci [--only STEP] [--emit-baseline] [--ratchet-guard] [--structure-base REV]  audit gate")
@@ -119,45 +119,19 @@ func printHelp(w io.Writer) {
 }
 
 func runCommand(explicitCwd string, args []string, stdout, stderr io.Writer) int {
-	var target *string
-	positional := []string{}
-	acceptance := false
-	discover := false
-	fresh := false
-	for _, arg := range args {
-		switch arg {
-		case "--acceptance":
-			acceptance = true
-			continue
-		case "--discover":
-			discover = true
-			continue
-		case "--fresh":
-			fresh = true
-			continue
-		case "-h", "--help":
-			printHelp(stdout)
-			return 0
-		}
-		if strings.HasPrefix(arg, "-") {
-			return usage(stderr, "unrecognized arguments: "+arg)
-		}
-		positional = append(positional, arg)
+	parsed, code := parseRunArgs(args, stderr)
+	if parsed.help {
+		printHelp(stdout)
+		return 0
 	}
-	if len(positional) > 1 {
-		return usage(stderr, "unrecognized arguments: "+strings.Join(positional[1:], " "))
+	if code != 0 {
+		return code
 	}
-	if len(positional) == 1 && positional[0] != "" {
-		value := positional[0]
-		target = &value
-	}
-	if fresh && (target != nil || acceptance || discover) {
-		return usage(stderr, "--fresh requires a bare run without target, --acceptance or --discover")
-	}
+	target := parsed.target
+	acceptance := parsed.acceptance
+	discover := parsed.discover
+	fresh := parsed.fresh
 	if discover {
-		if target != nil || acceptance {
-			return usage(stderr, "--discover cannot be combined with a target or --acceptance")
-		}
 		result := run.Discover(run.Options{ExplicitCwd: explicitCwd})
 		if result.ExitCode != 0 {
 			output.Block(stderr, result.Reason, result.Action)
@@ -172,7 +146,7 @@ func runCommand(explicitCwd string, args []string, stdout, stderr io.Writer) int
 	defer stop()
 	heartbeats := output.HeartbeatReporter{Interactive: output.IsTerminalWriter(stderr)}
 	result := run.Run(run.Options{
-		Context: ctx, ExplicitCwd: explicitCwd, Target: target, Acceptance: acceptance,
+		Context: ctx, ExplicitCwd: explicitCwd, Target: target, Filter: parsed.filter, Acceptance: acceptance,
 		Fresh: fresh, Version: version, OnProgress: func(event run.ProgressEvent) {
 			switch event.Kind {
 			case run.ProgressResumeSkipped:

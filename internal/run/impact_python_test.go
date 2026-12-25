@@ -49,113 +49,34 @@ func initPythonImpactStubRepo(t *testing.T, extraPy map[string]string) (string, 
 	}
 	// Deterministic cross-platform stub pytest runner written outside worktree.
 	stubDir := t.TempDir()
-	modePath := filepath.Join(stubDir, "mode.txt")
+	modePath := filepath.Join(stubDir, "dfs-pytest-impact.mode")
 	logPath := filepath.Join(stubDir, "pytest.log")
-	stubPath := writePytestStub(t, stubDir, logPath, modePath)
+	stubPath := writePytestStub(t, stubDir, modePath)
 	t.Setenv("DFS_STUB_PYTEST_LOG", logPath)
 	runGitCmd(t, root, "add", ".")
 	runGitCmd(t, root, "commit", "-m", "initial")
 	return root, stubPath, modePath
 }
 
-func writePytestStub(t *testing.T, dir, logPath, modePath string) string {
+func writePytestStub(t *testing.T, dir, modePath string) string {
 	t.Helper()
-	if runtime.GOOS == "windows" {
-		psPath := filepath.Join(dir, "pytest.ps1")
-		script := strings.ReplaceAll(`$argsList = $args
-$log = $env:DFS_STUB_PYTEST_LOG
-if ($log) { Add-Content -Path $log -Value ($argsList -join ' ') }
-if ($argsList -contains '--version') {
-  Write-Output 'pytest 8.3.3'
-  exit 0
-}
-$mode = ''
-if (Test-Path '__MODE_PATH__') { $mode = (Get-Content -Raw '__MODE_PATH__').Trim() }
-$xmlPath = ''
-$targets = @()
-foreach ($a in $argsList) {
-  if ($a.StartsWith('--junitxml=')) { $xmlPath = $a.Substring(11) }
-  elseif (-not $a.StartsWith('-')) { $targets += $a }
-}
-if ($mode -eq 'exit5') {
-  Write-Output 'no tests ran in 0.01s'
-  exit 5
-}
-if ($mode -eq 'fail') {
-  Write-Output '1 failed'
-  exit 1
-}
-if ($targets.Count -eq 0) { $targets = @('tests/sub/test_math.py', 'tests/test_text.py', 'tests/test_a.py', 'tests/test_b.py') }
-if ($xmlPath -and $mode -ne 'noxml') {
-  $cases = ''
-  foreach ($tgt in $targets) {
-    $norm = $tgt.Replace('\', '/')
-    $cls = $norm.Substring(0, $norm.Length - 3).Replace('/', '.')
-    if ($mode -eq 'skipped') {
-      $cases += "<testcase classname=Q$clsQ name=Qtest_sQ file=Q$normQ><skipped /></testcase>"
-    } else {
-      $cases += "<testcase classname=Q$clsQ name=Qtest_okQ file=Q$normQ />"
-    }
-  }
-  $xml = "<?xml version=Q1.0Q encoding=Qutf-8Q?><testsuite name=QpytestQ errors=Q0Q failures=Q0Q skipped=Q0Q tests=Q$($targets.Count)Q>$cases</testsuite>"
-  [System.IO.File]::WriteAllText($xmlPath, $xml)
-}
-Write-Output "$($targets.Count) passed in 0.01s"
-exit 0
-`, "Q", "`\"")
-		script = strings.ReplaceAll(script, "__MODE_PATH__", strings.ReplaceAll(modePath, "'", "''"))
-		if err := os.WriteFile(psPath, []byte(script), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		cmdPath := filepath.Join(dir, "pytest.cmd")
-		cmdBody := "@echo off\npowershell -NoProfile -ExecutionPolicy Bypass -File \"" + psPath + "\" %*\n"
-		if err := os.WriteFile(cmdPath, []byte(cmdBody), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		return cmdPath
-	}
-	shPath := filepath.Join(dir, "pytest")
-	script := `#!/bin/sh
-if [ -n "$DFS_STUB_PYTEST_LOG" ]; then echo "$@" >> "$DFS_STUB_PYTEST_LOG"; fi
-for a in "$@"; do
-  if [ "$a" = "--version" ]; then echo "pytest 8.3.3"; exit 0; fi
-done
-mode=""
-if [ -f "__MODE_PATH__" ]; then mode=$(tr -d '\r\n' < "__MODE_PATH__"); fi
-xml=""
-targets=""
-for a in "$@"; do
-  case "$a" in
-    --junitxml=*) xml="${a#--junitxml=}" ;;
-    -*) ;;
-    *) targets="$targets $a" ;;
-  esac
-done
-if [ "$mode" = "exit5" ]; then echo "no tests ran in 0.01s"; exit 5; fi
-if [ "$mode" = "fail" ]; then echo "1 failed"; exit 1; fi
-if [ -z "$targets" ]; then targets="tests/sub/test_math.py tests/test_text.py tests/test_a.py tests/test_b.py"; fi
-count=0
-cases=""
-for tgt in $targets; do
-  count=$((count+1))
-  cls=$(echo "$tgt" | sed 's/\.py$//; s/\//./g')
-  if [ "$mode" = "skipped" ]; then
-    cases="$cases<testcase classname=\"$cls\" name=\"test_s\" file=\"$tgt\"><skipped /></testcase>"
-  else
-    cases="$cases<testcase classname=\"$cls\" name=\"test_ok\" file=\"$tgt\" />"
-  fi
-done
-if [ -n "$xml" ] && [ "$mode" != "noxml" ]; then
-  printf '<?xml version="1.0" encoding="utf-8"?><testsuite name="pytest" errors="0" failures="0" skipped="0" tests="%d">%s</testsuite>' "$count" "$cases" > "$xml"
-fi
-echo "$count passed in 0.01s"
-exit 0
-`
-	script = strings.ReplaceAll(script, "__MODE_PATH__", modePath)
-	if err := os.WriteFile(shPath, []byte(script), 0o755); err != nil {
+	src := buildEngineStub(t)
+	body, err := os.ReadFile(src)
+	if err != nil {
 		t.Fatal(err)
 	}
-	return shPath
+	name := "pytest"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	dst := filepath.Join(dir, name)
+	if err := os.WriteFile(dst, body, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(modePath, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return dst
 }
 
 func runGitCmd(t *testing.T, dir string, args ...string) {
@@ -200,7 +121,7 @@ func TestRunPythonImpactLifecycleUnitProofAndFailures(t *testing.T) {
 	}
 	base, baseOK := storage.LoadImpactBaseline(storage.ImpactBaselinePath(gitDir))
 	if !baseOK || base.Adapter != "pytest" || base.TotalTestable != 4 {
-		t.Fatalf("unexpected saved baseline: ok=%v base=%+v", baseOK, base)
+		t.Fatalf("unexpected saved baseline: ok=%v notice=%q base=%+v", baseOK, res1.Notice, base)
 	}
 
 	// 2. Identical rerun hits full-tree LRU cache.
