@@ -33,9 +33,10 @@ Before editing Go code, adding files/packages, introducing dependencies, or chan
   copy known defects for parity. Record intentional differences with a reproducer, user
   impact and regression test. Get approval before changing a public contract or gate rule;
   keep bug fixes separate from refactors.
-- Treat agent attention as a limited resource. Keep success output brief, distinguish the
-  scope actually verified, and surface the root cause and one actionable next step on
-  failure. Avoid duplicate progress and extra tool calls; never hide a useful diagnostic.
+- **Agent-First Output & TTY Split**: Non-TTY pipes persist lines into LLM context and truncation windows (e.g., failure readbacks). Never copy human TTY progress spam to non-TTY streams: keep routine progress silent/ultra-sparse, interrupt only on high-signal anomalies (first failure, real stall, phase anomaly), keep success brief, distinguish verified scope, and report root cause + one actionable next step.
+- **Primary Sources & Observe First**: Check stdlib/upstream runtime source and run a controlled probe before attributing OS/process hangs. Never patch an unreproduced failure speculatively; mark it `UNVERIFIED` and add minimal phase observability first.
+- **Cross-Variant Regression Matrix**: Shared feedback, redaction, or gate rules need regression tests for every active engine and output mode they govern (e.g., Go/pytest/Node, TTY/non-TTY), not only the single variant that triggered the bug.
+- **Back-Trace Safety Invariants**: Before removing locks, adding caching, or taking UX/latency shortcuts, grep existing E2E/regression tests pinning that guard (e.g., `#103`/`#117` fail-closed invalidation); never trade receipt or gate integrity for convenience.
 - Measure before optimizing. Compare equivalent workloads, separating CLI overhead from
   Git and test time. Check output volume and retries as well as elapsed time. Remove
   redundant work before adding caches, concurrency or new infrastructure.
