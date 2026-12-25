@@ -87,10 +87,53 @@ func runFullWithImpactBaseline(ctx context.Context, root, gitDir string, cfg con
 	}
 }
 
+func isImpactEngine(engineName string) bool {
+	switch strings.ToLower(engineName) {
+	case "go", "node", "vitest", "jest", "vitest.cmd", "jest.cmd":
+		return true
+	default:
+		return false
+	}
+}
+
 // runWithImpactAndCache implements the opt-in [tests.impact] & [tests.cache]
-// tier: bounded multi-entry full cache -> anchored old_graph ∪ new_graph impact
-// selection -> per-unit cache -> fail-closed full fallback refreshing baseline.
+// tier: bounded multi-entry full cache -> anchored adapter impact selection
+// -> fail-closed full fallback refreshing baseline.
 func runWithImpactAndCache(ctx context.Context, root string, cfg config.Config, plan testplan.Plan, initialTree string, timeout time.Duration, deadline time.Time, invocations []invocation, options Options) (Result, bool) {
+	eng := engine.For(plan.Argv)
+	switch cfg.Impact.Adapter {
+	case "vitest", "jest":
+		return runNodeImpactAndCache(ctx, root, cfg, plan, initialTree, timeout, deadline, invocations, options)
+	case "pytest":
+		if cfg.Impact.Enabled {
+			if gitDir, ok := git.Dir(root); ok {
+				return runFullWithImpactBaseline(ctx, root, gitDir, cfg, plan, initialTree, "", "pytest impact adapter is not yet available", false, timeout, deadline, invocations, options), true
+			}
+		}
+		return Result{}, false
+	case "go":
+		if !isRegularFile(root, "go.mod") || !engine.IsGoTest(plan.Argv) {
+			if cfg.Impact.Enabled {
+				if gitDir, ok := git.Dir(root); ok {
+					return runFullWithImpactBaseline(ctx, root, gitDir, cfg, plan, initialTree, "", `configured adapter "go" requires go.mod and a go test command`, false, timeout, deadline, invocations, options), true
+				}
+			}
+			return Result{}, false
+		}
+	default:
+		// "", "auto": require an unambiguous single-project root (ADR-0007).
+		if facts, err := config.InspectRoot(root); err == nil && len(facts.Projects) > 1 {
+			if cfg.Impact.Enabled {
+				if gitDir, ok := git.Dir(root); ok {
+					return runFullWithImpactBaseline(ctx, root, gitDir, cfg, plan, initialTree, "", "mixed repository requires full suite", false, timeout, deadline, invocations, options), true
+				}
+			}
+			return Result{}, false
+		}
+		if eng != "go" {
+			return runNodeImpactAndCache(ctx, root, cfg, plan, initialTree, timeout, deadline, invocations, options)
+		}
+	}
 	if !isRegularFile(root, "go.mod") || !engine.IsGoTest(plan.Argv) {
 		return Result{}, false
 	}

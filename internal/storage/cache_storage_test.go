@@ -67,6 +67,76 @@ func TestImpactBaselineRoundTripAndFailClosed(t *testing.T) {
 	}
 }
 
+func TestImpactBaselineMultiLangValidation(t *testing.T) {
+	dir := t.TempDir()
+	path := ImpactBaselinePath(dir)
+
+	// Valid vitest baseline round-trips without Nodes.
+	vitestRec := ImpactBaselineRecord{
+		Schema:        ImpactBaselineSchema,
+		Adapter:       "vitest",
+		Tree:          strings.Repeat("b", 40),
+		Fingerprint:   "node-fp",
+		VerifiedAt:    "2026-12-25T12:00:00+00:00",
+		TotalTestable: 2,
+		TestFiles:     []string{"src/a.test.ts", "src/b.test.ts"},
+	}
+	if err := SaveImpactBaseline(path, vitestRec); err != nil {
+		t.Fatalf("save vitest: %v", err)
+	}
+	got, ok := LoadImpactBaseline(path)
+	if !ok || !reflect.DeepEqual(got, vitestRec) {
+		t.Fatalf("vitest round trip failed: ok=%v got=%+v want=%+v", ok, got, vitestRec)
+	}
+
+	// Valid jest baseline round-trips without Nodes.
+	jestRec := vitestRec
+	jestRec.Adapter = "jest"
+	if err := SaveImpactBaseline(path, jestRec); err != nil {
+		t.Fatalf("save jest: %v", err)
+	}
+	if _, ok := LoadImpactBaseline(path); !ok {
+		t.Fatal("valid jest baseline rejected")
+	}
+
+	// Node baseline with empty TestFiles or TotalTestable <= 0 fails closed.
+	invalidCases := []struct {
+		name string
+		rec  ImpactBaselineRecord
+	}{
+		{
+			name: "vitest-empty-files",
+			rec:  ImpactBaselineRecord{Schema: ImpactBaselineSchema, Adapter: "vitest", Tree: strings.Repeat("c", 40), TotalTestable: 1},
+		},
+		{
+			name: "jest-zero-total",
+			rec:  ImpactBaselineRecord{Schema: ImpactBaselineSchema, Adapter: "jest", Tree: strings.Repeat("c", 40), TotalTestable: 0, TestFiles: []string{"a.test.js"}},
+		},
+		{
+			name: "vitest-blank-test-file",
+			rec:  ImpactBaselineRecord{Schema: ImpactBaselineSchema, Adapter: "vitest", Tree: strings.Repeat("c", 40), TotalTestable: 1, TestFiles: []string{""}},
+		},
+		{
+			name: "unknown-adapter",
+			rec:  ImpactBaselineRecord{Schema: ImpactBaselineSchema, Adapter: "mocha", Tree: strings.Repeat("c", 40), TotalTestable: 1, TestFiles: []string{"a.test.js"}},
+		},
+		{
+			name: "go-empty-nodes",
+			rec:  ImpactBaselineRecord{Schema: ImpactBaselineSchema, Adapter: "go", Tree: strings.Repeat("c", 40), TotalTestable: 1, TestFiles: []string{"a_test.go"}},
+		},
+	}
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := SaveImpactBaseline(path, tc.rec); err != nil {
+				t.Fatalf("save: %v", err)
+			}
+			if _, ok := LoadImpactBaseline(path); ok {
+				t.Fatalf("expected load failure for %s", tc.name)
+			}
+		})
+	}
+}
+
 func TestUnitCacheStorageRoundTripAndFailClosed(t *testing.T) {
 	dir := t.TempDir()
 	path := UnitCachePath(dir)

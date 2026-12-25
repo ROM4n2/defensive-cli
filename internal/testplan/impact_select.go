@@ -32,11 +32,12 @@ type TreeChange struct {
 	Path   string
 }
 
-// ImpactTriggerRule maps matching changed paths to explicit non-import packages or a full run.
+// ImpactTriggerRule maps matching changed paths to explicit non-import targets/packages or a full run.
 type ImpactTriggerRule struct {
 	Name      string
 	Paths     []string
 	Packages  []string
+	Targets   []string
 	All       bool
 	Cacheable bool
 }

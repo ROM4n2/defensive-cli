@@ -293,7 +293,7 @@ func Run(options Options) (out Result) {
 	} else if fallback != "" {
 		scopedFallback = fallback
 	}
-	if !acceptance && options.Target == nil && plan.Label == "all" && engineName == "go" && (cfg.Impact.Enabled || cfg.Cache.Configured) {
+	if !acceptance && options.Target == nil && plan.Label == "all" && isImpactEngine(engineName) && (cfg.Impact.Enabled || cfg.Cache.Configured) {
 		if result, handled := runWithImpactAndCache(ctx, root, cfg, plan, initialTree, timeout, deadline, invocations, options); handled {
 			return result
 		}

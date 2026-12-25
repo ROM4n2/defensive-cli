@@ -95,3 +95,94 @@ func TestInspectDoesNotFollowManifestLinkOutsideRoot(t *testing.T) {
 		t.Fatalf("followed manifest link: %+v %v", got, err)
 	}
 }
+
+func TestDetectNodeRunnerParityWithInspect(t *testing.T) {
+	cases := []struct {
+		name      string
+		files     map[string]string
+		wantRun   string
+		wantMatch bool
+		wantAmbig bool
+		wantCmd   []string
+	}{
+		{
+			name:      "vitest-script",
+			files:     map[string]string{"package.json": `{"scripts":{"test":"vitest run"},"devDependencies":{"vitest":"^2.0.0"}}`},
+			wantRun:   "vitest",
+			wantMatch: true,
+			wantCmd:   []string{"npm", "test", "--silent"},
+		},
+		{
+			name:      "jest-script-pnpm",
+			files:     map[string]string{"package.json": `{"scripts":{"test":"jest --ci"},"packageManager":"pnpm@10.0.0"}`},
+			wantRun:   "jest",
+			wantMatch: true,
+			wantCmd:   []string{"pnpm", "test"},
+		},
+		{
+			name:      "node-test",
+			files:     map[string]string{"package.json": `{"scripts":{"test":"node --test"}}`, "yarn.lock": ""},
+			wantRun:   "node --test",
+			wantMatch: true,
+			wantCmd:   []string{"yarn", "test"},
+		},
+		{
+			name:      "vitest-declared-only",
+			files:     map[string]string{"package.json": `{"scripts":{"test":"vitest"},"devDependencies":{"vitest":"^2.0.0"}}`},
+			wantRun:   "vitest",
+			wantMatch: false,
+			wantAmbig: false,
+		},
+		{
+			name:      "dual-declared-ambiguous",
+			files:     map[string]string{"package.json": `{"scripts":{"test":"vitest run"},"devDependencies":{"vitest":"^2.0.0","jest":"^29.0.0"}}`},
+			wantRun:   "",
+			wantAmbig: true,
+		},
+		{
+			name:      "workspaces-ambiguous",
+			files:     map[string]string{"package.json": `{"scripts":{"test":"jest"},"workspaces":["packages/*"]}`},
+			wantRun:   "",
+			wantAmbig: true,
+		},
+		{
+			name:      "pretest-ambiguous",
+			files:     map[string]string{"package.json": `{"scripts":{"test":"jest","pretest":"echo hi"}}`},
+			wantRun:   "jest",
+			wantMatch: true,
+			wantAmbig: true,
+		},
+		{
+			name:      "posttest-ambiguous",
+			files:     map[string]string{"package.json": `{"scripts":{"test":"vitest run","posttest":"echo bye"}}`},
+			wantRun:   "vitest",
+			wantMatch: true,
+			wantAmbig: true,
+		},
+		{
+			name:      "missing-package-json",
+			files:     map[string]string{"go.mod": "module example.com/x\n"},
+			wantRun:   "",
+			wantMatch: false,
+			wantAmbig: false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := inspectFixture(t, tc.files)
+			got := DetectNodeRunner(root)
+			if got.Runner != tc.wantRun || got.ScriptMatched != tc.wantMatch || got.Ambiguous != tc.wantAmbig || !slices.Equal(got.Command, tc.wantCmd) {
+				t.Fatalf("DetectNodeRunner = %+v, want runner=%q match=%v ambig=%v cmd=%v", got, tc.wantRun, tc.wantMatch, tc.wantAmbig, tc.wantCmd)
+			}
+			if _, ok := tc.files["package.json"]; ok {
+				inspected, err := InspectRoot(root)
+				if err != nil || len(inspected.Projects) != 1 {
+					t.Fatalf("InspectRoot = %+v, err=%v", inspected, err)
+				}
+				if !slices.Equal(inspected.Projects[0].Command, got.Command) {
+					t.Fatalf("command mismatch: inspect=%v detect=%v", inspected.Projects[0].Command, got.Command)
+				}
+			}
+		})
+	}
+}
