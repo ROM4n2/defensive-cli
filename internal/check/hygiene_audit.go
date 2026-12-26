@@ -68,7 +68,43 @@ func gitattributesPinFindings(root string, cfg hygiene.Config) []hygiene.Finding
 	return hygiene.CheckGitattributesPins(true, readAttributeLines(root), cfg.RequireEOLPin)
 }
 
+type stagedSnapshot struct {
+	loaded  bool
+	pathsOK bool
+	paths   []string
+	blobsOK bool
+	blobs   map[string][]byte
+}
+
+func (s *stagedSnapshot) load(root string) {
+	if s.loaded {
+		return
+	}
+	s.loaded = true
+	paths, ok := git.StagedPaths(root)
+	if !ok {
+		return
+	}
+	s.pathsOK = true
+	s.paths = paths
+	if len(paths) == 0 {
+		s.blobsOK = true
+		s.blobs = map[string][]byte{}
+		return
+	}
+	blobs, blobOK := git.CatFileBatch(root, paths)
+	if !blobOK {
+		return
+	}
+	s.blobsOK = true
+	s.blobs = blobs
+}
+
 func collectHygiene(root string, staged bool, warn func(rel, detail string)) (hygiene.Config, []hygiene.Finding, int, error) {
+	return collectHygieneWithSnapshot(root, staged, nil, warn)
+}
+
+func collectHygieneWithSnapshot(root string, staged bool, snap *stagedSnapshot, warn func(rel, detail string)) (hygiene.Config, []hygiene.Finding, int, error) {
 	cfg, err := loadHygieneConfig(root)
 	if err != nil {
 		return hygiene.Config{}, nil, 0, err
@@ -82,19 +118,22 @@ func collectHygiene(root string, staged bool, warn func(rel, detail string)) (hy
 	var paths []string
 	var stagedBlobs map[string][]byte
 	if staged {
-		values, ok := git.StagedPaths(root)
-		if !ok {
+		if snap == nil {
+			var local stagedSnapshot
+			snap = &local
+		}
+		snap.load(root)
+		if !snap.pathsOK {
 			return hygiene.Config{}, nil, 0, fmt.Errorf(
 				"`git diff --cached --name-only -z --diff-filter=ACMR` failed in %s (git unavailable or not a repository)", root,
 			)
 		}
-		paths = values
+		paths = snap.paths
 		if len(paths) > 0 {
-			blobs, blobOK := git.CatFileBatch(root, paths)
-			if !blobOK {
+			if !snap.blobsOK {
 				return hygiene.Config{}, nil, 0, fmt.Errorf("git cat-file exited 1")
 			}
-			stagedBlobs = blobs
+			stagedBlobs = snap.blobs
 		}
 	} else {
 		values, ok := git.TrackedPaths(root)
@@ -162,8 +201,12 @@ func isBrokenSymlink(path string) bool {
 }
 
 func runHygieneAudit(root string, staged bool) ([]Event, bool, error) {
+	return runHygieneAuditWithSnapshot(root, staged, nil)
+}
+
+func runHygieneAuditWithSnapshot(root string, staged bool, snap *stagedSnapshot) ([]Event, bool, error) {
 	warnings := sourceWarnings{}
-	cfg, findings, pathCount, err := collectHygiene(root, staged, warnings.add)
+	cfg, findings, pathCount, err := collectHygieneWithSnapshot(root, staged, snap, warnings.add)
 	if err != nil {
 		return nil, false, err
 	}

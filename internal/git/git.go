@@ -91,6 +91,52 @@ func ResolvePath(path string) string {
 	return ResolveAbs(path)
 }
 
+// RepoContext holds the Git facts resolved in a single rev-parse invocation.
+type RepoContext struct {
+	Root       string
+	GitDir     string
+	InWorkTree bool
+	InRepo     bool
+}
+
+// ResolveRepoContext resolves the repository root, absolute git dir, and
+// worktree membership with a single git rev-parse call, falling back to the
+// cleaned candidate path when outside a repository.
+func ResolveRepoContext(explicit string) RepoContext {
+	candidate := explicit
+	if candidate == "" {
+		if wd, err := os.Getwd(); err == nil {
+			candidate = wd
+		}
+	}
+	if candidate == "" {
+		return RepoContext{}
+	}
+	resolved := ResolvePath(candidate)
+	out, _, err := text(resolved, "rev-parse", "--show-toplevel", "--path-format=absolute", "--git-dir", "--is-inside-work-tree")
+	if err != nil || len(splitLines(out)) < 3 {
+		out, _, err = text(resolved, "rev-parse", "--show-toplevel", "--absolute-git-dir", "--is-inside-work-tree")
+	}
+	if err != nil {
+		return RepoContext{Root: resolved}
+	}
+	lines := splitLines(out)
+	if len(lines) < 3 {
+		return RepoContext{Root: resolved}
+	}
+	top := strings.TrimSpace(lines[0])
+	gitDir := strings.TrimSpace(lines[1])
+	if top == "" || gitDir == "" {
+		return RepoContext{Root: resolved}
+	}
+	return RepoContext{
+		Root:       ResolveAbs(top),
+		GitDir:     ResolveAbs(gitDir),
+		InWorkTree: strings.TrimSpace(lines[2]) == "true",
+		InRepo:     true,
+	}
+}
+
 // ResolveRoot mirrors resolve_root: explicit -C (or cwd), then the Git toplevel if any.
 func ResolveRoot(explicit string) string {
 	candidate := explicit
@@ -254,6 +300,16 @@ func consumeDiffLine(raw string, cursor *diffCursor, out *[]AddedLine) {
 }
 
 func AddedLines(target, rev string) []AddedLine {
+	entries, ok := StatusEntries(target)
+	if !ok {
+		entries = nil
+	}
+	return AddedLinesWithEntries(target, rev, entries)
+}
+
+// AddedLinesWithEntries parses added diff lines vs rev and appends untracked
+// file contents from the caller-supplied status entries without re-running git status.
+func AddedLinesWithEntries(target, rev string, entries []Entry) []AddedLine {
 	out, _, err := text(target, "-c", "core.quotePath=false", "diff", "--no-color", "--unified=0", "--no-renames", rev)
 	tracked := []AddedLine{}
 	if err == nil {
@@ -261,10 +317,6 @@ func AddedLines(target, rev string) []AddedLine {
 		for _, raw := range splitLines(out) {
 			consumeDiffLine(raw, &cursor, &tracked)
 		}
-	}
-	entries, ok := StatusEntries(target)
-	if !ok {
-		return tracked
 	}
 	for _, entry := range entries {
 		if entry.Code != "??" {
@@ -334,6 +386,15 @@ func VisibleFiles(target string, files []string) bool {
 func WorktreeTreeHash(target string) (string, bool) {
 	root, ok := Toplevel(target)
 	if !ok {
+		return "", false
+	}
+	return WorktreeTreeHashForRoot(root)
+}
+
+// WorktreeTreeHashForRoot hashes worktree contents for an already-resolved
+// repository toplevel without invoking an extra rev-parse --show-toplevel.
+func WorktreeTreeHashForRoot(root string) (string, bool) {
+	if root == "" {
 		return "", false
 	}
 	baseEnv := withoutEnv(os.Environ(), "GIT_INDEX_FILE")

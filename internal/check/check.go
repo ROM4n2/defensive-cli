@@ -68,7 +68,8 @@ func blockedResult(options Options, reason, action string, retry bool) Result {
 
 func Stop(options Options) Result {
 	start := time.Now()
-	root := git.ResolveRoot(options.ExplicitCwd)
+	repo := git.ResolveRepoContext(options.ExplicitCwd)
+	root := repo.Root
 	cfg, err := config.Load(root)
 	if err != nil {
 		var cfgErr *config.ConfigError
@@ -86,10 +87,10 @@ func Stop(options Options) Result {
 		return res
 	}
 
-	gitDir, hasDir := git.Dir(root)
-	if !hasDir {
+	if !repo.InRepo || repo.GitDir == "" {
 		return errorResult(options, "cannot resolve the git directory", "run this from inside a Git repository.")
 	}
+	gitDir := repo.GitDir
 	defer func() {
 		recordSlowCheck(gitDir, "stop", options.Version, time.Since(start))
 	}()
@@ -111,34 +112,42 @@ func Stop(options Options) Result {
 	}
 	filtered := gate.FilterPrivate(gateEntries)
 
-	files, added, deleted := git.DiffNumStat(root, "HEAD")
-	for _, entry := range filtered {
-		if entry.Code != "??" {
-			continue
-		}
-		path := filepath.Join(root, filepath.FromSlash(entry.Rel))
-		info, statErr := os.Stat(path)
-		if statErr != nil || !info.Mode().IsRegular() {
-			continue
-		}
-		body, readErr := os.ReadFile(path)
-		if readErr != nil {
-			continue
-		}
-		files++
-		added += gate.LineCount(strings.ToValidUTF8(string(body), "\uFFFD"))
-	}
-
-	addedRaw := git.AddedLines(root, "HEAD")
-	gateLines := make([]gate.Line, 0, len(addedRaw))
-	for _, line := range addedRaw {
-		gateLines = append(gateLines, gate.Line{Rel: line.Rel, No: line.No, Text: line.Text})
-	}
-
-	treeHash, hasTree := git.WorktreeTreeHash(root)
 	statePath := storage.StatePath(gitDir)
 	previous := storage.Load(statePath)
-	matches := hasTree && receipt.Matches(receipt.Proof{TreeHash: previous.TreeHash}, treeHash)
+	var (
+		files, added, deleted int
+		gateLines             []gate.Line
+		treeHash              string
+		hasTree, matches      bool
+	)
+	if len(filtered) > 0 {
+		files, added, deleted = git.DiffNumStat(root, "HEAD")
+		for _, entry := range filtered {
+			if entry.Code != "??" {
+				continue
+			}
+			path := filepath.Join(root, filepath.FromSlash(entry.Rel))
+			info, statErr := os.Stat(path)
+			if statErr != nil || !info.Mode().IsRegular() {
+				continue
+			}
+			body, readErr := os.ReadFile(path)
+			if readErr != nil {
+				continue
+			}
+			files++
+			added += gate.LineCount(strings.ToValidUTF8(string(body), "\uFFFD"))
+		}
+
+		addedRaw := git.AddedLinesWithEntries(root, "HEAD", rawEntries)
+		gateLines = make([]gate.Line, 0, len(addedRaw))
+		for _, line := range addedRaw {
+			gateLines = append(gateLines, gate.Line{Rel: line.Rel, No: line.No, Text: line.Text})
+		}
+
+		treeHash, hasTree = git.WorktreeTreeHashForRoot(root)
+		matches = hasTree && receipt.Matches(receipt.Proof{TreeHash: previous.TreeHash}, treeHash)
+	}
 
 	verdict := gate.Evaluate(gate.Input{
 		Entries:         gateEntries,
@@ -197,7 +206,8 @@ func acceptanceError(reason, action string) AcceptanceResult {
 
 // RequireAcceptance verifies the current worktree has a local acceptance receipt bound to it.
 func RequireAcceptance(options Options) AcceptanceResult {
-	root := git.ResolveRoot(options.ExplicitCwd)
+	repo := git.ResolveRepoContext(options.ExplicitCwd)
+	root := repo.Root
 	cfg, err := config.Load(root)
 	if err != nil {
 		var cfgErr *config.ConfigError
@@ -220,10 +230,10 @@ func RequireAcceptance(options Options) AcceptanceResult {
 			"configure `[tests] acceptance_command` in .dfs.toml.",
 		)
 	}
-	gitDir, hasDir := git.Dir(root)
-	if !hasDir {
+	if !repo.InRepo || repo.GitDir == "" {
 		return acceptanceError("cannot resolve the git directory", "run this from inside a Git repository.")
 	}
+	gitDir := repo.GitDir
 	lock, err := storage.LockReceipt(gitDir)
 	if err != nil {
 		return acceptanceError("receipt transaction unavailable — "+err.Error(), "wait for the run/check or fix Git directory permissions, then re-run `dfs-cli check`.")
@@ -232,7 +242,7 @@ func RequireAcceptance(options Options) AcceptanceResult {
 	if err := storage.RequireSettled(gitDir); err != nil {
 		return acceptanceError(err.Error(), "re-run `dfs-cli run` to settle receipt evidence.")
 	}
-	treeHash, ok := git.WorktreeTreeHash(root)
+	treeHash, ok := git.WorktreeTreeHashForRoot(root)
 	if !ok {
 		return acceptanceError("cannot compute the worktree tree hash", "fix the input above and re-run `dfs-cli check`.")
 	}
