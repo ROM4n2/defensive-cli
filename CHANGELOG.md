@@ -1,14 +1,26 @@
 # Changelog
 
-## Unreleased
+## v5.2.1 (2026-12-26)
 
 ### Changed
 
-- **Hot-path Git subprocess deduplication (`stop`, `pre-commit`, `receipt`, `--require-acceptance`):** added `git.ResolveRepoContext`, `git.AddedLinesWithEntries`, and `git.WorktreeTreeHashForRoot` to collapse repeated `rev-parse` and `status` invocations; shared a single `stagedSnapshot` (`git diff --cached` + `git cat-file --batch`) across `pre-commit` leak and hygiene checks; and skipped redundant `diff` / tree-hash spawns in `check --mode stop` when the filtered status is already empty (`BasisClean`, preserving `FailCount` reset and receipt-lock invariants).
+- **Hot-path Git subprocess deduplication (`stop`, `pre-commit`, `receipt`, `--require-acceptance`, #127):** added `git.ResolveRepoContext`, `git.AddedLinesWithEntries`, and `git.WorktreeTreeHashForRoot` to collapse repeated `rev-parse` and `status` invocations; shared a single `stagedSnapshot` (`git diff --cached` + `git cat-file --batch`) across `pre-commit` leak and hygiene checks; and skipped redundant `diff` / tree-hash spawns in `check --mode stop` when the filtered status is already empty (`BasisClean`, preserving `FailCount` reset and receipt-lock invariants). Verified on Windows (`git 2.56.0`, 314 tracked files, 15 warm runs): clean `stop` `11 → 2` spawns (p50 `991.1ms → 153.8ms`, `-84.5%`), dirty `stop` `11 → 8` (`1033.7ms → 777.5ms`), `pre-commit` `9 → 5` (`630.5ms → 334.6ms`, `-46.9%`), `receipt` `9 → 6` (`784.2ms → 559.0ms`, `-28.7%`).
 
 ### Fixed
 
-- **Fail-closed guard for `pnpm-workspace.yaml` and monorepo/nested Node shared configs:** `DetectNodeRunner` now marks repositories with a root `pnpm-workspace.yaml` as ambiguous (matching `package.json.workspaces`) so pnpm monorepos cannot silently enter single-package Node impact selection; `NodeSharedPaths` now covers `pnpm-workspace.yaml`, `turbo.json`, `nx.json`, `lerna.json`, and nested `**/package.json`, `**/tsconfig*.json`, `**/jsconfig.json`, `**/vitest.config.*`, `**/vitest.workspace.*`, `**/vite.config.*`, `**/jest.config.*`, `**/jest.setup.*`, and `**/babel.config.*` (single source shared with `nodeImpactFingerprint`).
+- **Fail-closed guard for `pnpm-workspace.yaml` and monorepo/nested Node shared configs (#126):** `DetectNodeRunner` now marks repositories with a root `pnpm-workspace.yaml` as ambiguous (matching `package.json.workspaces`) so pnpm monorepos cannot silently enter single-package Node impact selection; `NodeSharedPaths` now covers `pnpm-workspace.yaml`, `turbo.json`, `nx.json`, `lerna.json`, and nested `**/package.json`, `**/tsconfig*.json`, `**/jsconfig.json`, `**/vitest.config.*`, `**/vitest.workspace.*`, `**/vite.config.*`, `**/jest.config.*`, `**/jest.setup.*`, and `**/babel.config.*` (single source shared with `nodeImpactFingerprint`). Research brief persisted at `docs/specs/2026-12-26-node-monorepo-workspaces-research.md`.
+
+### Known Limitations
+
+- Automatic Node monorepo `workspaces` impact selection remains deferred per `docs/specs/2026-12-26-node-monorepo-workspaces-research.md`; monorepos should continue using reviewed whole-repository commands or `[tests.scopes]`.
+- `govulncheck` was not installed on the local Windows release host (`go.mod` and `go.sum` are unchanged since `v5.0.1`).
+
+### Rollback Procedure
+
+1. **Artifact:** downgrade to `v5.2.0` from GitHub Releases (`dfs-cli-windows-amd64.exe` / `dfs-cli-linux-amd64` with `SHA256SUMS`).
+2. **Data:** N/A — `v5.2.1` introduces no new `<git-dir>/` runtime files or state format changes.
+3. **Schema:** N/A — no external or database schema migrations; `dfs-state.json` is unchanged.
+4. **Config / Channel:** N/A — `.dfs.toml` schema is unchanged; note that pnpm monorepos declaring `pnpm-workspace.yaml` without `package.json.workspaces` are now fail-closed as ambiguous on `v5.2.1`.
 
 ## v5.2.0 (2026-12-25)
 
