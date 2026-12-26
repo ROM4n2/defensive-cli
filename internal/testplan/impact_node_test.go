@@ -62,6 +62,12 @@ func TestSelectNodeImpactFallbacks(t *testing.T) {
 		{"node-shared-lockfile", func(in *NodeImpactInput) { in.Changes = []TreeChange{{Status: "M", Path: "pnpm-lock.yaml"}} }, "shared"},
 		{"node-shared-vitest-cfg", func(in *NodeImpactInput) { in.Changes = []TreeChange{{Status: "M", Path: "vitest.config.ts"}} }, "shared"},
 		{"node-shared-jest-cfg", func(in *NodeImpactInput) { in.Changes = []TreeChange{{Status: "M", Path: "jest.config.cjs"}} }, "shared"},
+		{"node-shared-pnpm-workspace", func(in *NodeImpactInput) { in.Changes = []TreeChange{{Status: "M", Path: "pnpm-workspace.yaml"}} }, "shared"},
+		{"node-shared-turbo", func(in *NodeImpactInput) { in.Changes = []TreeChange{{Status: "M", Path: "turbo.json"}} }, "shared"},
+		{"node-shared-nx", func(in *NodeImpactInput) { in.Changes = []TreeChange{{Status: "M", Path: "nx.json"}} }, "shared"},
+		{"node-shared-nested-pkg", func(in *NodeImpactInput) { in.Changes = []TreeChange{{Status: "M", Path: "packages/core/package.json"}} }, "shared"},
+		{"node-shared-nested-vitest-cfg", func(in *NodeImpactInput) { in.Changes = []TreeChange{{Status: "M", Path: "packages/app/vitest.config.ts"}} }, "shared"},
+		{"node-shared-nested-tsconfig", func(in *NodeImpactInput) { in.Changes = []TreeChange{{Status: "M", Path: "packages/core/tsconfig.json"}} }, "shared"},
 		{"default-shared-dfs", func(in *NodeImpactInput) { in.Changes = []TreeChange{{Status: "M", Path: ".dfs.toml"}} }, "shared"},
 		{"custom-shared-path", func(in *NodeImpactInput) {
 			in.SharedPaths = []string{"fixtures/global/**"}

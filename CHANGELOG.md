@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Fail-closed guard for `pnpm-workspace.yaml` and monorepo/nested Node shared configs:** `DetectNodeRunner` now marks repositories with a root `pnpm-workspace.yaml` as ambiguous (matching `package.json.workspaces`) so pnpm monorepos cannot silently enter single-package Node impact selection; `NodeSharedPaths` now covers `pnpm-workspace.yaml`, `turbo.json`, `nx.json`, `lerna.json`, and nested `**/package.json`, `**/tsconfig*.json`, `**/jsconfig.json`, `**/vitest.config.*`, `**/vitest.workspace.*`, `**/vite.config.*`, `**/jest.config.*`, `**/jest.setup.*`, and `**/babel.config.*` (single source shared with `nodeImpactFingerprint`).
+
 ## v5.2.0 (2026-12-25)
 
 ### Added

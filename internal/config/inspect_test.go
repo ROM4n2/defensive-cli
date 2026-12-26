@@ -67,6 +67,7 @@ func TestInspectRootDeclinesUnknownOrMalformed(t *testing.T) {
 		{"package.json": `{"scripts":{"test":"vitest"}}`},
 		{"package.json": `{"scripts":{"test":"jest","pretest":"touch sentinel"}}`},
 		{"package.json": `{"scripts":{"test":"jest"},"workspaces":["packages/*"]}`},
+		{"package.json": `{"scripts":{"test":"vitest run"}}`, "pnpm-workspace.yaml": "packages:\n  - 'packages/*'\n"},
 		{"package.json": `{"scripts":{"test":"jest"},"packageManager":"yarn@1"}`, "pnpm-lock.yaml": ""},
 		{"pyproject.toml": "[tool"},
 		{"pyproject.toml": "[project]\ndependencies=[\"pytest-cov\"]"},
@@ -142,6 +143,12 @@ func TestDetectNodeRunnerParityWithInspect(t *testing.T) {
 		{
 			name:      "workspaces-ambiguous",
 			files:     map[string]string{"package.json": `{"scripts":{"test":"jest"},"workspaces":["packages/*"]}`},
+			wantRun:   "",
+			wantAmbig: true,
+		},
+		{
+			name:      "pnpm-workspace-ambiguous",
+			files:     map[string]string{"package.json": `{"scripts":{"test":"vitest run"}}`, "pnpm-workspace.yaml": "packages:\n  - 'packages/*'\n"},
 			wantRun:   "",
 			wantAmbig: true,
 		},

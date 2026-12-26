@@ -52,7 +52,7 @@ func detectNodeRunnerInRoot(dir *os.Root) NodeRunnerInfo {
 		info.Note = "package.json could not be parsed safely"
 		return info
 	}
-	if len(pkg.Workspaces) != 0 && string(pkg.Workspaces) != "null" {
+	if (len(pkg.Workspaces) != 0 && string(pkg.Workspaces) != "null") || markerPresent(dir, "pnpm-workspace.yaml") {
 		info.Ambiguous = true
 		info.Note = "workspace declarations require a reviewed whole-repository command"
 		return info
