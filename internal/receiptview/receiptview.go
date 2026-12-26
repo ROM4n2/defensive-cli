@@ -51,12 +51,13 @@ func worktreeID(root, gitDir string) string {
 
 // Show reads the receipt for the current worktree and renders it.
 func Show(options Options) Result {
-	root := git.ResolveRoot(options.ExplicitCwd)
+	repo := git.ResolveRepoContext(options.ExplicitCwd)
+	root := repo.Root
 	if root == "" {
 		return blocked("receipt: cannot resolve the working directory.",
 			"run `dfs-cli receipt` from inside a Git repository.")
 	}
-	if _, ok := git.Toplevel(root); !ok {
+	if !repo.InRepo {
 		return blocked("receipt: not inside a Git repository.",
 			"run `dfs-cli receipt` from inside a Git repository.")
 	}
@@ -65,8 +66,8 @@ func Show(options Options) Result {
 		return blocked("receipt: cannot load .dfs.toml (details omitted from export).",
 			"fix .dfs.toml so it parses, then re-run `dfs-cli receipt`.")
 	}
-	gitDir, hasDir := git.Dir(root)
-	if !hasDir {
+	gitDir := repo.GitDir
+	if gitDir == "" {
 		return blocked("receipt: cannot resolve the git directory.",
 			"run `dfs-cli receipt` from inside a Git repository.")
 	}
@@ -77,7 +78,7 @@ func Show(options Options) Result {
 		record = storage.Load(statePath)
 		hasReceipt = record.TreeHash != ""
 	}
-	currentTree, treeKnown := git.WorktreeTreeHash(root)
+	currentTree, treeKnown := git.WorktreeTreeHashForRoot(root)
 	head, _ := git.HeadFullSHA(root)
 
 	acceptanceMatches := false

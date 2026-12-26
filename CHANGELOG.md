@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Changed
+
+- **Hot-path Git subprocess deduplication (`stop`, `pre-commit`, `receipt`, `--require-acceptance`):** added `git.ResolveRepoContext`, `git.AddedLinesWithEntries`, and `git.WorktreeTreeHashForRoot` to collapse repeated `rev-parse` and `status` invocations; shared a single `stagedSnapshot` (`git diff --cached` + `git cat-file --batch`) across `pre-commit` leak and hygiene checks; and skipped redundant `diff` / tree-hash spawns in `check --mode stop` when the filtered status is already empty (`BasisClean`, preserving `FailCount` reset and receipt-lock invariants).
+
 ### Fixed
 
 - **Fail-closed guard for `pnpm-workspace.yaml` and monorepo/nested Node shared configs:** `DetectNodeRunner` now marks repositories with a root `pnpm-workspace.yaml` as ambiguous (matching `package.json.workspaces`) so pnpm monorepos cannot silently enter single-package Node impact selection; `NodeSharedPaths` now covers `pnpm-workspace.yaml`, `turbo.json`, `nx.json`, `lerna.json`, and nested `**/package.json`, `**/tsconfig*.json`, `**/jsconfig.json`, `**/vitest.config.*`, `**/vitest.workspace.*`, `**/vite.config.*`, `**/jest.config.*`, `**/jest.setup.*`, and `**/babel.config.*` (single source shared with `nodeImpactFingerprint`).

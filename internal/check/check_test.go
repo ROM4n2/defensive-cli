@@ -267,3 +267,26 @@ func TestStopPreservesProvenanceOnFailCountIncrement(t *testing.T) {
 		t.Fatalf("stop dropped provenance:\n got: %+v\nwant: %+v", after, want)
 	}
 }
+
+func TestStopCleanResetsFailCountWithoutTreeHash(t *testing.T) {
+	repo := initCheckRepo(t, "[tests]\ncommand = [\"go\", \"test\", \"./...\"]\n")
+	gitDir, ok := git.Dir(repo)
+	if !ok {
+		t.Fatal("git dir failed")
+	}
+	statePath := storage.StatePath(gitDir)
+	if err := storage.Save(statePath, storage.Record{FailCount: 2}); err != nil {
+		t.Fatal(err)
+	}
+	res := Stop(Options{ExplicitCwd: repo})
+	if res.ExitCode != 0 || !res.Allowed || res.Status != StatusClean || res.TreeHash != "" {
+		t.Fatalf("clean stop = %+v, want allow/clean with empty TreeHash", res)
+	}
+	after, err := storage.ReadState(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.FailCount != 0 {
+		t.Fatalf("expected FailCount reset to 0, got %d", after.FailCount)
+	}
+}

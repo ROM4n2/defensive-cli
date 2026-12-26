@@ -112,24 +112,25 @@ func leakFindingEvents(scope string, pathCount int, findings []leak.Finding, pas
 	return []Event{{Kind: EventPass, Text: passText}}, false
 }
 
-func runLeakStaged(root string, allowlist leak.Allowlist, extra []*regexp.Regexp) ([]Event, bool) {
-	if !git.IsInsideWorkTree(root) {
+func runLeakStaged(root string, inWorkTree bool, snap *stagedSnapshot, allowlist leak.Allowlist, extra []*regexp.Regexp) ([]Event, bool) {
+	if !inWorkTree {
 		return errorEvents("leak(staged): not a git repository: "+root, "run this inside a Git working tree."), true
 	}
-	paths, ok := git.StagedPaths(root)
-	if !ok {
+	snap.load(root)
+	if !snap.pathsOK {
 		return errorEvents("leak(staged): could not enumerate staged paths.", "check `git status` health, then re-run the gate."), true
 	}
+	paths := snap.paths
 	if len(paths) == 0 {
 		return []Event{{Kind: EventPass, Text: "leak(staged): 0 staged files."}}, false
 	}
-	blobs, ok := git.CatFileBatch(root, paths)
-	if !ok {
+	if !snap.blobsOK {
 		return errorEvents(
 			"leak(staged): could not read staged blobs (git cat-file --batch).",
 			"re-run after `git add` completes; if it persists, inspect the index.",
 		), true
 	}
+	blobs := snap.blobs
 	candidates := leak.LFScriptCandidates(paths)
 	var attrs map[string]string
 	if len(candidates) > 0 {
@@ -262,12 +263,14 @@ func EmitBaseline(options Options) Result {
 
 func PreCommit(options Options) Result {
 	start := time.Now()
-	root := git.ResolveRoot(options.ExplicitCwd)
+	repo := git.ResolveRepoContext(options.ExplicitCwd)
+	root := repo.Root
 	cfg, events, ok, unknownKey := loadCheckConfig(root, options.Version)
 	if !ok {
 		return configFailureResult(events, unknownKey)
 	}
-	if gitDir, hasDir := git.Dir(root); hasDir {
+	if repo.InRepo && repo.GitDir != "" {
+		gitDir := repo.GitDir
 		defer func() {
 			recordSlowCheck(gitDir, "pre-commit", options.Version, time.Since(start))
 		}()
@@ -290,8 +293,9 @@ func PreCommit(options Options) Result {
 	}
 	events = nil
 	ok = true
+	var snap stagedSnapshot
 	if options.Only == "" || options.Only == "leak" {
-		leakEvents, failed := runLeakStaged(root, allowlist, extra)
+		leakEvents, failed := runLeakStaged(root, repo.InWorkTree, &snap, allowlist, extra)
 		events = append(events, leakEvents...)
 		if failed {
 			ok = false
@@ -304,7 +308,7 @@ func PreCommit(options Options) Result {
 		}
 	}
 	if options.Only == "" || options.Only == "hygiene" {
-		hygieneEvents, failed, fatal := runHygieneAudit(root, true)
+		hygieneEvents, failed, fatal := runHygieneAuditWithSnapshot(root, true, &snap)
 		if fatal != nil {
 			events = append(events, errorEvents(fatal.Error(), fixInputAction)...)
 			return resultWithEvents(1, events)
