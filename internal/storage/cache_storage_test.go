@@ -15,7 +15,14 @@ func TestImpactBaselineRoundTripAndFailClosed(t *testing.T) {
 		Schema:      ImpactBaselineSchema,
 		Tree:        strings.Repeat("a", 40),
 		Fingerprint: "fp123",
-		VerifiedAt:  "2026-12-24T12:00:00+00:00",
+		FingerprintParts: &BaselineFingerprintParts{
+			Policy:      "full",
+			PolicyHash:  "ph",
+			CommandHash: "ch",
+			ToolsHash:   "th",
+			EnvHash:     "eh",
+		},
+		VerifiedAt: "2026-12-24T12:00:00+00:00",
 		Nodes: map[string]BaselineGraphNode{
 			"x/a": {ImportPath: "x/a", Dir: "a", HasTests: true, CodeFiles: []string{"a/a.go"}, TestFiles: []string{"a/a_test.go"}},
 		},
@@ -26,6 +33,24 @@ func TestImpactBaselineRoundTripAndFailClosed(t *testing.T) {
 	got, ok := LoadImpactBaseline(path)
 	if !ok || !reflect.DeepEqual(got, rec) {
 		t.Fatalf("round trip failed: ok=%v got=%+v want=%+v", ok, got, rec)
+	}
+
+	// Legacy baseline JSON without fingerprint_parts stays valid and omits the field on save.
+	legacy := rec
+	legacy.FingerprintParts = nil
+	if err := SaveImpactBaseline(path, legacy); err != nil {
+		t.Fatalf("save legacy: %v", err)
+	}
+	rawLegacy, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(rawLegacy), "fingerprint_parts") {
+		t.Fatalf("expected fingerprint_parts to be omitted when nil: %s", string(rawLegacy))
+	}
+	gotLegacy, ok := LoadImpactBaseline(path)
+	if !ok || gotLegacy.FingerprintParts != nil || !reflect.DeepEqual(gotLegacy, legacy) {
+		t.Fatalf("legacy round trip failed: ok=%v got=%+v want=%+v", ok, gotLegacy, legacy)
 	}
 
 	// Corrupt JSON fails closed.

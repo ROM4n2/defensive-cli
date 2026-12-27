@@ -17,19 +17,20 @@ import (
 	"github.com/ROM4n2/defensive-cli/internal/testplan"
 )
 
-func saveNodeImpactBaselineAfterFull(ctx context.Context, root, gitDir, tree, fingerprint, verifiedAt, adapter string, runner []string, maxEntries int, saveBaseline bool, deadline time.Time) {
+func saveNodeImpactBaselineAfterFull(ctx context.Context, root, gitDir, tree, fingerprint string, fpParts reuse.FingerprintParts, verifiedAt, adapter string, runner []string, maxEntries int, saveBaseline bool, deadline time.Time) {
 	if saveBaseline && ctx.Err() == nil && adapter != "" && len(runner) > 0 {
 		if files, ok, _, canceled := runNodeListProbe(ctx, root, gitDir, runner, adapter, nil, deadline); ok && !canceled && len(files) > 0 {
 			_ = storage.SaveImpactBaseline(
 				storage.ImpactBaselinePath(gitDir),
 				storage.ImpactBaselineRecord{
-					Schema:        storage.ImpactBaselineSchema,
-					Adapter:       adapter,
-					Tree:          tree,
-					Fingerprint:   fingerprint,
-					VerifiedAt:    verifiedAt,
-					TotalTestable: len(files),
-					TestFiles:     files,
+					Schema:           storage.ImpactBaselineSchema,
+					Adapter:          adapter,
+					Tree:             tree,
+					Fingerprint:      fingerprint,
+					FingerprintParts: reuseToStorageFingerprintParts(fpParts),
+					VerifiedAt:       verifiedAt,
+					TotalTestable:    len(files),
+					TestFiles:        files,
 				},
 			)
 		}
@@ -40,7 +41,10 @@ func saveNodeImpactBaselineAfterFull(ctx context.Context, root, gitDir, tree, fi
 	_ = storage.SaveUnitCache(storage.UnitCachePath(gitDir), reuseToStorageUnitCache(state))
 }
 
-func runNodeFullWithBaseline(ctx context.Context, root, gitDir string, cfg config.Config, plan testplan.Plan, initialTree, fingerprint, adapter string, runner []string, fallbackReason string, saveBaseline bool, timeout time.Duration, deadline time.Time, invocations []invocation, options Options) Result {
+func runNodeFullWithBaseline(ctx context.Context, root, gitDir string, cfg config.Config, plan testplan.Plan, initialTree, fingerprint string, fpParts reuse.FingerprintParts, adapter string, runner []string, fallbackReason string, saveBaseline bool, timeout time.Duration, deadline time.Time, invocations []invocation, options Options) Result {
+	if cfg.Impact.Enabled && fallbackReason != "" {
+		recordRunEvent(gitDir, storage.CLIEventImpactFallback, options.Version, fallbackReason)
+	}
 	results, failure := executeInvocations(ctx, root, invocations, timeout, deadline, options)
 	if failure != nil {
 		err := persistFailureCache(gitDir, initialTree, nil)
@@ -76,7 +80,7 @@ func runNodeFullWithBaseline(ctx context.Context, root, gitDir string, cfg confi
 		return *recFail
 	}
 	if fingerprint != "" {
-		saveNodeImpactBaselineAfterFull(ctx, root, gitDir, initialTree, fingerprint, record.VerifiedAt, adapter, runner, maxFullEntriesForConfig(cfg), saveBaseline, deadline)
+		saveNodeImpactBaselineAfterFull(ctx, root, gitDir, initialTree, fingerprint, fpParts, record.VerifiedAt, adapter, runner, maxFullEntriesForConfig(cfg), saveBaseline, deadline)
 	}
 	return Result{
 		ExitCode:       0,
@@ -102,7 +106,7 @@ func runNodeImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 	adapter, scriptMatched, mismatch := resolveNodeImpactAdapter(root, cfg)
 	if mismatch != "" {
 		if cfg.Impact.Enabled {
-			return runNodeFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, "", "", nil, mismatch, false, timeout, deadline, invocations, options), true
+			return runNodeFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, "", reuse.FingerprintParts{}, "", nil, mismatch, false, timeout, deadline, invocations, options), true
 		}
 		return Result{}, false
 	}
@@ -112,22 +116,22 @@ func runNodeImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 	// Check canonical command eligibility BEFORE cache lookup or writing FullEntries
 	// so partial/custom/lifecycle-bypassing commands can never be cached as full passes.
 	if eligible, reason := engine.NodeCommandAllowlisted(plan.Argv, adapter, scriptMatched); !eligible {
-		return runNodeFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, "", adapter, nil, reason, false, timeout, deadline, invocations, options), true
+		return runNodeFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, "", reuse.FingerprintParts{}, adapter, nil, reason, false, timeout, deadline, invocations, options), true
 	}
 	runner, runnerVersion, runnerOK, runnerReason := resolveLocalNodeRunner(root, adapter)
 	if !runnerOK {
 		if cfg.Impact.Enabled {
-			return runNodeFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, "", adapter, nil, runnerReason, false, timeout, deadline, invocations, options), true
+			return runNodeFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, "", reuse.FingerprintParts{}, adapter, nil, runnerReason, false, timeout, deadline, invocations, options), true
 		}
 		return Result{}, false
 	}
-	fingerprint, fpOK := nodeImpactFingerprint(ctx, root, initialTree, adapter, runnerVersion, cfg, plan.Argv, deadline)
+	fingerprint, fpParts, fpOK := nodeImpactFingerprint(ctx, root, initialTree, adapter, runnerVersion, cfg, plan.Argv, deadline)
 	if ctx.Err() != nil {
 		return blocked("run: canceled; no new receipt was issued.", "re-run `dfs-cli run` when ready."), true
 	}
 	if !fpOK {
 		if cfg.Impact.Enabled {
-			return runNodeFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, "", adapter, runner, "cannot probe Node toolchain inputs", false, timeout, deadline, invocations, options), true
+			return runNodeFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, "", reuse.FingerprintParts{}, adapter, runner, "cannot probe Node toolchain inputs", false, timeout, deadline, invocations, options), true
 		}
 		return Result{}, false
 	}
@@ -166,30 +170,31 @@ func runNodeImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 		} else if isCI {
 			reason = "CI environment disables cache"
 		}
-		return runNodeFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, fingerprint, adapter, runner, reason, false, timeout, deadline, invocations, options), true
+		return runNodeFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, fingerprint, fpParts, adapter, runner, reason, false, timeout, deadline, invocations, options), true
 	}
 	if options.Fresh {
-		return runNodeFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, fingerprint, adapter, runner, "fresh run bypasses impact selection", true, timeout, deadline, invocations, options), true
+		return runNodeFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, fingerprint, fpParts, adapter, runner, "fresh run bypasses impact selection", true, timeout, deadline, invocations, options), true
 	}
 	if isCI {
-		return runNodeFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, fingerprint, adapter, runner, "CI environment disables impact selection", true, timeout, deadline, invocations, options), true
+		return runNodeFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, fingerprint, fpParts, adapter, runner, "CI environment disables impact selection", true, timeout, deadline, invocations, options), true
 	}
 	baseline, baseOK := storage.LoadImpactBaseline(storage.ImpactBaselinePath(gitDir))
 	if !baseOK {
-		return runNodeFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, fingerprint, adapter, runner, "missing or unreadable impact baseline", true, timeout, deadline, invocations, options), true
+		return runNodeFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, fingerprint, fpParts, adapter, runner, "missing or unreadable impact baseline", true, timeout, deadline, invocations, options), true
 	}
 	if baseline.Adapter != adapter {
-		return runNodeFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, fingerprint, adapter, runner, "impact baseline adapter changed", true, timeout, deadline, invocations, options), true
+		return runNodeFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, fingerprint, fpParts, adapter, runner, "impact baseline adapter changed", true, timeout, deadline, invocations, options), true
 	}
 	if baseline.Fingerprint != fingerprint {
-		return runNodeFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, fingerprint, adapter, runner, "impact baseline fingerprint changed", true, timeout, deadline, invocations, options), true
+		reason := reuse.DescribeFingerprintChange(storageToReuseFingerprintParts(baseline.FingerprintParts), fpParts, cfg.Cache.EnvKeysSet)
+		return runNodeFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, fingerprint, fpParts, adapter, runner, reason, true, timeout, deadline, invocations, options), true
 	}
 	rawChanges, diffOK := git.DiffTreeStatus(root, baseline.Tree, initialTree)
 	if !diffOK {
-		return runNodeFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, fingerprint, adapter, runner, "cannot diff impact baseline tree against worktree", true, timeout, deadline, invocations, options), true
+		return runNodeFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, fingerprint, fpParts, adapter, runner, "cannot diff impact baseline tree against worktree", true, timeout, deadline, invocations, options), true
 	}
 	if len(rawChanges) == 0 {
-		return runNodeFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, fingerprint, adapter, runner, "no changed paths since baseline", true, timeout, deadline, invocations, options), true
+		return runNodeFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, fingerprint, fpParts, adapter, runner, "no changed paths since baseline", true, timeout, deadline, invocations, options), true
 	}
 	changes := make([]testplan.TreeChange, len(rawChanges))
 	changedFiles := make([]string, 0, len(rawChanges))
@@ -197,10 +202,10 @@ func runNodeImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 		changes[i] = testplan.TreeChange{Status: c.Status, Path: c.Path}
 		status := strings.ToUpper(strings.TrimSpace(c.Status))
 		if strings.HasPrefix(status, "D") {
-			return runNodeFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, fingerprint, adapter, runner, "deleted file changed: "+c.Path, true, timeout, deadline, invocations, options), true
+			return runNodeFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, fingerprint, fpParts, adapter, runner, "deleted file changed: "+c.Path, true, timeout, deadline, invocations, options), true
 		}
 		if strings.HasPrefix(status, "R") || strings.HasPrefix(status, "C") {
-			return runNodeFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, fingerprint, adapter, runner, "renamed/copied file changed: "+c.Path, true, timeout, deadline, invocations, options), true
+			return runNodeFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, fingerprint, fpParts, adapter, runner, "renamed/copied file changed: "+c.Path, true, timeout, deadline, invocations, options), true
 		}
 		changedFiles = append(changedFiles, c.Path)
 	}
@@ -224,20 +229,20 @@ func runNodeImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 		MaxAffectedRatio: cfg.Impact.MaxAffectedRatio,
 	})
 	if decision.Fallback {
-		return runNodeFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, fingerprint, adapter, runner, decision.FallbackReason, true, timeout, deadline, invocations, options), true
+		return runNodeFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, fingerprint, fpParts, adapter, runner, decision.FallbackReason, true, timeout, deadline, invocations, options), true
 	}
 
 	toRunIDs := make([]string, len(decision.Units))
 	for i, u := range decision.Units {
 		toRunIDs[i] = u.ID
 		if adapter == "vitest" && hasVitestRegexMeta(u.ID) {
-			return runNodeFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, fingerprint, adapter, runner, "vitest path contains regex metacharacters: "+u.ID, true, timeout, deadline, invocations, options), true
+			return runNodeFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, fingerprint, fpParts, adapter, runner, "vitest path contains regex metacharacters: "+u.ID, true, timeout, deadline, invocations, options), true
 		}
 	}
 
 	tmpFile, err := os.CreateTemp(gitDir, nodeReportTempPattern)
 	if err != nil {
-		return runNodeFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, fingerprint, adapter, runner, "cannot create ephemeral JSON report file", true, timeout, deadline, invocations, options), true
+		return runNodeFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, fingerprint, fpParts, adapter, runner, "cannot create ephemeral JSON report file", true, timeout, deadline, invocations, options), true
 	}
 	reportPath := tmpFile.Name()
 	_ = tmpFile.Close()
@@ -253,7 +258,7 @@ func runNodeImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 		argv = append(argv, "--json", "--outputFile="+reportPath)
 	}
 	if argvByteLen(argv) > maxNodeArgvBytes {
-		return runNodeFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, fingerprint, adapter, runner, "impact run command exceeds 16 KiB argv limit", true, timeout, deadline, invocations, options), true
+		return runNodeFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, fingerprint, fpParts, adapter, runner, "impact run command exceeds 16 KiB argv limit", true, timeout, deadline, invocations, options), true
 	}
 
 	reqTimeout := time.Duration(0)

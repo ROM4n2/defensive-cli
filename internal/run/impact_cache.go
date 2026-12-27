@@ -144,7 +144,33 @@ func baselineToSnapshot(rec storage.ImpactBaselineRecord) testplan.GoGraphSnapsh
 	return testplan.GoGraphSnapshot{Nodes: nodes}
 }
 
-func snapshotToBaseline(tree, fingerprint, verifiedAt string, snap testplan.GoGraphSnapshot) storage.ImpactBaselineRecord {
+func reuseToStorageFingerprintParts(p reuse.FingerprintParts) *storage.BaselineFingerprintParts {
+	if !p.Complete() {
+		return nil
+	}
+	return &storage.BaselineFingerprintParts{
+		Policy:      p.Policy,
+		PolicyHash:  p.PolicyHash,
+		CommandHash: p.CommandHash,
+		ToolsHash:   p.ToolsHash,
+		EnvHash:     p.EnvHash,
+	}
+}
+
+func storageToReuseFingerprintParts(p *storage.BaselineFingerprintParts) reuse.FingerprintParts {
+	if p == nil {
+		return reuse.FingerprintParts{}
+	}
+	return reuse.FingerprintParts{
+		Policy:      p.Policy,
+		PolicyHash:  p.PolicyHash,
+		CommandHash: p.CommandHash,
+		ToolsHash:   p.ToolsHash,
+		EnvHash:     p.EnvHash,
+	}
+}
+
+func snapshotToBaseline(tree, fingerprint string, fpParts reuse.FingerprintParts, verifiedAt string, snap testplan.GoGraphSnapshot) storage.ImpactBaselineRecord {
 	nodes := make(map[string]storage.BaselineGraphNode, len(snap.Nodes))
 	for id, n := range snap.Nodes {
 		nodes[id] = storage.BaselineGraphNode{
@@ -163,11 +189,12 @@ func snapshotToBaseline(tree, fingerprint, verifiedAt string, snap testplan.GoGr
 		}
 	}
 	return storage.ImpactBaselineRecord{
-		Schema:      storage.ImpactBaselineSchema,
-		Tree:        tree,
-		Fingerprint: fingerprint,
-		VerifiedAt:  verifiedAt,
-		Nodes:       nodes,
+		Schema:           storage.ImpactBaselineSchema,
+		Tree:             tree,
+		Fingerprint:      fingerprint,
+		FingerprintParts: reuseToStorageFingerprintParts(fpParts),
+		VerifiedAt:       verifiedAt,
+		Nodes:            nodes,
 	}
 }
 
@@ -186,7 +213,7 @@ func triggerRulesFromConfig(rules []config.ImpactTrigger) []testplan.ImpactTrigg
 	return out
 }
 
-func impactFingerprint(root string, cfg config.Config, invocations []invocation, deadline time.Time) (string, bool) {
+func impactFingerprint(root string, cfg config.Config, invocations []invocation, deadline time.Time) (string, reuse.FingerprintParts, bool) {
 	candidates := make([]reuse.Candidate, 0, len(invocations))
 	for _, inv := range invocations {
 		// Full fallback receives these exact normalized invocations. Never
@@ -199,10 +226,10 @@ func impactFingerprint(root string, cfg config.Config, invocations []invocation,
 	}
 	tools, ok := probeGoInputs(root, invocations, probeEnd)
 	if !ok {
-		return "", false
+		return "", reuse.FingerprintParts{}, false
 	}
-	fp := reuse.FingerprintWithAllowlist(candidates, tools, os.Environ(), cfg.Cache.EnvKeys, cfg.Cache.EnvKeysSet)
-	return fp, fp != ""
+	fp, parts := reuse.GoFingerprintWithParts(candidates, tools, os.Environ(), cfg.Cache.EnvKeys, cfg.Cache.EnvKeysSet)
+	return fp, parts, fp != ""
 }
 
 func impactUnitHash(unit testplan.SelectedUnit, tree string, snap testplan.GoGraphSnapshot, blobs map[string]string) string {
@@ -276,13 +303,13 @@ func failedPackagesFromStream(stdout string, fallback []string) []string {
 	return failed
 }
 
-func saveImpactBaselineAfterFull(ctx context.Context, root, gitDir, tree, fingerprint, verifiedAt string, maxEntries int, saveBaseline bool) {
+func saveImpactBaselineAfterFull(ctx context.Context, root, gitDir, tree, fingerprint string, fpParts reuse.FingerprintParts, verifiedAt string, maxEntries int, saveBaseline bool) {
 	if saveBaseline && ctx.Err() == nil {
 		if pkgs, reason, _ := probeImpactPackagesCtx(ctx, root); reason == "" {
 			if snap, _, ok := testplan.BuildGoGraphSnapshot(root, pkgs); ok {
 				_ = storage.SaveImpactBaseline(
 					storage.ImpactBaselinePath(gitDir),
-					snapshotToBaseline(tree, fingerprint, verifiedAt, snap),
+					snapshotToBaseline(tree, fingerprint, fpParts, verifiedAt, snap),
 				)
 			}
 		}

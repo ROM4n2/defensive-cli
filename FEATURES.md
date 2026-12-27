@@ -86,7 +86,7 @@ max_full_entries = 8
 - `dfs-run-progress.json`: applicable shard progress / 分片进度。
 - `dfs-run-last-pass.json`: legacy single-entry full-pass cache / 最近全量缓存。
 - `dfs-impact-baseline.json` + `dfs-unit-cache.json`: anchored Go/Node/Python graph baseline and bounded full/unit proofs. `dfs-scope-invalidated` requires fresh ordinary full evidence after a failed/unsettled attempt; cached, targeted and acceptance results cannot clear it.
-- `dfs-cli-events.jsonl`: bounded local CLI friction events (max 20 entries, 16 KiB file, 200 B sanitized detail) covering `impact_fallback`, `corrupt_state_discarded`, `cleanup_incomplete`, `config_version_mismatch`, `slow_check` (`>= 2s`) and `heartbeat_stalled` (`>= 60s`). Read via `dfs-cli inspect --events` or terminal `dfs-cli receipt`.
+- `dfs-cli-events.jsonl`: bounded local CLI friction events (max 20 entries, 16 KiB file, 200 B sanitized detail) covering `impact_fallback`, `corrupt_state_discarded`, `cleanup_incomplete`, `config_version_mismatch`, `slow_check` (`>= 2s`) and `heartbeat_stalled` (`>= 60s`). Fingerprint mismatches report only the changed component (command, toolchain, policy, or env) without logging raw env names or values. Read via `dfs-cli inspect --events` or terminal `dfs-cli receipt`.
 - `dfs-state.lock` and `dfs-run-pending.json`: protect receipt transactions. A failed same-tree re-verification invalidates contradictory proof and an interrupted transaction blocks until recovery. 同树重跑失败撤销旧通过证据，异常中断不放行。
 - Native Go/Node require positive test evidence; zero or fully skipped cases cannot sign `all`. Explicit zero summaries from recognized runners are rejected. Opaque custom commands retain configured command semantics. 原生测试防零用例假绿并非对任意脚本的通用测试覆盖证明。
 

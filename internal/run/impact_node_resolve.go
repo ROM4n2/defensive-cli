@@ -221,14 +221,14 @@ func probeNodeVersion(ctx context.Context, root string, deadline time.Time) (str
 	return ver, ver != ""
 }
 
-func nodeImpactFingerprint(ctx context.Context, root, initialTree, adapter, runnerVersion string, cfg config.Config, command []string, deadline time.Time) (string, bool) {
+func nodeImpactFingerprint(ctx context.Context, root, initialTree, adapter, runnerVersion string, cfg config.Config, command []string, deadline time.Time) (string, reuse.FingerprintParts, bool) {
 	nodeVer, ok := probeNodeVersion(ctx, root, deadline)
 	if !ok {
-		return "", false
+		return "", reuse.FingerprintParts{}, false
 	}
 	blobs, ok := git.TreeBlobHashes(root, initialTree)
 	if !ok {
-		return "", false
+		return "", reuse.FingerprintParts{}, false
 	}
 	tools := reuse.NodeToolInputs{
 		Adapter:       adapter,
@@ -262,6 +262,6 @@ func nodeImpactFingerprint(ctx context.Context, root, initialTree, adapter, runn
 			}
 		}
 	}
-	fp := reuse.NodeFingerprintWithAllowlist(command, tools, os.Environ(), cfg.Cache.EnvKeys, cfg.Cache.EnvKeysSet)
-	return fp, fp != ""
+	fp, parts := reuse.NodeFingerprintWithParts(command, tools, os.Environ(), cfg.Cache.EnvKeys, cfg.Cache.EnvKeysSet)
+	return fp, parts, fp != ""
 }

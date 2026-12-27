@@ -114,7 +114,7 @@ func TestImpactPythonE2ELifecycleAndSafeguards(t *testing.T) {
 	envMiss := runCLI(t, repo, 0, []string{"run"},
 		withUnset(unsetCIEnv()...),
 		withEnv(map[string]string{"PYTHONPATH": "custom_src"}))
-	if !strings.Contains(envMiss.Stdout, "verified: all @ tree ") || !strings.Contains(envMiss.Stdout, "fingerprint changed") {
+	if !strings.Contains(envMiss.Stdout, "verified: all @ tree ") || !strings.Contains(envMiss.Stdout, "env changed under full-env policy") {
 		t.Fatalf("expected PYTHONPATH fingerprint miss:\n%s", envMiss.Stdout)
 	}
 
