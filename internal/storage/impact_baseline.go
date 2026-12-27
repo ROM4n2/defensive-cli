@@ -44,18 +44,29 @@ type BaselinePythonNode struct {
 	DynamicRisks []string `json:"dynamic_risks,omitempty"`
 }
 
+// BaselineFingerprintParts records leak-free component hashes alongside the
+// full fingerprint so mismatch diagnostics never log env names or values.
+type BaselineFingerprintParts struct {
+	Policy      string `json:"policy,omitempty"`       // "full" or "allowlist"
+	PolicyHash  string `json:"policy_hash,omitempty"`  // sha256 of policy domain + sorted allowlist keys
+	CommandHash string `json:"command_hash,omitempty"` // sha256 of command argv/labels
+	ToolsHash   string `json:"tools_hash,omitempty"`   // sha256 of OS/arch + toolchain/manifest/config blobs
+	EnvHash     string `json:"env_hash,omitempty"`     // sha256 of normalized env
+}
+
 // ImpactBaselineRecord persists the verified full-suite tree hash, fingerprint,
 // and adapter-specific baseline snapshot strictly under <git-dir>/.
 type ImpactBaselineRecord struct {
-	Schema        int                           `json:"schema"`
-	Adapter       string                        `json:"adapter,omitempty"`
-	Tree          string                        `json:"tree"`
-	Fingerprint   string                        `json:"fingerprint"`
-	VerifiedAt    string                        `json:"verified_at"`
-	Nodes         map[string]BaselineGraphNode  `json:"nodes,omitempty"`
-	PythonNodes   map[string]BaselinePythonNode `json:"python_nodes,omitempty"`
-	TotalTestable int                           `json:"total_testable,omitempty"`
-	TestFiles     []string                      `json:"test_files,omitempty"`
+	Schema           int                           `json:"schema"`
+	Adapter          string                        `json:"adapter,omitempty"`
+	Tree             string                        `json:"tree"`
+	Fingerprint      string                        `json:"fingerprint"`
+	FingerprintParts *BaselineFingerprintParts     `json:"fingerprint_parts,omitempty"`
+	VerifiedAt       string                        `json:"verified_at"`
+	Nodes            map[string]BaselineGraphNode  `json:"nodes,omitempty"`
+	PythonNodes      map[string]BaselinePythonNode `json:"python_nodes,omitempty"`
+	TotalTestable    int                           `json:"total_testable,omitempty"`
+	TestFiles        []string                      `json:"test_files,omitempty"`
 }
 
 func ImpactBaselinePath(gitDir string) string {

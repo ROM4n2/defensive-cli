@@ -169,14 +169,14 @@ func probePythonAndPytestVersions(ctx context.Context, root string, command []st
 	return pyVer, ptVer, true
 }
 
-func pythonImpactFingerprint(ctx context.Context, root, initialTree string, cfg config.Config, command []string, deadline time.Time) (string, bool) {
+func pythonImpactFingerprint(ctx context.Context, root, initialTree string, cfg config.Config, command []string, deadline time.Time) (string, reuse.FingerprintParts, bool) {
 	pyVer, ptVer, ok := probePythonAndPytestVersions(ctx, root, command, deadline)
 	if !ok {
-		return "", false
+		return "", reuse.FingerprintParts{}, false
 	}
 	blobs, ok := git.TreeBlobHashes(root, initialTree)
 	if !ok {
-		return "", false
+		return "", reuse.FingerprintParts{}, false
 	}
 	tools := reuse.PythonToolInputs{
 		PythonVersion: pyVer,
@@ -212,11 +212,11 @@ func pythonImpactFingerprint(ctx context.Context, root, initialTree string, cfg 
 			}
 		}
 	}
-	fp := reuse.PythonFingerprintWithAllowlist(command, tools, os.Environ(), cfg.Cache.EnvKeys, cfg.Cache.EnvKeysSet)
-	return fp, fp != ""
+	fp, parts := reuse.PythonFingerprintWithParts(command, tools, os.Environ(), cfg.Cache.EnvKeys, cfg.Cache.EnvKeysSet)
+	return fp, parts, fp != ""
 }
 
-func pythonSnapshotToBaseline(tree, fingerprint, verifiedAt string, snap testplan.PythonGraphSnapshot) storage.ImpactBaselineRecord {
+func pythonSnapshotToBaseline(tree, fingerprint string, fpParts reuse.FingerprintParts, verifiedAt string, snap testplan.PythonGraphSnapshot) storage.ImpactBaselineRecord {
 	nodes := make(map[string]storage.BaselinePythonNode, len(snap.Nodes))
 	for k, n := range snap.Nodes {
 		nodes[k] = storage.BaselinePythonNode{
@@ -230,14 +230,15 @@ func pythonSnapshotToBaseline(tree, fingerprint, verifiedAt string, snap testpla
 		}
 	}
 	return storage.ImpactBaselineRecord{
-		Schema:        storage.ImpactBaselineSchema,
-		Adapter:       "pytest",
-		Tree:          tree,
-		Fingerprint:   fingerprint,
-		VerifiedAt:    verifiedAt,
-		PythonNodes:   nodes,
-		TotalTestable: snap.TotalTestable,
-		TestFiles:     append([]string(nil), snap.TestFiles...),
+		Schema:           storage.ImpactBaselineSchema,
+		Adapter:          "pytest",
+		Tree:             tree,
+		Fingerprint:      fingerprint,
+		FingerprintParts: reuseToStorageFingerprintParts(fpParts),
+		VerifiedAt:       verifiedAt,
+		PythonNodes:      nodes,
+		TotalTestable:    snap.TotalTestable,
+		TestFiles:        append([]string(nil), snap.TestFiles...),
 	}
 }
 
