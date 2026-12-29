@@ -114,11 +114,16 @@ func isMixedOrNestedBlock(input AdmissionInput) ([]string, bool) {
 	return nil, false
 }
 
-func hasBlockingNested(nested []DiscoveryCandidate) bool {
+func hasBlockingNestedForRoot(nested []DiscoveryCandidate, rootEng string) bool {
+	isGo := strings.EqualFold(rootEng, "go")
 	for _, cand := range nested {
-		if !cand.RuntimeOnly {
-			return true
+		if cand.RuntimeOnly {
+			continue
 		}
+		if isGo && strings.EqualFold(cand.Engine, "go") {
+			continue
+		}
+		return true
 	}
 	return false
 }
@@ -155,14 +160,14 @@ func EvaluateAutoAdmission(input AdmissionInput) AdmissionDecision {
 	if input.FastCommandSet || input.ReuseFull || input.Resume || input.ScopesEnabled {
 		return AdmissionDecision{Verdict: AdmissionFullOnly, AutoMode: false, Reviewed: false}
 	}
-	if len(input.RootEngines) != 1 || len(input.ForeignMarkers) > 0 || hasBlockingNested(input.Nested) {
+	if len(input.RootEngines) != 1 || len(input.ForeignMarkers) > 0 || hasBlockingNestedForRoot(input.Nested, input.RootEngines[0]) {
 		return AdmissionDecision{Verdict: AdmissionFullOnly, AutoMode: false, Reviewed: false}
 	}
 
 	rootEng := strings.ToLower(input.RootEngines[0])
 	switch rootEng {
 	case "go":
-		if strings.EqualFold(input.EngineName, "go") && input.GoModuleCount <= 1 {
+		if strings.EqualFold(input.EngineName, "go") && input.GoModuleCount >= 1 {
 			return AdmissionDecision{Verdict: AdmissionAutoImpact, AutoMode: autoMode, Reviewed: false}
 		}
 	case "python":

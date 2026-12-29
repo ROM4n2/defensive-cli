@@ -51,9 +51,10 @@ func TestEvaluateAutoAdmission(t *testing.T) {
 			verdict: AdmissionFullOnly,
 		},
 		{
-			name:    "pure-multi-module-go-not-blocked-full-only",
-			input:   AdmissionInput{EngineName: "go", RootEngines: []string{"Go"}, GoModuleCount: 2, Nested: []DiscoveryCandidate{{Path: "child", Engine: "go"}}},
-			verdict: AdmissionFullOnly,
+			name:     "pure-multi-module-go-auto-impact",
+			input:    AdmissionInput{EngineName: "go", RootEngines: []string{"Go"}, GoModuleCount: 2, Nested: []DiscoveryCandidate{{Path: "child", Engine: "go"}}},
+			verdict:  AdmissionAutoImpact,
+			autoMode: true,
 		},
 		{
 			name:     "runtime-only-nested-node-allows-go-auto",

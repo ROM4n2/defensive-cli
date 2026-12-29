@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"sort"
 	"strings"
 	"time"
 
@@ -81,7 +82,7 @@ func runFullWithImpactBaseline(ctx context.Context, root, gitDir string, cfg con
 		return *recFail
 	}
 	if fingerprint != "" {
-		saveImpactBaselineAfterFull(ctx, root, gitDir, initialTree, fingerprint, fpParts, record.VerifiedAt, maxFullEntriesForConfig(cfg), saveBaseline)
+		saveImpactBaselineAfterFull(ctx, root, gitDir, initialTree, fingerprint, fpParts, record.VerifiedAt, maxFullEntriesForConfig(cfg), saveBaseline, moduleLabelsFromInvocations(invocations)...)
 	}
 	recordOutputSNRFallback(root, options.Version, "go", combined)
 	diagNote := checkUnmatchedDiffRunner(root, options.Version, "go", options.worktreeChanges)
@@ -152,18 +153,14 @@ func runWithImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 	if !ok {
 		return Result{}, false
 	}
-	// Custom commands, GOFLAGS, and multi-module runs are not eligible for
-	// the impact/LRU key. Preserve their flags while forcing actual full
-	// execution whenever native freshness can be established.
-	if len(invocations) > 1 || !reuse.FullGoCommand(plan.Argv) {
+	// Custom commands and GOFLAGS are not eligible for the impact/LRU key.
+	// Preserve their flags while forcing actual full execution whenever native
+	// freshness can be established.
+	if !reuse.FullGoCommand(plan.Argv) {
 		if options.autoMode() && !cfg.Cache.Configured {
 			return Result{}, false
 		}
-		reason := "custom go test flags require full run"
-		if len(invocations) > 1 {
-			reason = "multi-module repository falls back to full suite"
-		}
-		return runFullWithImpactBaseline(ctx, root, gitDir, cfg, plan, initialTree, "", reuse.FingerprintParts{}, reason, false, timeout, deadline, fullFallbackInvocations(root, invocations, deadline), options), true
+		return runFullWithImpactBaseline(ctx, root, gitDir, cfg, plan, initialTree, "", reuse.FingerprintParts{}, "custom go test flags require full run", false, timeout, deadline, fullFallbackInvocations(root, invocations, deadline), options), true
 	}
 	freshInvocations := uncachedImpactInvocations(invocations)
 	probeStart := time.Now()
@@ -262,7 +259,7 @@ func runWithImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 		return runFullWithImpactBaseline(ctx, root, gitDir, cfg, plan, initialTree, fingerprint, fpParts, "no changed paths since baseline", true, timeout, deadline, invocations, options), true
 	}
 	pkgProbeStart := time.Now()
-	pkgs, probeReason, canceled := probeImpactPackagesCtx(ctx, root)
+	pkgs, probeReason, canceled := probeImpactPackagesForModulesCtx(ctx, root, moduleLabelsFromInvocations(invocations))
 	options.stats.addProbe(pkgProbeStart)
 	if canceled {
 		options.stats.setOutcome(storage.RunOutcomeCanceled)
@@ -370,61 +367,117 @@ func runWithImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 	}
 
 	toRunIDs := make([]string, len(toRun))
-	argv := []string{"go", "test", "-json", "-count=1"}
+	grouped := make(map[string][]string)
 	for i, p := range toRun {
 		toRunIDs[i] = p.unit.ID
-		argv = append(argv, p.unit.ID)
+		grouped[p.unit.ModuleDir] = append(grouped[p.unit.ModuleDir], p.unit.ID)
 	}
-	reqTimeout := time.Duration(0)
-	if timeout > 0 {
-		remaining := time.Until(deadline)
-		if remaining <= 0 {
-			err := persistFailureCache(gitDir, initialTree, toRunIDs)
-			return appendCacheInvalidationErr(timeoutBlocked("", timeout, nil), err), true
+	groupKeys := make([]string, 0, len(grouped))
+	for k := range grouped {
+		groupKeys = append(groupKeys, k)
+	}
+	sort.Slice(groupKeys, func(i, j int) bool {
+		if groupKeys[i] == "" {
+			return true
 		}
-		reqTimeout = remaining
-	}
-	env := engine.SpawnEnv(root, argv, os.Environ())
-	proc, startErr := timedProcessRun(ctx, options.stats, withHeartbeat(process.Request{
-		Argv: argv, Dir: root, Env: env, Timeout: reqTimeout,
-	}, options, argv), false)
-	if startErr != nil {
-		err := persistFailureCache(gitDir, initialTree, toRunIDs)
-		return appendCacheInvalidationErr(blocked("run: could not start go test — "+startErr.Error(), "check your Go toolchain and re-run `dfs-cli run`."), err), true
-	}
-	if proc.Outcome == process.OutcomeTimedOut {
-		recordCleanupIncomplete(root, options.Version, proc.CleanupError)
-		err := persistFailureCache(gitDir, initialTree, toRunIDs)
-		return appendCacheInvalidationErr(timeoutBlocked(resultOutput(proc), timeout, proc.CleanupError), err), true
-	}
-	if proc.Outcome == process.OutcomeCanceled {
-		err := persistFailureCache(gitDir, initialTree, toRunIDs)
-		reason := "run: canceled; no new receipt was issued."
-		if proc.CleanupError != nil {
-			recordCleanupIncomplete(root, options.Version, proc.CleanupError)
-			reason += " Process-tree cleanup incomplete: " + proc.CleanupError.Error() + "."
+		if groupKeys[j] == "" {
+			return false
 		}
-		return appendCacheInvalidationErr(blockedWithTail(resultOutput(proc), reason, "re-run `dfs-cli run` when ready."), err), true
-	}
-	if proc.CleanupError != nil {
-		recordCleanupIncomplete(root, options.Version, proc.CleanupError)
-		err := persistFailureCache(gitDir, initialTree, toRunIDs)
-		return appendCacheInvalidationErr(blockedWithTail(resultOutput(proc), "run: process-tree cleanup incomplete — "+proc.CleanupError.Error()+".",
-			"check for leftover test processes, then re-run `dfs-cli run`."), err), true
+		return groupKeys[i] < groupKeys[j]
+	})
+
+	groupInvocations := make([]invocation, 0, len(groupKeys))
+	for _, modDir := range groupKeys {
+		ids := grouped[modDir]
+		sort.Strings(ids)
+		argv := make([]string, 0, len(ids)+6)
+		if modDir != "" {
+			argv = append(argv, "go", "-C", modDir, "test", "-json", "-count=1")
+		} else {
+			argv = append(argv, "go", "test", "-json", "-count=1")
+		}
+		argv = append(argv, ids...)
+		groupInvocations = append(groupInvocations, invocation{Argv: argv, Label: modDir})
 	}
 
-	tail := resultOutput(proc)
-	if proc.ExitCode != 0 {
-		failedIDs := failedPackagesFromStream(proc.Stdout, toRunIDs)
+	results := make([]process.Result, 0, len(groupInvocations))
+	for _, ginv := range groupInvocations {
+		reqTimeout := time.Duration(0)
+		if timeout > 0 {
+			remaining := time.Until(deadline)
+			if remaining <= 0 {
+				err := persistFailureCache(gitDir, initialTree, toRunIDs)
+				return appendCacheInvalidationErr(timeoutBlocked(combineResults(results, groupInvocations), timeout, nil), err), true
+			}
+			reqTimeout = remaining
+		}
+		env := engine.SpawnEnv(root, ginv.Argv, os.Environ())
+		proc, startErr := timedProcessRun(ctx, options.stats, withHeartbeat(process.Request{
+			Argv: ginv.Argv, Dir: root, Env: env, Timeout: reqTimeout,
+		}, options, ginv.Argv), false)
+		if startErr != nil {
+			err := persistFailureCache(gitDir, initialTree, toRunIDs)
+			return appendCacheInvalidationErr(blocked("run: could not start go test — "+startErr.Error(), "check your Go toolchain and re-run `dfs-cli run`."), err), true
+		}
+		if proc.Outcome == process.OutcomeTimedOut {
+			recordCleanupIncomplete(root, options.Version, proc.CleanupError)
+			err := persistFailureCache(gitDir, initialTree, toRunIDs)
+			return appendCacheInvalidationErr(timeoutBlocked(combineResults(append(results, proc), groupInvocations), timeout, proc.CleanupError), err), true
+		}
+		if proc.Outcome == process.OutcomeCanceled {
+			err := persistFailureCache(gitDir, initialTree, toRunIDs)
+			reason := "run: canceled; no new receipt was issued."
+			if proc.CleanupError != nil {
+				recordCleanupIncomplete(root, options.Version, proc.CleanupError)
+				reason += " Process-tree cleanup incomplete: " + proc.CleanupError.Error() + "."
+			}
+			return appendCacheInvalidationErr(blockedWithTail(combineResults(append(results, proc), groupInvocations), reason, "re-run `dfs-cli run` when ready."), err), true
+		}
+		if proc.CleanupError != nil {
+			recordCleanupIncomplete(root, options.Version, proc.CleanupError)
+			err := persistFailureCache(gitDir, initialTree, toRunIDs)
+			return appendCacheInvalidationErr(blockedWithTail(combineResults(append(results, proc), groupInvocations), "run: process-tree cleanup incomplete — "+proc.CleanupError.Error()+".",
+				"check for leftover test processes, then re-run `dfs-cli run`."), err), true
+		}
+		results = append(results, proc)
+	}
+
+	tail, exitCode, _ := aggregateResults(results, groupInvocations)
+	if exitCode != 0 {
+		failedSet := make(map[string]bool)
+		var failedIDs []string
+		for i, proc := range results {
+			if proc.ExitCode == 0 {
+				continue
+			}
+			for _, id := range failedPackagesFromStream(proc.Stdout, grouped[groupInvocations[i].Label]) {
+				if !failedSet[id] {
+					failedSet[id] = true
+					failedIDs = append(failedIDs, id)
+				}
+			}
+		}
+		sort.Strings(failedIDs)
 		err := persistFailureCache(gitDir, initialTree, failedIDs)
-		return appendCacheInvalidationErr(blockedWithTail(tail, fmt.Sprintf("run: impact test failed in %s (exit %d).", strings.Join(failedIDs, ", "), proc.ExitCode),
+		return appendCacheInvalidationErr(blockedWithTail(tail, fmt.Sprintf("run: impact test failed in %s (exit %d).", strings.Join(failedIDs, ", "), exitCode),
 			"fix the failure above, then re-run `dfs-cli run`."), err), true
 	}
-	pkgEv, streamOK := engine.NativeGoPackageEvidence(proc.Stdout)
-	if !streamOK {
-		err := persistFailureCache(gitDir, initialTree, toRunIDs)
-		return appendCacheInvalidationErr(blockedWithTail(tail, fmt.Sprintf("run: zero test cases executed — %s.", engine.NoCompleteGoEvidenceReason),
-			"ensure selected packages emit native go test -json events."), err), true
+	pkgEv := make(map[string]engine.GoPackageEvidence)
+	for _, proc := range results {
+		groupEv, streamOK := engine.NativeGoPackageEvidence(proc.Stdout)
+		if !streamOK {
+			err := persistFailureCache(gitDir, initialTree, toRunIDs)
+			return appendCacheInvalidationErr(blockedWithTail(tail, fmt.Sprintf("run: zero test cases executed — %s.", engine.NoCompleteGoEvidenceReason),
+				"ensure selected packages emit native go test -json events."), err), true
+		}
+		for id, ev := range groupEv {
+			if _, dup := pkgEv[id]; dup {
+				err := persistFailureCache(gitDir, initialTree, toRunIDs)
+				return appendCacheInvalidationErr(blockedWithTail(tail, fmt.Sprintf("run: duplicate native test evidence for package %s.", id),
+					"ensure import paths are unique across modules."), err), true
+			}
+			pkgEv[id] = ev
+		}
 	}
 	verifiedAt := nowUTC()
 	newProofs := make(map[string]reuse.UnitProof)
