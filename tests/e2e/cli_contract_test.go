@@ -404,13 +404,28 @@ func TestGoFullSuiteReuseWithBuiltCLI(t *testing.T) {
 	requireContains(t, first.Stdout, "verified: all", "first full run scope")
 	requireContains(t, first.Stdout, "example.com/child", "nested module executed evidence")
 	receiptPath := filepath.Join(repo, ".git", "dfs-state.json")
-	receipt := readFile(t, receiptPath)
+	receipt := string(readFile(t, receiptPath))
+	requireContains(t, receipt, `"source": "executed"`, "first run records executed provenance")
+	requireContains(t, receipt, `"runner": "go"`, "first run records go runner")
 
 	cached := runCLI(t, repo, 0, []string{"run"}, opts...)
 	requireContains(t, cached.Stdout, "reused: all", "cached run scope")
 	requireContains(t, cached.Stdout, "not rerun", "cached not-rerun notice")
-	if got := readFile(t, receiptPath); string(got) != string(receipt) {
-		t.Fatalf("reused run must not rewrite receipt:\nbefore=%s\nafter=%s", receipt, got)
+	after := string(readFile(t, receiptPath))
+	var beforeRec, afterRec map[string]any
+	if err := json.Unmarshal([]byte(receipt), &beforeRec); err != nil {
+		t.Fatalf("parse before receipt: %v", err)
+	}
+	if err := json.Unmarshal([]byte(after), &afterRec); err != nil {
+		t.Fatalf("parse after receipt: %v", err)
+	}
+	for _, key := range []string{"tree_hash", "target", "verified_at", "runner"} {
+		if beforeRec[key] != afterRec[key] {
+			t.Fatalf("reused run changed %s: before=%v after=%v", key, beforeRec[key], afterRec[key])
+		}
+	}
+	if afterRec["source"] != "reused" {
+		t.Fatalf("reused run must record source=reused, got:\n%s", after)
 	}
 	runCLI(t, repo, 0, []string{"check", "--mode", "stop"}, opts...)
 

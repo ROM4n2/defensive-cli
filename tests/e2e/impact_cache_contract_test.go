@@ -84,7 +84,7 @@ func TestImpactCacheE2ELifecycleAndReceiptDisclosure(t *testing.T) {
 
 	// Receipt text shows full provenance breakdown.
 	textRec := runCLI(t, repo, 0, []string{"receipt"}, withUnset(unsetCIEnv()...))
-	for _, want := range []string{"impact (impact:2/5)", "baseline tree:", "source: executed", "impact summary: ran=2 reused=0 total=5", "impact triggers: e2e-edge"} {
+	for _, want := range []string{"scope=impact:2/5", "runner=go", "source=executed", "baseline:", "impact: ran=2 reused=0 total=5", "impact_triggers: e2e-edge"} {
 		if !strings.Contains(textRec.Stdout, want) {
 			t.Errorf("receipt text missing %q:\n%s", want, textRec.Stdout)
 		}

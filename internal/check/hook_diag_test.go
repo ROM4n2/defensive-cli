@@ -105,3 +105,31 @@ func TestDiagnoseOverlayHook(t *testing.T) {
 		}
 	})
 }
+
+func TestReadAttributeLinesFindsCommonGitDirInLinkedWorktree(t *testing.T) {
+	repo, gitDir := initHookDiagRepo(t)
+	attrPath := filepath.Join(gitDir, "info", "attributes")
+	if err := os.MkdirAll(filepath.Dir(attrPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const pin = ".githooks/** text eol=lf"
+	if err := os.WriteFile(attrPath, []byte(pin+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	linked := filepath.Join(t.TempDir(), "wt-attrs")
+	cmd := exec.Command("git", "-C", repo, "worktree", "add", "-b", "feat/wt-attrs", linked)
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git worktree add: %v\n%s", err, out)
+	}
+	lines := readAttributeLines(linked)
+	found := false
+	for _, line := range lines {
+		if strings.TrimSpace(line) == pin {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("readAttributeLines(linked) missed %q: %+v", pin, lines)
+	}
+}

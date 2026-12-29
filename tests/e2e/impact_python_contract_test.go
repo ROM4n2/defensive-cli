@@ -92,7 +92,7 @@ func TestImpactPythonE2ELifecycleAndSafeguards(t *testing.T) {
 
 	// Receipt text & markdown checks.
 	textRec := runCLI(t, repo, 0, []string{"receipt"}, withUnset(unsetCIEnv()...))
-	for _, want := range []string{"impact (impact:1/4)", "baseline tree:", "source: executed", "impact summary: ran=1 reused=0 total=4"} {
+	for _, want := range []string{"scope=impact:1/4", "runner=pytest", "source=executed", "baseline:", "impact: ran=1 reused=0 total=4"} {
 		if !strings.Contains(textRec.Stdout, want) {
 			t.Errorf("receipt text missing %q:\n%s", want, textRec.Stdout)
 		}

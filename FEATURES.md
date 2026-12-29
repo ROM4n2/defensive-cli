@@ -64,7 +64,7 @@ max_full_entries = 8
 | Feature / 功能 | What it does / 行为 | Boundary / 边界 |
 |---|---|---|
 | Heartbeat / 心跳 | Non-TTY (default for agent harnesses/CI) suppresses routine progress and sends ultra-sparse keepalives (`60s`, then every `120s`), interrupting immediately on first failure, real stall (`>= 60s`), `MainExited` post-exit phase, or withheld output. Interactive TTY keeps `10s → 30s → 60s` backoff without resetting on routine lines. Go native `go test -json` tracks absolute package counts (`done`/`active`/`failed`). | Does not extend host wall-clock timeouts. Post-exit pipe-leak guard (`5s` grace after main exit across engines) fails closed with `cleanup_incomplete` when descendants keep stdout/stderr open. |
-| Noise filtering / 去重降噪 | Strip ANSI and classify Go `go test -json` `Action` states, pytest dot-matrix/percentage progress, and generic failure/routine text separately so routine progress never resets backoff. | No claim of universal tool-output compression or fewer model tokens without measurement. |
+| Noise filtering / 去重降噪 | Strip ANSI and classify Go `go test -json` `Action` states, pytest dot-matrix/percentage progress, and generic failure/routine text separately so routine progress never resets backoff. Non-verbose passing Go runs compress arbitrary package counts to a single line (`go: <ok>/<total> ok (<cached> cached, <ran> ran[, <no-tests> no-tests])`); non-TTY `resume` suppresses per-shard passed spam and caps `ShardSummary` to 5 items. | No claim of universal tool-output compression or fewer model tokens without measurement. |
 | Failure anchors / 失败摘要 | Preserve buried Go/pytest failure anchors and final summary within 4 KiB. | Large blocked/timeout output can spill to `<git-dir>/dfs-last-run.log` (1 MiB cap). 日志有界，仍需按需查明细。 |
 | Redaction / 脱敏 | Known-pattern redaction covers spilled failure logs, live previews, success output and complete recognized PEM blocks. | Not a general secret detector; raw evidence still determines the verdict. 分享诊断前仍需审阅。 |
 | Unknown-key version hint / 配置版本提示 | Unknown config keys suggest checking `dfs-cli --version` and record a local `config_version_mismatch` event. 提示版本与 `.dfs.toml` 不匹配。 | Does not auto-edit `.dfs.toml` or relax strict key validation. |
@@ -78,7 +78,7 @@ max_full_entries = 8
 | `check --mode pre-commit` | Staged anti-leak, local `.dfs/` isolation, hygiene including size, source length, conflict markers, local paths and line endings. 暂存区检查而非全仓测试。 |
 | `check --mode pre-push` | Optional push-time anti-leak over the ref input or explicit `--range`; incomplete Git evidence or budget exhaustion blocks. 可独立接入推送钩子，不由普通安装自动启用。 |
 | `check --mode ci` | Whole-tree hygiene, Python AST structure, map freshness and leak audit; `--only hygiene\|structure\|map-status\|leak` selects checks. 这是审计而非替代测试，CI 仍应运行实际测试。 |
-| `receipt [--markdown]` | Read-only scope and freshness summary: full/scoped/impact/independent acceptance, current/stale/no evidence, baseline, recorded execution/reuse provenance and terminal `CLI notices` (omitted in `--markdown`). 不运行测试、不改回执；旧回执来源不明时不能凭缓存推断。Markdown 省略命令参数与诊断提示。 |
+| `receipt [--markdown]` | Read-only compact Agent-First status summary (`scope`, `runner`, `source`, recorded `command`, `acceptance`, optional `baseline`/`impact`, and 1-line `CLI notices` summary in terminal mode, omitted in `--markdown`). 不运行测试、不改回执；新回执通过单一签发入口强制记录 `runner`/`command`/`source`，旧回执缺字段时在 `check --mode stop` 记录 `receipt_degraded`。Markdown 省略命令参数与诊断提示。 |
 
 **Contract / 契约：** `0` allow / `1` block. Blocks carry `[BLOCK]` (cause) and `[NEXT]` (action). Receipts bind the worktree tree rather than just HEAD; hashing does not modify the real index. Ordinary receipts are not a proof of independent acceptance or a replacement for CI. 运行态位于各 worktree 的 Git 目录，而非代码工作区。
 
@@ -86,7 +86,7 @@ max_full_entries = 8
 - `dfs-run-progress.json`: applicable shard progress / 分片进度。
 - `dfs-run-last-pass.json`: legacy single-entry full-pass cache / 最近全量缓存。
 - `dfs-impact-baseline.json` + `dfs-unit-cache.json`: anchored Go/Node/Python graph baseline and bounded full/unit proofs. `dfs-scope-invalidated` requires fresh ordinary full evidence after a failed/unsettled attempt; cached, targeted and acceptance results cannot clear it.
-- `dfs-cli-events.jsonl`: bounded local CLI friction events (max 20 entries, 16 KiB file, 200 B sanitized detail) covering `impact_fallback`, `corrupt_state_discarded`, `cleanup_incomplete`, `config_version_mismatch`, `slow_check` (`>= 2s`) and `heartbeat_stalled` (`>= 60s`). Fingerprint mismatches report only the changed component (command, toolchain, policy, or env) without logging raw env names or values. Read via `dfs-cli inspect --events` or terminal `dfs-cli receipt`.
+- `dfs-cli-events.jsonl`: bounded local CLI friction events (max 50 entries, 32 KiB file, 200 B sanitized detail, optional `severity`: `warn`/`error`) covering `impact_fallback`, `corrupt_state_discarded`, `cleanup_incomplete`, `config_version_mismatch`, `slow_check` (`>= 2s`), `heartbeat_stalled` (`>= 60s`), `hook_upstream_anomaly`, `receipt_degraded`, `unmatched_diff_runner`, and `output_snr_fallback`. Fingerprint mismatches report only the changed component (command, toolchain, policy, or env) without logging raw env names or values. Read via `dfs-cli inspect --events` (terminal `dfs-cli receipt` emits at most 1 compact summary line).
 - `dfs-state.lock` and `dfs-run-pending.json`: protect receipt transactions. A failed same-tree re-verification invalidates contradictory proof and an interrupted transaction blocks until recovery. 同树重跑失败撤销旧通过证据，异常中断不放行。
 - Native Go/Node require positive test evidence; zero or fully skipped cases cannot sign `all`. Explicit zero summaries from recognized runners are rejected. Opaque custom commands retain configured command semantics. 原生测试防零用例假绿并非对任意脚本的通用测试覆盖证明。
 
@@ -113,7 +113,7 @@ extra_patterns = ["INTERNAL-[0-9]{4}"]
 
 | Command / 命令 | Purpose / 用途 |
 |---|---|
-| `install` | Mount overlay pre-commit hook, chain existing hooks and print Stop configuration. 不复制脚本，调用 PATH 上的 CLI。 |
+| `install` | Mount overlay pre-commit hook (`dfs-overlay-hook-version: 4`), chain repo-relative upstream and forwarded hooks via runtime `git rev-parse --show-toplevel` (safe across linked worktrees), resolve `info/exclude` & `info/attributes` via `git rev-parse --git-path`, and print Stop configuration. 不复制脚本，调用 PATH 上的 CLI。 |
 | `install --agent claude` | Install project-local Claude Code Stop hook. 不修改全局设置。 |
 | `install --agent pi` | Install project-local Pi extension, then restart or `/reload` in a trusted project. 不改全局配置、不覆盖非本工具扩展。 |
 | `handoff rotate` / `handoff verify` | Rotate ignored handoff Markdown with branch/HEAD metadata; check freshness and ignored/untracked status. 原子轮转和校验本地交接，不是自动长期记忆。 |
