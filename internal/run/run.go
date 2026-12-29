@@ -35,6 +35,8 @@ type Options struct {
 	store       progressStore
 
 	previewPolicy        outputPolicy
+	admission            testplan.AdmissionDecision
+	worktreeChanges      []testplan.Change
 	scopeRecovery        bool
 	scopeRecoveryGoFlags *string
 }
@@ -201,6 +203,9 @@ func Run(options Options) (out Result) {
 		}
 		engineName = engine.For(plan.Argv)
 	} else {
+		if res, block := checkAutoAdmissionBlock(root, cfg, options); block {
+			return res
+		}
 		if options.Target == nil && !cfg.TestCommandExplicit && len(cfg.FastCommand) == 0 && !config.HasRootMarker(root) {
 			entry := testplan.FlatPytestEntry(
 				root, os.Getenv("PYTEST_ADDOPTS"),
@@ -230,6 +235,7 @@ func Run(options Options) (out Result) {
 		for _, entry := range entries {
 			changes = append(changes, testplan.Change{Code: entry.Code, Rel: entry.Rel})
 		}
+		options.worktreeChanges = changes
 		plan, err = testplan.BuildPlan(testplan.BuildRequest{
 			Root:        root,
 			TestCommand: cfg.TestCommand,
@@ -320,10 +326,8 @@ func Run(options Options) (out Result) {
 	} else if fallback != "" {
 		scopedFallback = fallback
 	}
-	if !acceptance && options.Target == nil && options.Filter == "" && plan.Label == "all" && (cfg.Impact.Enabled || cfg.Cache.Configured) && (isImpactEngine(engineName) || (cfg.Impact.Enabled && cfg.Impact.Adapter != "")) {
-		if result, handled := runWithImpactAndCache(ctx, root, cfg, plan, initialTree, timeout, deadline, invocations, options); handled {
-			return result
-		}
+	if result, handled := runAdmittedImpact(ctx, root, cfg, engineName, acceptance, plan, initialTree, timeout, deadline, invocations, options); handled {
+		return result
 	}
 	if scopedFallback != "" {
 		defer func() { out.Notice = scopedFallback }()

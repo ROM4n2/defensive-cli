@@ -12,13 +12,14 @@ import (
 
 // PythonGraphNode describes one parsed Python source file in the static import graph.
 type PythonGraphNode struct {
-	Path         string
-	Module       string
-	IsPackage    bool
-	IsTest       bool
-	IsConftest   bool
-	Imports      []string
-	DynamicRisks []string
+	Path           string
+	Module         string
+	IsPackage      bool
+	IsTest         bool
+	IsConftest     bool
+	Imports        []string
+	DynamicRisks   []string
+	SubprocessRisk bool
 }
 
 // PythonGraphSnapshot holds the normalized static import graph built from Grove ASTs.
@@ -117,14 +118,16 @@ func BuildPythonGraphSnapshot(sources map[string][]byte) (PythonGraphSnapshot, s
 		isTest := isPythonTestFile(rel)
 		isConf := isPythonConftest(rel)
 		risks := structure.DetectDynamicImportRisks(tree)
+		subRisks := structure.DetectSubprocessRisks(tree)
 		trees[rel] = tree
 		nodes[rel] = PythonGraphNode{
-			Path:         rel,
-			Module:       mod,
-			IsPackage:    isPkg,
-			IsTest:       isTest,
-			IsConftest:   isConf,
-			DynamicRisks: risks,
+			Path:           rel,
+			Module:         mod,
+			IsPackage:      isPkg,
+			IsTest:         isTest,
+			IsConftest:     isConf,
+			DynamicRisks:   risks,
+			SubprocessRisk: len(subRisks) > 0,
 		}
 		if mod != "" {
 			known[mod] = true

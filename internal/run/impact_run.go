@@ -18,7 +18,7 @@ import (
 )
 
 func runFullWithImpactBaseline(ctx context.Context, root, gitDir string, cfg config.Config, plan testplan.Plan, initialTree, fingerprint string, fpParts reuse.FingerprintParts, fallbackReason string, saveBaseline bool, timeout time.Duration, deadline time.Time, invocations []invocation, options Options) Result {
-	if cfg.Impact.Enabled && fallbackReason != "" {
+	if (cfg.Impact.IsReviewed() || options.autoMode()) && fallbackReason != "" {
 		recordRunEvent(gitDir, storage.CLIEventImpactFallback, options.Version, fallbackReason)
 	}
 	results, failure := executeInvocations(ctx, root, invocations, timeout, deadline, options)
@@ -82,6 +82,8 @@ func runFullWithImpactBaseline(ctx context.Context, root, gitDir string, cfg con
 	if fingerprint != "" {
 		saveImpactBaselineAfterFull(ctx, root, gitDir, initialTree, fingerprint, fpParts, record.VerifiedAt, maxFullEntriesForConfig(cfg), saveBaseline)
 	}
+	recordOutputSNRFallback(root, options.Version, "go", combined)
+	diagNote := checkUnmatchedDiffRunner(root, options.Version, "go", options.worktreeChanges)
 	return Result{
 		ExitCode:       0,
 		Kind:           KindVerified,
@@ -89,6 +91,7 @@ func runFullWithImpactBaseline(ctx context.Context, root, gitDir string, cfg con
 		Scope:          "all",
 		TreeHash:       initialTree,
 		Notice:         fallbackReason,
+		DiagNote:       diagNote,
 		ImpactFallback: fallbackReason != "",
 		Source:         receipt.ProvenanceExecuted,
 		Runner:         "go",
@@ -152,6 +155,9 @@ func runWithImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 	// the impact/LRU key. Preserve their flags while forcing actual full
 	// execution whenever native freshness can be established.
 	if len(invocations) > 1 || !reuse.FullGoCommand(plan.Argv) {
+		if options.autoMode() && !cfg.Cache.Configured {
+			return Result{}, false
+		}
 		reason := "custom go test flags require full run"
 		if len(invocations) > 1 {
 			reason = "multi-module repository falls back to full suite"
@@ -161,17 +167,21 @@ func runWithImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 	freshInvocations := uncachedImpactInvocations(invocations)
 	fingerprint, fpParts, fpOK := impactFingerprint(root, cfg, freshInvocations, deadline)
 	if !fpOK {
+		if options.autoMode() && !cfg.Cache.Configured {
+			return Result{}, false
+		}
 		return runFullWithImpactBaseline(ctx, root, gitDir, cfg, plan, initialTree, "", reuse.FingerprintParts{}, "cannot probe Go toolchain inputs", false, timeout, deadline, fullFallbackInvocations(root, invocations, deadline), options), true
 	}
 	invocations = freshInvocations
 	isCI := reuse.DisabledByCI(os.Environ())
+	impactActive := cfg.Impact.IsReviewed() || options.autoMode()
 	cacheState := loadUnitCacheStateWithTelemetry(gitDir, options.Version)
 
 	// 1. Multi-entry full-suite LRU hit across branch/tree switches.
 	// A prior failure and explicitly always-run packages require execution,
 	// even when this exact tree already has a historical full proof.
 	if !options.Fresh && !isCI && len(cacheState.LastFailedUnits) == 0 &&
-		(!cfg.Impact.Enabled || len(cfg.Impact.AlwaysRun) == 0) {
+		(!impactActive || len(cfg.Impact.AlwaysRun) == 0) {
 		if ts, hit := reuse.LookupFullPass(cacheState, initialTree, fingerprint); hit {
 			currentTree, treeOK := git.WorktreeTreeHash(root)
 			if !treeOK {
@@ -205,8 +215,8 @@ func runWithImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 		}
 	}
 
-	// Only [tests.cache] enabled (no [tests.impact]): run full suite and populate FullEntries.
-	if !cfg.Impact.Enabled {
+	// Only [tests.cache] enabled (no impact): run full suite and populate FullEntries.
+	if !impactActive {
 		reason := ""
 		if options.Fresh {
 			reason = "fresh run bypasses cache"
@@ -220,15 +230,22 @@ func runWithImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 		return runFullWithImpactBaseline(ctx, root, gitDir, cfg, plan, initialTree, fingerprint, fpParts, "fresh run bypasses impact selection", true, timeout, deadline, invocations, options), true
 	}
 	if isCI {
-		return runFullWithImpactBaseline(ctx, root, gitDir, cfg, plan, initialTree, fingerprint, fpParts, "CI environment disables impact selection", true, timeout, deadline, invocations, options), true
+		reason := "CI environment disables impact selection"
+		if options.autoMode() {
+			reason = ""
+		}
+		return runFullWithImpactBaseline(ctx, root, gitDir, cfg, plan, initialTree, fingerprint, fpParts, reason, true, timeout, deadline, invocations, options), true
 	}
 	baselinePath := storage.ImpactBaselinePath(gitDir)
 	baseline, baseOK := storage.LoadImpactBaseline(baselinePath)
 	if !baseOK {
+		reason := "missing or unreadable impact baseline"
 		if isExistingRegularFile(baselinePath) {
 			recordRunEvent(gitDir, storage.CLIEventCorruptStateDiscarded, options.Version, storage.ImpactBaselineFileName+" unreadable or schema mismatch")
+		} else if options.autoMode() {
+			reason = ""
 		}
-		return runFullWithImpactBaseline(ctx, root, gitDir, cfg, plan, initialTree, fingerprint, fpParts, "missing or unreadable impact baseline", true, timeout, deadline, invocations, options), true
+		return runFullWithImpactBaseline(ctx, root, gitDir, cfg, plan, initialTree, fingerprint, fpParts, reason, true, timeout, deadline, invocations, options), true
 	}
 	if baseline.Fingerprint != fingerprint {
 		reason := reuse.DescribeFingerprintChange(storageToReuseFingerprintParts(baseline.FingerprintParts), fpParts, cfg.Cache.EnvKeysSet)
@@ -267,6 +284,7 @@ func runWithImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 		AlwaysRun:        append([]string(nil), cfg.Impact.AlwaysRun...),
 		LastFailedUnits:  append([]string(nil), cacheState.LastFailedUnits...),
 		MaxAffectedRatio: cfg.Impact.MaxAffectedRatio,
+		AutoMode:         options.autoMode(),
 	})
 	if decision.Fallback {
 		return runFullWithImpactBaseline(ctx, root, gitDir, cfg, plan, initialTree, fingerprint, fpParts, decision.FallbackReason, true, timeout, deadline, invocations, options), true

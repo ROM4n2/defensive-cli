@@ -22,14 +22,31 @@ type ImpactTrigger struct {
 	Cacheable bool
 }
 
-// ImpactConfig is the optional [tests.impact] contract; zero value means inactive.
+// ImpactConfig is the optional [tests.impact] contract; zero value means auto-admission eligible.
 type ImpactConfig struct {
 	Configured       bool
 	Enabled          bool
+	EnabledSet       bool
+	Mode             string
 	Adapter          string
 	MaxAffectedRatio float64
 	AlwaysRun        []string
 	Triggers         []ImpactTrigger
+}
+
+// IsDisabled reports whether impact selection is explicitly turned off.
+func (c ImpactConfig) IsDisabled() bool {
+	return c.Mode == "off" || (c.EnabledSet && !c.Enabled)
+}
+
+// IsReviewed reports whether impact selection was explicitly opted in (legacy enabled=true or mode="on").
+func (c ImpactConfig) IsReviewed() bool {
+	return c.Mode == "on" || c.Enabled
+}
+
+// IsAuto reports whether neither explicit opt-in nor explicit opt-out was configured.
+func (c ImpactConfig) IsAuto() bool {
+	return !c.IsDisabled() && !c.IsReviewed()
 }
 
 // CacheConfig is the optional [tests.cache] contract; omitted env_keys means full environment identity.
@@ -40,7 +57,9 @@ type CacheConfig struct {
 	MaxFullEntries int
 }
 
-var allowedImpactKeys = []string{"adapter", "always_run", "enabled", "max_affected_ratio", "triggers"}
+var allowedImpactKeys = []string{"adapter", "always_run", "enabled", "max_affected_ratio", "mode", "triggers"}
+
+var allowedImpactModes = []string{"auto", "on", "off"}
 
 var allowedImpactAdapters = []string{"auto", "go", "vitest", "jest", "pytest"}
 
@@ -63,9 +82,30 @@ func decodeImpact(tests map[string]any) (ImpactConfig, error) {
 			strings.Join(unknown, ", "), strings.Join(allowedImpactKeys, ", "),
 		)
 	}
-	enabled, _, err := asBool(table, "enabled", "tests.impact.enabled")
+	enabled, enabledSet, err := asBool(table, "enabled", "tests.impact.enabled")
 	if err != nil {
 		return ImpactConfig{}, err
+	}
+	mode, err := decodeImpactMode(table)
+	if err != nil {
+		return ImpactConfig{}, err
+	}
+	if mode != "" && enabledSet {
+		switch mode {
+		case "on":
+			if !enabled {
+				return ImpactConfig{}, configError("tests.impact.enabled = false conflicts with tests.impact.mode = \"on\"")
+			}
+		case "off":
+			if enabled {
+				return ImpactConfig{}, configError("tests.impact.enabled = true conflicts with tests.impact.mode = \"off\"")
+			}
+		case "auto":
+			return ImpactConfig{}, configError("tests.impact.enabled (%t) conflicts with tests.impact.mode = \"auto\"", enabled)
+		}
+	}
+	if mode == "on" {
+		enabled = true
 	}
 	adapter, err := decodeImpactAdapter(table)
 	if err != nil {
@@ -89,11 +129,30 @@ func decodeImpact(tests map[string]any) (ImpactConfig, error) {
 	return ImpactConfig{
 		Configured:       true,
 		Enabled:          enabled,
+		EnabledSet:       enabledSet,
+		Mode:             mode,
 		Adapter:          adapter,
 		MaxAffectedRatio: ratio,
 		AlwaysRun:        alwaysRun,
 		Triggers:         triggers,
 	}, nil
+}
+
+func decodeImpactMode(table map[string]any) (string, error) {
+	value, ok := table["mode"]
+	if !ok || value == nil {
+		return "", nil
+	}
+	mode, ok := value.(string)
+	if !ok {
+		return "", configError("tests.impact.mode must be a string")
+	}
+	for _, allowed := range allowedImpactModes {
+		if mode == allowed {
+			return mode, nil
+		}
+	}
+	return "", configError("tests.impact.mode must be one of %s (got %q)", strings.Join(allowedImpactModes, ", "), mode)
 }
 
 func decodeImpactAdapter(table map[string]any) (string, error) {

@@ -5,12 +5,22 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"sort"
 	"strings"
 
 	"github.com/pelletier/go-toml/v2"
 )
 
 const inspectManifestLimit = 256 * 1024
+
+var foreignRootMarkerNames = []string{
+	"Cargo.toml",
+	"build.gradle",
+	"build.gradle.kts",
+	"settings.gradle",
+	"settings.gradle.kts",
+	"pom.xml",
+}
 
 // ProjectHint records static marker facts, never a verified test entry.
 type ProjectHint struct {
@@ -24,6 +34,7 @@ type ProjectHint struct {
 type Inspection struct {
 	ExistingConfig bool
 	Projects       []ProjectHint
+	ForeignMarkers []string
 }
 
 // InspectRoot reads bounded manifests inside the repository without executing
@@ -56,7 +67,38 @@ func InspectRoot(root string) (Inspection, error) {
 	if markerPresent(dir, "package.json") {
 		result.Projects = append(result.Projects, inspectNode(dir))
 	}
+	result.ForeignMarkers = detectForeignMarkers(dir)
 	return result, nil
+}
+
+func detectForeignMarkers(dir *os.Root) []string {
+	seen := make(map[string]bool)
+	for _, name := range foreignRootMarkerNames {
+		if markerPresent(dir, name) {
+			seen[name] = true
+		}
+	}
+	if rootFile, err := dir.Open("."); err == nil {
+		defer rootFile.Close()
+		if entries, readErr := rootFile.ReadDir(-1); readErr == nil {
+			for _, entry := range entries {
+				name := entry.Name()
+				lower := strings.ToLower(name)
+				if strings.HasSuffix(lower, ".sln") || strings.HasSuffix(lower, ".csproj") {
+					seen[name] = true
+				}
+			}
+		}
+	}
+	if len(seen) == 0 {
+		return nil
+	}
+	markers := make([]string, 0, len(seen))
+	for name := range seen {
+		markers = append(markers, name)
+	}
+	sort.Strings(markers)
+	return markers
 }
 
 // Only a module declaration is a static Go hint; do not claim to parse or

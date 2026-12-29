@@ -31,17 +31,19 @@ type BaselineGraphNode struct {
 	CgoFiles       []string `json:"cgo_files,omitempty"`
 	IgnoredGoFiles []string `json:"ignored_go_files,omitempty"`
 	InvalidGoFiles []string `json:"invalid_go_files,omitempty"`
+	DirectTestExec bool     `json:"direct_test_exec,omitempty"`
 }
 
 // BaselinePythonNode mirrors one normalized Python module node persisted in <git-dir>/.
 type BaselinePythonNode struct {
-	Path         string   `json:"path"`
-	Module       string   `json:"module"`
-	IsPackage    bool     `json:"is_package,omitempty"`
-	IsTest       bool     `json:"is_test,omitempty"`
-	IsConftest   bool     `json:"is_conftest,omitempty"`
-	Imports      []string `json:"imports,omitempty"`
-	DynamicRisks []string `json:"dynamic_risks,omitempty"`
+	Path           string   `json:"path"`
+	Module         string   `json:"module"`
+	IsPackage      bool     `json:"is_package,omitempty"`
+	IsTest         bool     `json:"is_test,omitempty"`
+	IsConftest     bool     `json:"is_conftest,omitempty"`
+	Imports        []string `json:"imports,omitempty"`
+	DynamicRisks   []string `json:"dynamic_risks,omitempty"`
+	SubprocessRisk bool     `json:"subprocess_risk,omitempty"`
 }
 
 // BaselineFingerprintParts records leak-free component hashes alongside the

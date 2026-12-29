@@ -63,6 +63,7 @@ type NodeImpactInput struct {
 	AlwaysRun        []string
 	LastFailedUnits  []string
 	MaxAffectedRatio float64
+	AutoMode         bool
 	Matcher          PathMatcher
 }
 
@@ -120,6 +121,7 @@ func SelectNodeImpact(input NodeImpactInput) ImpactDecision {
 	shared = append(shared, input.SharedPaths...)
 
 	matchedTriggers := make(map[string]bool)
+	hasProdChange := false
 	type triggerTarget struct {
 		target string
 		reason string
@@ -140,6 +142,9 @@ func SelectNodeImpact(input NodeImpactInput) ImpactDecision {
 		}
 		if matchesAny(matcher, shared, path) {
 			return impactFallback("shared path changed: " + path)
+		}
+		if !isNodeTestFile(path) {
+			hasProdChange = true
 		}
 		for _, trig := range input.Triggers {
 			if !matchesAny(matcher, trig.Paths, path) {
@@ -215,6 +220,10 @@ func SelectNodeImpact(input NodeImpactInput) ImpactDecision {
 			}
 		}
 		upsertNodeUnit(units, path, "last_failed")
+	}
+
+	if input.AutoMode && hasProdChange {
+		addNodeAutoSuspectUnits(units, input.KnownTestFiles)
 	}
 
 	if len(units) == 0 {
