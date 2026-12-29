@@ -204,9 +204,9 @@ func (in *installer) mirrorExtraHooks() error {
 		target := filepath.Join(in.gdir, hookDirName, name)
 		var body string
 		if rel != "" {
-			body = "#!/usr/bin/env sh\n# dfs overlay forwarder\nREPO_TOP=\"$(git rev-parse --show-toplevel 2>/dev/null || pwd)\"\nexec \"$REPO_TOP/" + rel + "\" \"$@\"\n"
+			body = "#!/usr/bin/env sh\n# dfs overlay forwarder\nREPO_TOP=\"$(git rev-parse --show-toplevel 2>/dev/null || pwd)\"\nTARGET=\"$REPO_TOP/" + rel + "\"\nif [ -x \"$TARGET\" ]; then\n    exec \"$TARGET\" \"$@\"\nelse\n    exec sh \"$TARGET\" \"$@\"\nfi\n"
 		} else {
-			body = "#!/usr/bin/env sh\n# dfs overlay forwarder\nexec \"" + abs + "\" \"$@\"\n"
+			body = "#!/usr/bin/env sh\n# dfs overlay forwarder\nTARGET=\"" + abs + "\"\nif [ -x \"$TARGET\" ]; then\n    exec \"$TARGET\" \"$@\"\nelse\n    exec sh \"$TARGET\" \"$@\"\nfi\n"
 		}
 		if err := fsio.AtomicReplace(target, []byte(body)); err != nil {
 			return err

@@ -26,7 +26,14 @@ func TestInstallLinkedWorktreeResolvesActiveWorktreeHooksAndExternalHook(t *test
 	secondary := filepath.Join(t.TempDir(), "wt-secondary")
 	runGit(t, repo, "worktree", "add", "-b", "feat/wt-hook", secondary)
 	writeFile(t, filepath.Join(secondary, ".githooks", "pre-commit.adopted"), "#!/usr/bin/env sh\nprintf 'secondary-pre-commit\\n' >> \""+markerPosix+"\"\nexit 0\n")
+	if err := os.Chmod(filepath.Join(secondary, ".githooks", "pre-commit.adopted"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	writeFile(t, filepath.Join(secondary, ".githooks", "pre-push"), "#!/usr/bin/env sh\nprintf 'secondary-pre-push\\n' >> \""+markerPosix+"\"\nexit 0\n")
+	// Keep pre-push non-executable (0o644) to prove forwarders fall back to sh on Unix.
+	if err := os.Chmod(filepath.Join(secondary, ".githooks", "pre-push"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 
 	// Locate a POSIX shell derived dynamically from git on PATH.
 	shPath := findPOSIXShell(t)
