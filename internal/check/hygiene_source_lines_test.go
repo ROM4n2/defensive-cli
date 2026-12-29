@@ -73,3 +73,42 @@ func TestHygieneWarningsBounded(t *testing.T) {
 		t.Fatalf("unbounded or missing summary: %v", events)
 	}
 }
+
+func TestCICompressesUnchangedBloatWarnings(t *testing.T) {
+	repo := initCheckRepo(t, "")
+	writeRepoFile(t, repo, "legacy1.go", strings.Repeat("// line\n", 510))
+	writeRepoFile(t, repo, "legacy2.go", strings.Repeat("// line\n", 510))
+	w1CheckGit(t, repo, "add", ".")
+	w1CheckGit(t, repo, "commit", "-qm", "seed legacy large files")
+
+	// Clean tree: unchanged legacy files collapse into 1 summary line.
+	cleanRes := CI(Options{ExplicitCwd: repo, Only: "hygiene"})
+	if cleanRes.ExitCode != 0 {
+		t.Fatalf("expected exit 0: %+v", cleanRes)
+	}
+	var cleanNotices []string
+	for _, e := range cleanRes.Events {
+		if e.Kind == EventNotice {
+			cleanNotices = append(cleanNotices, e.Text)
+		}
+	}
+	if len(cleanNotices) != 1 || !strings.Contains(cleanNotices[0], "2 unchanged tracked file(s)") {
+		t.Fatalf("expected single unchanged summary notice, got %v", cleanNotices)
+	}
+
+	// Modified legacy1.go emits individual line + 1-line summary for legacy2.go.
+	writeRepoFile(t, repo, "legacy1.go", strings.Repeat("// mod\n", 510))
+	dirtyRes := CI(Options{ExplicitCwd: repo, Only: "hygiene"})
+	if dirtyRes.ExitCode != 0 {
+		t.Fatalf("expected exit 0: %+v", dirtyRes)
+	}
+	var dirtyNotices []string
+	for _, e := range dirtyRes.Events {
+		if e.Kind == EventNotice {
+			dirtyNotices = append(dirtyNotices, e.Text)
+		}
+	}
+	if len(dirtyNotices) != 2 || !strings.Contains(dirtyNotices[0], "legacy1.go") || !strings.Contains(dirtyNotices[1], "1 unchanged tracked file(s)") {
+		t.Fatalf("expected changed item plus unchanged summary, got %v", dirtyNotices)
+	}
+}

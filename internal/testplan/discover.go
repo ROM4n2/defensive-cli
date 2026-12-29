@@ -1,7 +1,9 @@
 package testplan
 
 import (
+	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -9,8 +11,12 @@ import (
 )
 
 const (
-	discoverMaxDepth = 6
-	discoverMaxDirs  = 2048
+	discoverMaxDepth          = 6
+	discoverMaxDirs           = 2048
+	runtimeNodeManifestLimit  = 256 * 1024
+	runtimeNodeScanMaxDepth   = 6
+	runtimeNodeScanMaxDirs    = 512
+	runtimeNodeScanMaxEntries = 4096
 )
 
 var discoverIgnoredParts = map[string]struct{}{
@@ -55,9 +61,160 @@ func discoverManifestEngine(name string) (string, bool) {
 	return "", false
 }
 
+var knownNodeTestDeps = map[string]struct{}{
+	"jest":             {},
+	"vitest":           {},
+	"mocha":            {},
+	"ava":              {},
+	"tap":              {},
+	"jasmine":          {},
+	"karma":            {},
+	"playwright":       {},
+	"@playwright/test": {},
+	"cypress":          {},
+	"uvu":              {},
+	"ts-jest":          {},
+	"@vitest/ui":       {},
+	"@jest/globals":    {},
+	"bun-types":        {},
+}
+
+var runtimeNodeIgnoredDirs = map[string]struct{}{
+	"node_modules": {},
+	"dist":         {},
+	"build":        {},
+	"vendor":       {},
+	".git":         {},
+}
+
+var runtimeNodeTestExts = map[string]struct{}{
+	".js":  {},
+	".jsx": {},
+	".ts":  {},
+	".tsx": {},
+	".mjs": {},
+	".cjs": {},
+	".mts": {},
+	".cts": {},
+}
+
+func isNodeTestFileName(name string) bool {
+	lower := strings.ToLower(name)
+	if strings.HasPrefix(lower, "jest.config.") || strings.HasPrefix(lower, "vitest.config.") {
+		return true
+	}
+	ext := filepath.Ext(lower)
+	if _, ok := runtimeNodeTestExts[ext]; !ok {
+		return false
+	}
+	base := strings.TrimSuffix(lower, ext)
+	return strings.HasSuffix(base, ".test") || strings.HasSuffix(base, ".spec")
+}
+
+// isRuntimeOnlyNodeSubproject reports whether dir contains a bounded, valid
+// package.json with no test/pretest/posttest scripts, no workspace config, no
+// known JS/TS test runner dependencies, and no test files in a bounded walk.
+// Any error, symlink, malformed manifest, or scan-limit hit fails closed (false).
+func isRuntimeOnlyNodeSubproject(dir string) bool {
+	manifestPath := filepath.Join(dir, "package.json")
+	info, err := os.Lstat(manifestPath)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > runtimeNodeManifestLimit {
+		return false
+	}
+	f, err := os.Open(manifestPath)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	body, err := io.ReadAll(io.LimitReader(f, runtimeNodeManifestLimit+1))
+	if err != nil || len(body) > runtimeNodeManifestLimit {
+		return false
+	}
+	var pkg struct {
+		Scripts         map[string]string `json:"scripts"`
+		Dependencies    map[string]string `json:"dependencies"`
+		DevDependencies map[string]string `json:"devDependencies"`
+		Workspaces      json.RawMessage   `json:"workspaces"`
+	}
+	if json.Unmarshal(body, &pkg) != nil {
+		return false
+	}
+	ws := strings.TrimSpace(string(pkg.Workspaces))
+	if ws != "" && ws != "null" {
+		return false
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "pnpm-workspace.yaml")); err == nil {
+		return false
+	}
+	for _, key := range []string{"test", "pretest", "posttest"} {
+		if strings.TrimSpace(pkg.Scripts[key]) != "" {
+			return false
+		}
+	}
+	for dep := range pkg.Dependencies {
+		if _, isTest := knownNodeTestDeps[strings.ToLower(strings.TrimSpace(dep))]; isTest {
+			return false
+		}
+	}
+	for dep := range pkg.DevDependencies {
+		if _, isTest := knownNodeTestDeps[strings.ToLower(strings.TrimSpace(dep))]; isTest {
+			return false
+		}
+	}
+	dirsVisited := 0
+	entriesVisited := 0
+	var walk func(current string, depth int) bool
+	walk = func(current string, depth int) bool {
+		dirsVisited++
+		if dirsVisited > runtimeNodeScanMaxDirs {
+			return false
+		}
+		entries, err := os.ReadDir(current)
+		if err != nil {
+			return false
+		}
+		if len(entries)+entriesVisited > runtimeNodeScanMaxEntries {
+			return false
+		}
+		entriesVisited += len(entries)
+		var children []string
+		for _, entry := range entries {
+			name := entry.Name()
+			if entry.Type()&os.ModeSymlink != 0 {
+				continue
+			}
+			if entry.IsDir() {
+				lower := strings.ToLower(name)
+				if lower == "__tests__" {
+					return false
+				}
+				if _, ignored := runtimeNodeIgnoredDirs[lower]; ignored {
+					continue
+				}
+				children = append(children, name)
+				continue
+			}
+			if entry.Type().IsRegular() && isNodeTestFileName(name) {
+				return false
+			}
+		}
+		if depth >= runtimeNodeScanMaxDepth && len(children) > 0 {
+			return false
+		}
+		for _, name := range children {
+			if !walk(filepath.Join(current, name), depth+1) {
+				return false
+			}
+		}
+		return true
+	}
+	return walk(dir, 0)
+}
+
 type DiscoveryCandidate struct {
-	Path   string
-	Engine string
+	Path        string
+	Engine      string
+	RuntimeOnly bool
 }
 
 // Discover lists eligible nested test manifests without executing anything.
@@ -110,8 +267,9 @@ func Discover(root string) ([]DiscoveryCandidate, error) {
 				}
 				seenEngines[engine] = true
 				candidates = append(candidates, DiscoveryCandidate{
-					Path:   relPath,
-					Engine: engine,
+					Path:        relPath,
+					Engine:      engine,
+					RuntimeOnly: engine == "node" && isRuntimeOnlyNodeSubproject(current),
 				})
 			}
 		}

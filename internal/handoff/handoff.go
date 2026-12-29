@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/ROM4n2/defensive-cli/internal/fsio"
 	"github.com/ROM4n2/defensive-cli/internal/git"
@@ -18,7 +19,10 @@ const (
 	HandoffPrevRel = ".dfs/handoff.prev.md"
 )
 
-var frontmatterRE = regexp.MustCompile(`(?s)^---\n(.*?)\n---(?:\n|$)`)
+var (
+	frontmatterRE = regexp.MustCompile(`(?s)^---\n(.*?)\n---(?:\n|$)`)
+	nowTime       = time.Now
+)
 
 type Options struct {
 	ExplicitCwd string
@@ -26,13 +30,14 @@ type Options struct {
 }
 
 type RotateResult struct {
-	ExitCode int
-	HeadSHA  string
-	Branch   string
-	Rotated  bool
-	PrevPath *string
-	Reason   string
-	Action   string
+	ExitCode  int
+	HeadSHA   string
+	Branch    string
+	UpdatedAt string
+	Rotated   bool
+	PrevPath  *string
+	Reason    string
+	Action    string
 }
 
 type VerifyResult struct {
@@ -111,11 +116,12 @@ func Rotate(options Options) RotateResult {
 		}
 		rotated = true
 	}
-	header := fmt.Sprintf("---\nhead_sha: %s\nbranch: %s\n---\n", sha, branch)
+	updatedAt := nowTime().Format(time.RFC3339)
+	header := fmt.Sprintf("---\nhead_sha: %s\nbranch: %s\nupdated_at: %s\n---\n", sha, branch, updatedAt)
 	if err := fsio.AtomicReplace(handoffPath, []byte(header)); err != nil {
 		return rotateFailure(err)
 	}
-	result := RotateResult{ExitCode: 0, HeadSHA: sha, Branch: branch, Rotated: rotated}
+	result := RotateResult{ExitCode: 0, HeadSHA: sha, Branch: branch, UpdatedAt: updatedAt, Rotated: rotated}
 	if rotated {
 		value := HandoffPrevRel
 		result.PrevPath = &value

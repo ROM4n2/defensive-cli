@@ -151,10 +151,22 @@ func TestAutoAdmissionMixedAndNestedHonesty(t *testing.T) {
 	nested := initRepo(t, filepath.Join(t.TempDir(), "nested-node"))
 	writeFile(t, filepath.Join(nested, "go.mod"), "module example.com/nested\n\ngo 1.26\n")
 	writeFile(t, filepath.Join(nested, "ok_test.go"), "package nested\nimport \"testing\"\nfunc TestOK(t *testing.T) {}\n")
-	writeFile(t, filepath.Join(nested, "web/package.json"), `{"name":"web"}`)
+	writeFile(t, filepath.Join(nested, "web/package.json"), `{"name":"web","scripts":{"test":"vitest run"}}`)
 	resNested := runCLI(t, nested, 1, []string{"run"})
 	requireTwoLineBlock(t, resNested.Stderr)
 	requireContains(t, resNested.Stderr, "web (node)", "lists nested manifest")
+
+	// 3b. Runtime-only nested package.json (no scripts.test, no test deps/files)
+	//     does NOT block Go bare run and still enables auto-impact.
+	runtimeOnly := seedAutoGoRepo(t)
+	writeFile(t, filepath.Join(runtimeOnly, "tools/runtime-adapters/package.json"), `{"name":"adapters","dependencies":{"lodash":"^4.17.21"}}`)
+	runGit(t, runtimeOnly, "add", "-A")
+	runGit(t, runtimeOnly, "commit", "-qm", "add runtime-only node adapter")
+	resRuntimeCold := runCLI(t, runtimeOnly, 0, []string{"run"}, withEnv(goHermeticEnv()), withUnset(unsetCIEnv()...), withTimeout(180*time.Second))
+	requireContains(t, resRuntimeCold.Stdout, "verified: all @ tree ", "runtime-only node adapter allows Go auto baseline")
+	if _, err := os.Stat(filepath.Join(runtimeOnly, ".git", "dfs-impact-baseline.json")); err != nil {
+		t.Fatalf("expected auto impact baseline with runtime-only node adapter: %v", err)
+	}
 
 	// 4. Explicit [tests].command on mixed repo is NOT blocked.
 	writeFile(t, filepath.Join(mixed, ".dfs.toml"), "[tests]\ncommand = [\"go\", \"test\", \"./...\"]\n")
@@ -172,6 +184,41 @@ func TestAutoAdmissionMixedAndNestedHonesty(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(multiGo, ".git", "dfs-impact-baseline.json")); !os.IsNotExist(err) {
 		t.Fatalf("pure multi-module go stays full-only without baseline, stat err=%v", err)
 	}
+}
+
+func TestMultiModuleGoExplicitScopesIssuesStopReceipt(t *testing.T) {
+	repo := initRepo(t, filepath.Join(t.TempDir(), "multi-go-scopes"))
+	writeFile(t, filepath.Join(repo, "go.mod"), "module example.com/root\n\ngo 1.26\n")
+	writeFile(t, filepath.Join(repo, "root_test.go"), "package root\nimport \"os\"\nimport \"testing\"\nfunc TestRoot(t *testing.T) { if os.Getenv(\"DFS_FORBID_ROOT\") == \"1\" { t.Fatal(\"root must not run\") } }\n")
+	writeFile(t, filepath.Join(repo, "ui-app/go.mod"), "module example.com/uiapp\n\ngo 1.26\n")
+	writeFile(t, filepath.Join(repo, "ui-app/view.go"), "package uiapp\nfunc Title() string { return \"v1\" }\n")
+	writeFile(t, filepath.Join(repo, "ui-app/view_test.go"), "package uiapp\nimport \"testing\"\nfunc TestTitle(t *testing.T) { _ = Title() }\n")
+	writeFile(t, filepath.Join(repo, ".dfs.toml"), strings.Join([]string{
+		"[tests]",
+		`command = ["go", "test", "./..."]`,
+		"",
+		"[tests.scopes]",
+		"[[tests.scopes.rules]]",
+		`name = "ui-app"`,
+		`paths = ["ui-app/**"]`,
+		`command = ["go", "-C", "ui-app", "test", "./..."]`,
+		"",
+	}, "\n"))
+	runGit(t, repo, "add", "-A")
+	runGit(t, repo, "commit", "-qm", "seed multi-module go scopes")
+
+	opts := []cliOption{withEnv(goHermeticEnv()), withUnset(unsetCIEnv()...), withTimeout(180 * time.Second)}
+	base := runCLI(t, repo, 0, []string{"run"}, opts...)
+	requireContains(t, base.Stdout, "verified: all @ tree ", "baseline full pass")
+
+	// Edit only ui-app/view.go and forbid root test execution.
+	writeFile(t, filepath.Join(repo, "ui-app/view.go"), "package uiapp\nfunc Title() string { return \"v2\" }\n")
+	scopedOpts := append(append([]cliOption(nil), opts...), withEnv(map[string]string{"DFS_FORBID_ROOT": "1"}))
+	scoped := runCLI(t, repo, 0, []string{"run"}, scopedOpts...)
+	requireContains(t, scoped.Stdout, "verified: scoped:ui-app @ tree ", "scoped ui-app receipt")
+
+	// Stop gate must pass on the scoped receipt.
+	runCLI(t, repo, 0, []string{"check", "--mode", "stop"}, opts...)
 }
 
 func TestAutoAdmissionPythonAndNodeZeroImpactConfig(t *testing.T) {

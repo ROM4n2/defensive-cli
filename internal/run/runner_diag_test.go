@@ -47,6 +47,30 @@ func TestCheckUnmatchedDiffRunner(t *testing.T) {
 	if note := checkUnmatchedDiffRunner(repo, "5.2.1-dev", "custom", []testplan.Change{{Code: "M", Rel: "a.kt"}}); note != "" {
 		t.Fatalf("custom runner should not emit note: %q", note)
 	}
+
+	// Untracked local cache/db artifacts are ignored.
+	untrackedArtifacts := []testplan.Change{
+		{Code: "??", Rel: "data/local.db"},
+		{Code: "??", Rel: "data/local.db-wal"},
+		{Code: "??", Rel: "app.sqlite3"},
+		{Code: "??", Rel: "debug.log"},
+		{Code: "??", Rel: ".dfs/handoff.md"},
+	}
+	if note := checkUnmatchedDiffRunner(repo, "5.3.0", "go", untrackedArtifacts); note != "" {
+		t.Fatalf("untracked artifacts should not emit note: %q", note)
+	}
+	if evs := storage.LoadCLIEvents(storage.CLIEventsPath(gitDir)); len(evs) != 1 {
+		t.Fatalf("untracked artifacts should not append events: %+v", evs)
+	}
+
+	// Tracked modification of .db still emits warning.
+	if note := checkUnmatchedDiffRunner(repo, "5.3.0", "go", []testplan.Change{{Code: "M", Rel: "data/local.db"}}); note == "" {
+		t.Fatal("tracked .db modification should still trigger unmatched_diff_runner")
+	}
+	// Untracked real source file still emits warning.
+	if note := checkUnmatchedDiffRunner(repo, "5.3.0", "go", []testplan.Change{{Code: "??", Rel: "android/New.kt"}}); note == "" {
+		t.Fatal("untracked .kt source should still trigger unmatched_diff_runner")
+	}
 }
 
 func TestRecordOutputSNRFallback(t *testing.T) {

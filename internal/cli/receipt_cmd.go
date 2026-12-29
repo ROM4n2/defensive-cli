@@ -39,7 +39,7 @@ func receiptCommand(explicitCwd string, args []string, stdout, stderr io.Writer)
 		}
 		markdown = parsed
 	}
-	result := receiptview.Show(receiptview.Options{ExplicitCwd: explicitCwd, Markdown: markdown})
+	result := receiptview.Show(receiptview.Options{ExplicitCwd: explicitCwd, Markdown: markdown, Version: version})
 	if result.ExitCode != 0 {
 		output.Block(stderr, result.Reason, result.Action)
 		return 1

@@ -14,6 +14,7 @@ import (
 type InspectResult struct {
 	Lines    []string
 	TOML     string
+	Template string
 	Reason   string
 	Action   string
 	ExitCode int
@@ -68,12 +69,19 @@ func Inspect(options Options) InspectResult {
 		}
 	}
 	nested, err := testplan.Discover(root)
+	hasBlockingNested := false
 	if err != nil {
 		result.Reason = "nested project discovery incomplete"
 	} else {
 		seen := map[string]bool{}
 		for _, candidate := range nested {
+			if !candidate.RuntimeOnly {
+				hasBlockingNested = true
+			}
 			key := fmt.Sprintf("%q (%s)", candidate.Path, candidate.Engine)
+			if candidate.RuntimeOnly {
+				key = fmt.Sprintf("%q (%s, runtime-only)", candidate.Path, candidate.Engine)
+			}
 			if !seen[key] {
 				seen[key] = true
 				if len(seen) <= 32 {
@@ -84,7 +92,7 @@ func Inspect(options Options) InspectResult {
 		if len(seen) > 32 {
 			result.Lines = append(result.Lines, fmt.Sprintf("... %d additional nested candidates", len(seen)-32))
 		}
-		if len(nested) != 0 {
+		if hasBlockingNested {
 			result.Reason = "nested projects require a reviewed whole-repository command"
 		}
 	}
@@ -114,6 +122,9 @@ func Inspect(options Options) InspectResult {
 		}
 	}
 	if result.Reason != "" {
+		if result.TOML == "" && !facts.ExistingConfig && result.ExitCode == 0 {
+			result.Template = buildDeclinedTOMLTemplate(facts, nested, result.Reason)
+		}
 		result.Lines = append(result.Lines, "No proposal: "+result.Reason+".")
 	}
 	return result

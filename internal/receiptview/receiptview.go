@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/ROM4n2/defensive-cli/internal/config"
 	"github.com/ROM4n2/defensive-cli/internal/git"
@@ -19,9 +20,13 @@ import (
 	"github.com/ROM4n2/defensive-cli/internal/storage"
 )
 
+const cliNoticeTTL = 7 * 24 * time.Hour
+
 type Options struct {
 	ExplicitCwd string
 	Markdown    bool
+	Version     string
+	Now         func() time.Time
 }
 
 // Result is the rendered export. ExitCode is 0 when the export was
@@ -110,7 +115,11 @@ func Show(options Options) Result {
 	}
 	var cliEvents []receipt.CLIEventSummary
 	if !options.Markdown {
-		stored := storage.LoadCLIEvents(storage.CLIEventsPath(gitDir))
+		now := time.Now
+		if options.Now != nil {
+			now = options.Now
+		}
+		stored := filterActiveCLIEvents(storage.LoadCLIEvents(storage.CLIEventsPath(gitDir)), options.Version, now())
 		if len(stored) > 0 {
 			cliEvents = make([]receipt.CLIEventSummary, len(stored))
 			for i, ev := range stored {
@@ -152,6 +161,34 @@ func Show(options Options) Result {
 		text = view.RenderMarkdown()
 	}
 	return Result{ExitCode: 0, Text: strings.TrimSuffix(text, "\n") + "\n"}
+}
+
+func filterActiveCLIEvents(events []storage.CLIEvent, currentVersion string, now time.Time) []storage.CLIEvent {
+	if len(events) == 0 {
+		return nil
+	}
+	wantVer := strings.TrimSpace(currentVersion)
+	out := make([]storage.CLIEvent, 0, len(events))
+	for _, ev := range events {
+		evVer := strings.TrimSpace(ev.Version)
+		if wantVer != "" && evVer != "" && evVer != wantVer {
+			continue
+		}
+		if tsRaw := strings.TrimSpace(ev.Timestamp); tsRaw != "" {
+			ts, err := time.Parse(time.RFC3339Nano, tsRaw)
+			if err != nil {
+				ts, err = time.Parse(time.RFC3339, tsRaw)
+			}
+			if err == nil && now.Sub(ts) > cliNoticeTTL {
+				continue
+			}
+		}
+		out = append(out, ev)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // FormatFlag parses the --format value for the receipt command.

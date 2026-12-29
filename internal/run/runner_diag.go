@@ -55,6 +55,32 @@ func summarizeExtensions(changes []testplan.Change) string {
 	return strings.Join(keys, ",")
 }
 
+var ignorableUntrackedSuffixes = []string{
+	".db", ".db-wal", ".db-shm", ".db-journal",
+	".sqlite", ".sqlite3", ".sqlite-wal", ".sqlite-shm", ".sqlite3-wal", ".sqlite3-shm",
+	".log", ".tmp", ".temp", ".bak", ".swp", ".swo", ".cache", ".pid", ".pyc", ".pyo",
+}
+
+func isIgnorableUntrackedArtifact(ch testplan.Change) bool {
+	if strings.TrimSpace(ch.Code) != "??" {
+		return false
+	}
+	norm := strings.ToLower(filepath.ToSlash(strings.TrimSpace(ch.Rel)))
+	if norm == ".dfs" || strings.HasPrefix(norm, ".dfs/") {
+		return true
+	}
+	base := filepath.Base(norm)
+	if base == ".ds_store" || base == "thumbs.db" {
+		return true
+	}
+	for _, suffix := range ignorableUntrackedSuffixes {
+		if strings.HasSuffix(base, suffix) {
+			return true
+		}
+	}
+	return false
+}
+
 // checkUnmatchedDiffRunner detects bare full runs where changed files have zero
 // overlap with the executed runner's language inputs (e.g., .kt-only edits in a
 // polyglot repo without .dfs.toml running Go tests). It logs a bounded warn
@@ -68,15 +94,25 @@ func checkUnmatchedDiffRunner(root, version, engineName string, changes []testpl
 	default:
 		return ""
 	}
+	relevant := make([]testplan.Change, 0, len(changes))
 	for _, ch := range changes {
+		if isIgnorableUntrackedArtifact(ch) {
+			continue
+		}
+		relevant = append(relevant, ch)
+	}
+	if len(relevant) == 0 {
+		return ""
+	}
+	for _, ch := range relevant {
 		if isLanguageMatch(engineName, ch.Rel) {
 			return ""
 		}
 	}
-	exts := summarizeExtensions(changes)
+	exts := summarizeExtensions(relevant)
 	recordRunEventForRootWithSeverity(
 		root, storage.CLIEventSeverityWarn, storage.CLIEventUnmatchedDiffRunner, version,
-		fmt.Sprintf("runner=%s ran for %d changed file(s) with extensions [%s]", engineName, len(changes), exts),
+		fmt.Sprintf("runner=%s ran for %d changed file(s) with extensions [%s]", engineName, len(relevant), exts),
 	)
 	return fmt.Sprintf("no %s files changed; only runner=%s ran (run `dfs-cli inspect --toml` or configure [tests.impact]/[tests.scopes])", engineName, engineName)
 }

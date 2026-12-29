@@ -211,6 +211,16 @@ func runHygieneAudit(root string, staged bool) ([]Event, bool, error) {
 
 func runHygieneAuditWithSnapshot(root string, staged bool, snap *stagedSnapshot) ([]Event, bool, error) {
 	warnings := sourceWarnings{}
+	if !staged {
+		if entries, ok := git.StatusEntries(root); ok {
+			changedSet := make(map[string]bool, len(entries))
+			for _, entry := range entries {
+				changedSet[filepath.ToSlash(entry.Rel)] = true
+			}
+			warnings.changedOnly = true
+			warnings.changedSet = changedSet
+		}
+	}
 	cfg, findings, pathCount, err := collectHygieneWithSnapshot(root, staged, snap, warnings.add)
 	if err != nil {
 		return nil, false, err

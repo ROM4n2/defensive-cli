@@ -73,8 +73,20 @@ func TestInspectDeclinesMixedAndUnknownCommands(t *testing.T) {
 				}
 			}
 			code, out, errOut := execCLI("-C", repo, "inspect", "--toml")
-			if code != 1 || out != "" || !strings.HasPrefix(errOut, "[BLOCK]") || strings.Count(strings.TrimSpace(errOut), "\n") != 1 {
+			if code != 1 || !strings.HasPrefix(errOut, "[BLOCK]") || strings.Count(strings.TrimSpace(errOut), "\n") != 1 {
 				t.Fatalf("unsafe proposal: %d %q %q", code, out, errOut)
+			}
+			var parsed map[string]any
+			if err := toml.Unmarshal([]byte(out), &parsed); err != nil || len(parsed) != 0 {
+				t.Fatalf("declined template must be valid commented-only TOML: err=%v parsed=%v out=%q", err, parsed, out)
+			}
+			if !strings.Contains(out, "# [tests]") || strings.Contains(out, "synthetic-placeholder-secret") {
+				t.Fatalf("unexpected declined template: %q", out)
+			}
+			for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+				if line != "" && !strings.HasPrefix(line, "# ") && line != "#" {
+					t.Fatalf("declined template has uncommented line %q:\n%s", line, out)
+				}
 			}
 			code, out, errOut = execCLI("-C", repo, "inspect")
 			if code != 0 || errOut != "" || !strings.Contains(out, "No proposal:") || strings.Contains(out, "synthetic-placeholder-secret") {
@@ -148,5 +160,61 @@ func TestInspectStatsFlagsAndBrokenConfig(t *testing.T) {
 	code, out, errOut = execCLI("-C", repo, "inspect", "--stats")
 	if code != 0 || errOut != "" || !strings.Contains(out, "Run stats") || !strings.Contains(out, "not acceptance evidence") {
 		t.Fatalf("inspect --stats failed on broken .dfs.toml: %d %q %q", code, out, errOut)
+	}
+}
+
+func TestInspectGoWithRuntimeOnlyNestedPackageReturnsProposal(t *testing.T) {
+	repo := initCLIRepo(t)
+	if err := os.WriteFile(filepath.Join(repo, "go.mod"), []byte("module example.com/root\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sub := filepath.Join(repo, "tools", "runtime-adapters")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sub, "package.json"), []byte(`{"name":"adapters","dependencies":{"lodash":"^4.17.21"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, got, errOut := execCLI("-C", repo, "inspect", "--toml")
+	if code != 0 || errOut != "" {
+		t.Fatalf("expected clean Go proposal with runtime-only node subdir: %d %q %q", code, got, errOut)
+	}
+	var cfg struct {
+		Tests struct{ Command []string }
+	}
+	if err := toml.Unmarshal([]byte(got), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(cfg.Tests.Command, " ") != "go test ./..." {
+		t.Fatalf("unexpected command: %v", cfg.Tests.Command)
+	}
+	code, out, errOut := execCLI("-C", repo, "inspect")
+	if code != 0 || errOut != "" || !strings.Contains(out, "runtime-only") {
+		t.Fatalf("expected runtime-only label in inspect output: %d %q %q", code, out, errOut)
+	}
+}
+
+func TestInspectMultiModuleGoDeclinedTemplateIncludesScopes(t *testing.T) {
+	repo := initCLIRepo(t)
+	if err := os.WriteFile(filepath.Join(repo, "go.mod"), []byte("module example.com/root\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	uiDir := filepath.Join(repo, "ui-app")
+	if err := os.MkdirAll(uiDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(uiDir, "go.mod"), []byte("module example.com/ui\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errOut := execCLI("-C", repo, "inspect", "--toml")
+	if code != 1 || !strings.HasPrefix(errOut, "[BLOCK]") {
+		t.Fatalf("expected declined exit 1: %d %q %q", code, out, errOut)
+	}
+	var parsed map[string]any
+	if err := toml.Unmarshal([]byte(out), &parsed); err != nil || len(parsed) != 0 {
+		t.Fatalf("template must parse as empty commented TOML: err=%v parsed=%v out=%q", err, parsed, out)
+	}
+	if !strings.Contains(out, "# [tests.scopes]") || !strings.Contains(out, `go", "-C", "ui-app", "test", "./..."`) {
+		t.Fatalf("expected commented multi-module scope guidance in template:\n%s", out)
 	}
 }

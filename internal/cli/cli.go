@@ -499,6 +499,7 @@ func installCommand(explicitCwd string, args []string, stdout, stderr io.Writer)
 type handoffRotatePayload struct {
 	HeadSHA     string  `json:"head_sha"`
 	Branch      string  `json:"branch"`
+	UpdatedAt   string  `json:"updated_at"`
 	Rotated     bool    `json:"rotated"`
 	HandoffPath string  `json:"handoff_path"`
 	PrevPath    *string `json:"prev_path"`
@@ -529,6 +530,7 @@ func handoffCommand(explicitCwd string, args []string, stdout, stderr io.Writer)
 			payload := handoffRotatePayload{
 				HeadSHA:     result.HeadSHA,
 				Branch:      result.Branch,
+				UpdatedAt:   result.UpdatedAt,
 				Rotated:     result.Rotated,
 				HandoffPath: handoff.HandoffRel,
 				PrevPath:    result.PrevPath,
@@ -538,6 +540,7 @@ func handoffCommand(explicitCwd string, args []string, stdout, stderr io.Writer)
 		}
 		fmt.Fprintf(stdout, "head_sha: %s\n", result.HeadSHA)
 		fmt.Fprintf(stdout, "branch: %s\n", result.Branch)
+		fmt.Fprintf(stdout, "updated_at: %s\n", result.UpdatedAt)
 		fmt.Fprintf(stdout, "rotated: %t\n", result.Rotated)
 		return 0
 	case "verify":

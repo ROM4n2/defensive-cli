@@ -135,6 +135,7 @@ func TestL3HandoffRotateVerify(t *testing.T) {
 	header := string(readFile(t, filepath.Join(repo, ".dfs", "handoff.md")))
 	requireContains(t, header, "head_sha:", "L3 handoff head_sha field")
 	requireContains(t, header, "branch:", "L3 handoff branch field")
+	requireContains(t, header, "updated_at:", "L3 handoff updated_at field")
 	if strings.Contains(header, "ledger_milestone") {
 		t.Fatalf("handoff header must not contain ledger_milestone:\n%s", header)
 	}

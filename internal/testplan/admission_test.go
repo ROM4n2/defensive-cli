@@ -56,6 +56,12 @@ func TestEvaluateAutoAdmission(t *testing.T) {
 			verdict: AdmissionFullOnly,
 		},
 		{
+			name:     "runtime-only-nested-node-allows-go-auto",
+			input:    AdmissionInput{EngineName: "go", RootEngines: []string{"Go"}, GoModuleCount: 1, Nested: []DiscoveryCandidate{{Path: "tools/adapters", Engine: "node", RuntimeOnly: true}}},
+			verdict:  AdmissionAutoImpact,
+			autoMode: true,
+		},
+		{
 			name:     "mixed-root-blocked-without-explicit-cmd",
 			input:    AdmissionInput{EngineName: "go", RootEngines: []string{"Go", "Node"}},
 			verdict:  AdmissionBlockMixedOrNested,
@@ -175,5 +181,92 @@ func TestDiscoverForeignEcosystemsDeduplicated(t *testing.T) {
 		if cands[i] != want[i] {
 			t.Fatalf("cand[%d] = %+v, want %+v", i, cands[i], want[i])
 		}
+	}
+}
+
+func TestDiscoverRuntimeOnlyNodeSubproject(t *testing.T) {
+	write := func(root, rel, body string) {
+		t.Helper()
+		full := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cases := []struct {
+		name        string
+		files       map[string]string
+		runtimeOnly bool
+	}{
+		{
+			name: "deps-only-runtime-adapter",
+			files: map[string]string{
+				"package.json": `{"name":"adapter","dependencies":{"lodash":"^4.17.21"},"scripts":{"build":"tsc"}}`,
+				"src/index.ts": "export const ok = true;\n",
+			},
+			runtimeOnly: true,
+		},
+		{
+			name: "has-test-script",
+			files: map[string]string{
+				"package.json": `{"name":"web","scripts":{"test":"vitest run"}}`,
+			},
+			runtimeOnly: false,
+		},
+		{
+			name: "has-test-file",
+			files: map[string]string{
+				"package.json":    `{"name":"web","dependencies":{"zod":"^3.0.0"}}`,
+				"src/app.test.ts": "export {};\n",
+			},
+			runtimeOnly: false,
+		},
+		{
+			name: "has-__tests__-dir",
+			files: map[string]string{
+				"package.json":     `{"name":"web"}`,
+				"__tests__/a.js":   "1;\n",
+			},
+			runtimeOnly: false,
+		},
+		{
+			name: "has-vitest-devdep",
+			files: map[string]string{
+				"package.json": `{"name":"web","devDependencies":{"vitest":"^3.0.0"}}`,
+			},
+			runtimeOnly: false,
+		},
+		{
+			name: "has-workspaces",
+			files: map[string]string{
+				"package.json": `{"name":"mono","workspaces":["packages/*"]}`,
+			},
+			runtimeOnly: false,
+		},
+		{
+			name: "malformed-json",
+			files: map[string]string{
+				"package.json": `{invalid`,
+			},
+			runtimeOnly: false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			write(root, "go.mod", "module example.com/root\n")
+			for rel, body := range tc.files {
+				write(root, "sub/"+rel, body)
+			}
+			cands, err := Discover(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(cands) != 1 || cands[0].Path != "sub" || cands[0].Engine != "node" || cands[0].RuntimeOnly != tc.runtimeOnly {
+				t.Fatalf("got %+v, want RuntimeOnly=%v", cands, tc.runtimeOnly)
+			}
+		})
 	}
 }
