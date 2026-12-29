@@ -43,8 +43,12 @@ func TestShowCLIEventsTerminalOnlyNotMarkdown(t *testing.T) {
 	if term.ExitCode != 0 {
 		t.Fatalf("terminal receipt failed: %+v", term)
 	}
-	if !strings.Contains(term.Text, "CLI notices (last 1):") || !strings.Contains(term.Text, "missing baseline triggered full fallback") {
-		t.Fatalf("terminal receipt missing CLI notices:\n%s", term.Text)
+	wantNotice := "CLI notices: 1 event(s), latest=impact_fallback — run `dfs-cli inspect --events`"
+	if !strings.Contains(term.Text, wantNotice) {
+		t.Fatalf("terminal receipt missing compact CLI notices line %q:\n%s", wantNotice, term.Text)
+	}
+	if strings.Contains(term.Text, "missing baseline triggered full fallback") {
+		t.Fatalf("terminal receipt should keep details in inspect --events:\n%s", term.Text)
 	}
 
 	md := Show(Options{ExplicitCwd: repo, Markdown: true})

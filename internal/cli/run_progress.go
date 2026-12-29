@@ -1,9 +1,29 @@
 package cli
 
 import (
+	"io"
+
 	"github.com/ROM4n2/defensive-cli/internal/output"
 	"github.com/ROM4n2/defensive-cli/internal/run"
 )
+
+func emitRunProgress(stderr io.Writer, heartbeats *output.HeartbeatReporter, event run.ProgressEvent) {
+	switch event.Kind {
+	case run.ProgressResumeSkipped:
+		output.ProgressResumeSkipped(stderr, event.Completed, event.Total, event.ShardIDs)
+	case run.ProgressShardPassed:
+		// Suppress per-shard passed spam in non-TTY agent pipes.
+		if heartbeats.Interactive {
+			output.ProgressShardPassed(stderr, event.ShardID, event.Completed, event.Total)
+		}
+	case run.ProgressShardsCompleted:
+		output.ProgressShardsCompleted(stderr, event.Completed, event.Total, event.ShardIDs)
+	case run.ProgressShardsPending:
+		output.ProgressShardsPending(stderr, event.ShardIDs)
+	case run.ProgressHeartbeat:
+		heartbeats.EmitEvent(stderr, toOutputHeartbeatEvent(event))
+	}
+}
 
 func toOutputHeartbeatEvent(event run.ProgressEvent) output.HeartbeatEvent {
 	return output.HeartbeatEvent{

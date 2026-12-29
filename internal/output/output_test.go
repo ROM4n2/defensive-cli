@@ -97,3 +97,22 @@ func TestTimeoutDiagnosticWithLateHeader(t *testing.T) {
 		t.Fatalf("late header lost or unrelated output retained: %q", got)
 	}
 }
+
+func TestShardSummaryCapsOutput(t *testing.T) {
+	if got := ShardSummary(nil); got != "none" {
+		t.Fatalf("empty = %q", got)
+	}
+	small := []string{"a", "b", "c"}
+	if got := ShardSummary(small); got != "a, b, c" {
+		t.Fatalf("small = %q", got)
+	}
+	many := make([]string, 20)
+	for i := range many {
+		many[i] = "pkg-" + string(rune('a'+i))
+	}
+	got := ShardSummary(many)
+	want := "pkg-a, pkg-b, pkg-c, pkg-d, pkg-e (+15 more)"
+	if got != want {
+		t.Fatalf("many = %q, want %q", got, want)
+	}
+}

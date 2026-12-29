@@ -5,8 +5,6 @@ import (
 	"strings"
 )
 
-const maxTerminalCLIEvents = 5
-
 // CLIEventSummary carries one redacted local CLI friction event for terminal-only
 // receipt rendering. Markdown exports strictly ignore this field.
 type CLIEventSummary struct {
@@ -45,24 +43,6 @@ func renderCLIEventsText(b *strings.Builder, events []CLIEventSummary) {
 	if len(events) == 0 {
 		return
 	}
-	fmt.Fprintf(b, "CLI notices (last %d):\n", len(events))
-	shown := events
-	if len(shown) > maxTerminalCLIEvents {
-		shown = shown[len(shown)-maxTerminalCLIEvents:]
-	}
-	for _, ev := range shown {
-		label := ev.Kind
-		if ev.Command != "" {
-			label += " (" + ev.Command + ")"
-		}
-		if ev.Timestamp != "" {
-			label = "[" + ev.Timestamp + "] " + label
-		}
-		if ev.Detail != "" {
-			b.WriteString("  - " + label + ": " + ev.Detail + "\n")
-		} else {
-			b.WriteString("  - " + label + "\n")
-		}
-	}
-	b.WriteString("  run `dfs-cli inspect --events` for details (omitted from --markdown).\n")
+	latest := events[len(events)-1].Kind
+	fmt.Fprintf(b, "CLI notices: %d event(s), latest=%s — run `dfs-cli inspect --events`\n", len(events), latest)
 }

@@ -32,6 +32,7 @@ func TestInspectEventsWorksWithBrokenConfigAndIsReadOnly(t *testing.T) {
 	// Write one valid event and one corrupt line.
 	if err := storage.AppendCLIEvent(storage.CLIEventsPath(gd), storage.CLIEvent{
 		Timestamp: "2026-12-25T00:02:00Z",
+		Severity:  storage.CLIEventSeverityWarn,
 		Kind:      storage.CLIEventConfigVersionMismatch,
 		Command:   "run",
 		Version:   "5.0.1",
@@ -51,8 +52,8 @@ func TestInspectEventsWorksWithBrokenConfigAndIsReadOnly(t *testing.T) {
 		t.Fatalf("InspectEvents failed on broken .dfs.toml: %+v", res)
 	}
 	joined := strings.Join(res.Lines, "\n")
-	if !strings.Contains(joined, "config_version_mismatch") || !strings.Contains(joined, "unknown section [future]") {
-		t.Fatalf("missing recorded event in InspectEvents output:\n%s", joined)
+	if !strings.Contains(joined, "[warn] config_version_mismatch") || !strings.Contains(joined, "unknown section [future]") {
+		t.Fatalf("missing recorded event with severity in InspectEvents output:\n%s", joined)
 	}
 
 	// Must not create any receipt or progress files.

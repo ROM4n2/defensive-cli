@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -40,8 +41,46 @@ func TestNativeGoEvidence(t *testing.T) {
 			}
 		})
 	}
-	if got := GoDisplayOutput([]string{"go", "test", "-json", "./..."}, cache, true); got != "ok  p (cached)\n" {
-		t.Fatalf("cache output = %q", got)
+	fullCached := strings.Join([]string{start, run, pass, cache, end}, "\n")
+	if got := GoDisplayOutput([]string{"go", "test", "-json", "./..."}, fullCached, true); got != "go: 1/1 ok (1 cached, 0 ran)\n" {
+		t.Fatalf("compact cache output = %q", got)
+	}
+	if got := GoDisplayOutput([]string{"go", "test", "-json", "./..."}, cache, true); !strings.Contains(got, "Go event output withheld") {
+		t.Fatalf("incomplete stream should withhold output, got %q", got)
+	}
+	if got := GoDisplayOutput([]string{"go", "test", "-json", "-v", "./..."}, fullCached, true); !strings.Contains(got, "ok  p (cached)") {
+		t.Fatalf("verbose mode should retain full output, got %q", got)
+	}
+}
+
+func TestGoDisplayOutputCompactsLargeSuitesToOneLine(t *testing.T) {
+	var lines []string
+	for i := 0; i < 150; i++ {
+		pkg := fmt.Sprintf("example.com/big/pkg%03d", i)
+		lines = append(lines,
+			fmt.Sprintf(`{"Action":"start","Package":"%s"}`, pkg),
+			fmt.Sprintf(`{"Action":"run","Package":"%s","Test":"TestOne"}`, pkg),
+			fmt.Sprintf(`{"Action":"pass","Package":"%s","Test":"TestOne"}`, pkg),
+		)
+		if i < 120 {
+			lines = append(lines, fmt.Sprintf(`{"Action":"output","Package":"%s","Output":"ok  \t%s\t(cached)\n"}`, pkg, pkg))
+		} else {
+			lines = append(lines, fmt.Sprintf(`{"Action":"output","Package":"%s","Output":"ok  \t%s\t0.01s\n"}`, pkg, pkg))
+		}
+		lines = append(lines, fmt.Sprintf(`{"Action":"pass","Package":"%s"}`, pkg))
+	}
+	lines = append(lines,
+		`{"Action":"start","Package":"example.com/big/notests"}`,
+		`{"Action":"output","Package":"example.com/big/notests","Output":"?   \texample.com/big/notests\t[no test files]\n"}`,
+		`{"Action":"skip","Package":"example.com/big/notests"}`,
+	)
+	got := GoDisplayOutput([]string{"go", "test", "-json", "./..."}, strings.Join(lines, "\n"), true)
+	want := "go: 150/151 ok (120 cached, 30 ran, 1 no-tests)\n"
+	if got != want {
+		t.Fatalf("150-pkg output = %q, want %q", got, want)
+	}
+	if strings.Contains(got, "(cached)") {
+		t.Fatalf("compact summary must not emit literal '(cached)': %q", got)
 	}
 }
 

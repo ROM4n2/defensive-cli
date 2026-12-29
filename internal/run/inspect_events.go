@@ -7,9 +7,10 @@ import (
 	"github.com/ROM4n2/defensive-cli/internal/storage"
 )
 
-// InspectEvents displays up to the latest 20 redacted local CLI friction events
-// from <git-dir>/dfs-cli-events.jsonl without loading or requiring .dfs.toml.
-// It is strictly read-only and never mutates the worktree, index, or state files.
+// InspectEvents displays up to the latest CLIEventsMaxEntries redacted local
+// CLI friction events from <git-dir>/dfs-cli-events.jsonl without loading or
+// requiring .dfs.toml. It is strictly read-only and never mutates the worktree,
+// index, or state files.
 func InspectEvents(options Options) InspectResult {
 	result := InspectResult{
 		Action: "events are local redacted telemetry under <git-dir>/dfs-cli-events.jsonl (omitted from receipt --markdown).",
@@ -33,9 +34,12 @@ func InspectEvents(options Options) InspectResult {
 		result.Lines = []string{"CLI events: none recorded (read-only)."}
 		return result
 	}
-	result.Lines = append(result.Lines, fmt.Sprintf("CLI events (last %d, redacted, read-only):", len(events)))
+	result.Lines = append(result.Lines, fmt.Sprintf("CLI events (last %d/%d, redacted, read-only):", len(events), storage.CLIEventsMaxEntries))
 	for _, ev := range events {
 		header := ev.Kind
+		if ev.Severity != "" {
+			header = "[" + ev.Severity + "] " + header
+		}
 		if ev.Command != "" {
 			header += " (" + ev.Command
 			if ev.Version != "" {

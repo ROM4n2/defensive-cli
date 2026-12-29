@@ -93,18 +93,22 @@ type ViewInput struct {
 	LastPassTree       string
 	LastPassVerifiedAt string
 
-	Source        string
-	BaselineTree  string
-	ImpactSummary *ImpactSummary
-	CLIEvents     []CLIEventSummary
+	Source          string
+	Runner          string
+	RecordedCommand []string
+	BaselineTree    string
+	ImpactSummary   *ImpactSummary
+	CLIEvents       []CLIEventSummary
 }
 
 // View is the classified, renderable form of a receipt.
 type View struct {
+	HasReceipt         bool
 	Scope              ViewScope
 	ScopeLabel         string
 	Status             ViewStatus
 	Source             ViewSource
+	Runner             string
 	CacheRecordMatches bool
 	Worktree           string
 	Head               string
@@ -264,12 +268,14 @@ func sanitizeImpactSummary(summary *ImpactSummary) *ImpactSummary {
 // upgrades a scoped or targeted result into a full one.
 func Describe(in ViewInput) View {
 	view := View{
+		HasReceipt:    in.HasReceipt && in.TreeHash != "",
 		Worktree:      sanitizeLabel(in.Worktree),
 		Head:          shortHash(in.Head),
 		TreeHash:      shortHash(in.TreeHash),
 		CurrentTree:   shortHash(in.CurrentTree),
 		VerifiedAt:    safeTimestamp(in.VerifiedAt),
 		ConfigCommand: sanitizeCommand(in.ConfigCommand),
+		Runner:        sanitizeLabel(in.Runner),
 		BaselineTree:  shortHash(in.BaselineTree),
 		ImpactSummary: sanitizeImpactSummary(in.ImpactSummary),
 		CLIEvents:     sanitizeCLIEvents(in.CLIEvents),
@@ -311,12 +317,20 @@ func Describe(in ViewInput) View {
 		view.Command = sanitizeCommand(in.AcceptanceCommand)
 		view.CommandKnown = true
 		view.AcceptanceNote = "verified for the recorded tree — the acceptance key matches the configured acceptance command"
+	} else if len(in.RecordedCommand) > 0 {
+		view.Command = sanitizeCommand(in.RecordedCommand)
+		view.CommandKnown = true
+		if view.Scope == ScopeAcceptance {
+			view.AcceptanceNote = "not verified — the acceptance key does not match the configured acceptance command"
+		} else {
+			view.AcceptanceNote = "not recorded"
+		}
 	} else {
 		view.Command = "unknown"
 		if view.Scope == ScopeAcceptance {
 			view.AcceptanceNote = "not verified — the acceptance key does not match the configured acceptance command"
 		} else {
-			view.AcceptanceNote = "not recorded in this receipt — a Stop receipt is not independent acceptance"
+			view.AcceptanceNote = "not recorded"
 		}
 	}
 	return view
@@ -365,48 +379,98 @@ func (v View) sourceText() string {
 	return "unknown — receipt does not record execution or reuse provenance"
 }
 
-// RenderText renders the terminal-readable summary.
+func (v View) statusWord() string {
+	switch v.Status {
+	case StatusNoEvidence:
+		return "no evidence"
+	case StatusCurrent:
+		return "current"
+	case StatusExpired:
+		return "expired"
+	default:
+		return "unknown"
+	}
+}
+
+func (v View) sourceWord() string {
+	switch v.Source {
+	case SourceExecuted:
+		return "executed"
+	case SourceReused:
+		return "reused"
+	case SourceMixed:
+		return "mixed"
+	default:
+		return "unknown"
+	}
+}
+
+func (v View) acceptanceCompact() string {
+	switch {
+	case v.AcceptanceVerified:
+		return "verified (recorded tree)"
+	case v.Scope == ScopeAcceptance:
+		return "mismatch"
+	case !v.HasReceipt:
+		return "not recorded"
+	default:
+		return "none"
+	}
+}
+
+// RenderText renders a compact, Agent-First terminal summary (read-only).
 func (v View) RenderText() string {
 	var b strings.Builder
-	b.WriteString("dfs-cli receipt (read-only — does not run tests, does not issue a receipt)\n")
+	if !v.HasReceipt {
+		b.WriteString("receipt: no evidence — no receipt exists for this worktree (targeted passes write no receipt)\n")
+	} else {
+		meta := "scope=" + v.ScopeLabel
+		if v.Runner != "" {
+			meta += ", runner=" + v.Runner
+		}
+		meta += ", source=" + v.sourceWord()
+		if v.CacheRecordMatches && v.Source == SourceUnknown {
+			meta += "; matching last-pass metadata"
+		}
+		fmt.Fprintf(&b, "receipt: %s (%s)\n", v.statusWord(), meta)
+	}
 	b.WriteString("worktree: " + v.Worktree)
 	if v.Head != "" {
 		b.WriteString(" @ HEAD " + v.Head)
 	}
 	b.WriteString(" / tree " + v.CurrentTree + "\n")
-	b.WriteString("scope: " + v.scopeText() + "\n")
-	if v.TreeHash != "" {
-		b.WriteString("receipt tree: " + v.TreeHash + "\n")
-	}
-	if v.BaselineTree != "" {
-		b.WriteString("baseline tree: " + v.BaselineTree + "\n")
-	}
-	b.WriteString("status: " + v.statusText() + "\n")
-	b.WriteString("verified at: " + v.VerifiedAt + "\n")
-	b.WriteString("source: " + v.sourceText() + "\n")
-	if v.ImpactSummary != nil {
-		s := v.ImpactSummary
-		fmt.Fprintf(&b, "impact summary: ran=%d reused=%d total=%d\n", s.Ran, s.Reused, s.Total)
-		if len(s.Units) > 0 {
-			b.WriteString("impact units: " + strings.Join(s.Units, ", ") + "\n")
+	if v.HasReceipt {
+		if v.TreeHash != "" && v.Status != StatusCurrent {
+			b.WriteString("receipt_tree: " + v.TreeHash + "\n")
 		}
-		if len(s.Triggers) > 0 {
-			b.WriteString("impact triggers: " + strings.Join(s.Triggers, ", ") + "\n")
+		b.WriteString("verified_at: " + v.VerifiedAt + "\n")
+		if v.CommandKnown {
+			line := "command: " + v.Command
+			if v.AcceptanceVerified {
+				line += " (verified by acceptance key)"
+			}
+			b.WriteString(line + "\n")
+		} else {
+			b.WriteString("command: unknown (legacy receipt)\n")
+			if v.ConfigCommand != "" {
+				b.WriteString("configured_command: " + v.ConfigCommand + "\n")
+			}
+		}
+		if v.BaselineTree != "" {
+			b.WriteString("baseline: " + v.BaselineTree + "\n")
+		}
+		if v.ImpactSummary != nil {
+			s := v.ImpactSummary
+			fmt.Fprintf(&b, "impact: ran=%d reused=%d total=%d\n", s.Ran, s.Reused, s.Total)
+			if len(s.Units) > 0 {
+				b.WriteString("impact_units: " + strings.Join(s.Units, ", ") + "\n")
+			}
+			if len(s.Triggers) > 0 {
+				b.WriteString("impact_triggers: " + strings.Join(s.Triggers, ", ") + "\n")
+			}
 		}
 	}
-	if v.CommandKnown {
-		b.WriteString("command: " + v.Command + " (verified by acceptance key)\n")
-	} else {
-		b.WriteString("command: unknown — receipts do not record the command\n")
-	}
-	if v.ConfigCommand != "" {
-		b.WriteString("command configured now: " + v.ConfigCommand + "\n")
-	}
-	b.WriteString("stop evidence: " + v.StopEvidence + "\n")
-	b.WriteString("independent acceptance: " + v.AcceptanceNote + "\n")
-	b.WriteString("note: a targeted pass is not a full receipt, and a Stop pass is not independent acceptance.\n")
-	b.WriteString("note: this export does not modify the worktree, real Git index or receipt; Git may write temporary index/object data. It does not replace CI or Flow independent verification.\n")
-	b.WriteString("note: terminal argv can contain private data; use Markdown to omit arguments, and review before sharing.\n")
+	b.WriteString("acceptance: " + v.acceptanceCompact() + "\n")
 	renderCLIEventsText(&b, v.CLIEvents)
 	return b.String()
 }
@@ -415,7 +479,7 @@ func (v View) RenderText() string {
 func (v View) RenderMarkdown() string {
 	var b strings.Builder
 	b.WriteString("## dfs-cli receipt\n\n")
-	b.WriteString("> Read-only export. It does not run tests, refresh timestamps, or issue a receipt, and it does not replace CI or Flow independent verification.\n\n")
+	b.WriteString("> Read-only export. It does not run tests, refresh timestamps, or issue a receipt, and it does not replace CI or independent verification.\n\n")
 	b.WriteString("| field | value |\n| --- | --- |\n")
 	row := func(name, value string) {
 		value = html.EscapeString(value)
@@ -435,6 +499,9 @@ func (v View) RenderMarkdown() string {
 	worktree += " / tree " + v.CurrentTree
 	row("worktree", worktree)
 	row("scope", v.scopeText())
+	if v.Runner != "" {
+		row("runner", v.Runner)
+	}
 	if v.TreeHash != "" {
 		row("receipt tree", v.TreeHash)
 	}
@@ -451,10 +518,12 @@ func (v View) RenderMarkdown() string {
 			row("impact details", fmt.Sprintf("%d unit(s), %d trigger(s) (names omitted)", len(s.Units), len(s.Triggers)))
 		}
 	}
-	if v.CommandKnown {
+	if v.AcceptanceVerified {
 		row("command", "verified by acceptance key (arguments omitted)")
+	} else if v.CommandKnown {
+		row("command", "recorded (arguments omitted)")
 	} else {
-		row("command", "unknown — receipts do not record the command")
+		row("command", "unknown — legacy receipt does not record the command")
 	}
 	if v.ConfigCommand != "" {
 		row("command configured now", "configured (arguments omitted)")

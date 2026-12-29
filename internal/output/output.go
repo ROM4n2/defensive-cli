@@ -164,9 +164,14 @@ func ReusedWithProvenance(w io.Writer, scope, treeHash, runner, source, baseline
 	fmt.Fprintf(w, "reused: %s @ tree %s (%s)\n", scope, ShortHash(treeHash), extra)
 }
 
+const maxShardSummaryItems = 5
+
 func ShardSummary(ids []string) string {
 	if len(ids) == 0 {
 		return "none"
+	}
+	if len(ids) > maxShardSummaryItems {
+		return strings.Join(ids[:maxShardSummaryItems], ", ") + fmt.Sprintf(" (+%d more)", len(ids)-maxShardSummaryItems)
 	}
 	return strings.Join(ids, ", ")
 }
