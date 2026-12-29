@@ -1,5 +1,25 @@
 # Changelog
 
+## v5.4.0 (2026-12-30)
+
+### Added
+
+- **Single-source `.dfs.toml` schema introspection (`dfs-cli inspect --schema`), layered subcommand `--help`, and permission-split `[NEXT]` affordances (#141):** added `config.ConfigSchemaTOML()` (mechanically tested against all `allowed*Keys` maps so schema output never drifts), read-only `dfs-cli inspect --schema` (works anywhere, even outside a Git repository or when `.dfs.toml` already exists or fails to parse), dedicated per-subcommand help for `run`, `check`, `receipt`, `handoff`, and `install`, and updated `[NEXT]` guidance on config errors, mixed/nested blocks, and `inspect --toml` to separate immediate agent-runnable commands (`run <target>`) from protected `.dfs.toml` edits requiring user approval.
+- **Zero-config multi-module Go joint-graph auto-impact & Stop receipt signing (#137, #142):** pure multi-module Go repositories now auto-admit `AdmissionAutoImpact` without manual `.dfs.toml`. Adds optional `module_dir` (`omitempty`, keeping `Schema = 1` backward-compatible) to `BaselineGraphNode` / `GoGraphNode`, supports zero-`replace` and validated in-repo relative `replace` directives (rewritten safely inside `<scratch>/go.mod` via `go mod edit -modfile`), scopes the zero-config Auto-Suspect guard to affected modules and reverse-dependent modules so isolated child-module edits skip unrelated root `e2e` tests, groups execution by `ModuleDir` (`go test` / `go -C <moduleDir> test`), merges native `go test -json` evidence across groups, and signs `impact:<selected>/<total>` Stop receipts.
+
+### Known Limitations
+
+- `go.work` workspaces and external `replace` directives pointing outside the repository root fall back to the full suite.
+- Cross-module implicit non-import guards (e.g., root `tests/architecture` scanning sibling modules) require explicit `[tests.impact.triggers]` or `[tests.scopes]` (CI remains full).
+- Cross-worktree shared immutable CAS (PR-5 / Direction D) remains gated on empirical PR-4 drift data collected across real multi-session and linked-worktree runs.
+
+### Rollback Procedure
+
+1. **Artifact:** downgrade to `v5.3.1` from GitHub Releases (`dfs-cli-windows-amd64.exe` / `dfs-cli-linux-amd64` with `SHA256SUMS`).
+2. **Data:** `module_dir` in `dfs-impact-baseline.json` uses `omitempty` and is ignored cleanly by `v5.3.1` (multi-module repos simply fall back to full runs on `v5.3.1`).
+3. **Schema:** `dfs-state.json` remains `schema_version: "1"` unchanged; `dfs-impact-baseline.json` remains `schema: 1` with env policy domain `v3`.
+4. **Config / Channel:** `.dfs.toml` schema is unchanged; Git hook overlay remains `dfs-overlay-hook-version: 4`.
+
 ## v5.3.1 (2026-12-29)
 
 ### Fixed
