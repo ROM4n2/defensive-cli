@@ -35,10 +35,7 @@ type runStatsCollector struct {
 }
 
 func timedWorktreeTreeHash(stats *runStatsCollector, root string) (string, bool) {
-	start := time.Now()
-	hash, ok := git.WorktreeTreeHash(root)
-	stats.addGitHash(start)
-	return hash, ok
+	return timedWorktreeTreeHashWithSession(stats, root, nil)
 }
 
 func timedProcessRun(ctx context.Context, stats *runStatsCollector, req process.Request, isProbe bool) (process.Result, error) {

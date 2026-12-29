@@ -68,7 +68,7 @@ func runNodeFullWithBaseline(ctx context.Context, root, gitDir string, cfg confi
 		res.ImpactFallback = fallbackReason != ""
 		return appendCacheInvalidationErr(res, err)
 	}
-	finalTree, ok := timedWorktreeTreeHash(options.stats, root)
+	finalTree, ok := timedWorktreeTreeHashWithSession(options.stats, root, options.snapshot)
 	if !ok {
 		return blockedWithTail(combined, "run: cannot compute the worktree tree hash.", "check that `git add -A` / `git write-tree` work in this repo.")
 	}
@@ -80,7 +80,7 @@ func runNodeFullWithBaseline(ctx context.Context, root, gitDir string, cfg confi
 	if nodeRunner == "" {
 		nodeRunner = runnerNameFor(engine.For(plan.Argv))
 	}
-	record, recFail := recordPassEvidence(root, combined, receipt.PassEvidence{
+	record, recFail := recordPassEvidenceWithGitDir(gitDir, root, combined, receipt.PassEvidence{
 		TreeHash:     initialTree,
 		Target:       "all",
 		VerifiedAt:   nowUTC(),
@@ -116,7 +116,7 @@ func runNodeImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 	if ctx.Err() != nil {
 		return contextInterruptedResult(ctx, timeout), true
 	}
-	gitDir, ok := git.Dir(root)
+	gitDir, ok := options.resolvedGitDir(root)
 	if !ok {
 		return Result{}, false
 	}
@@ -167,7 +167,7 @@ func runNodeImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 	// Same-tree full LRU requires no pending failed units and no active always_run targets (#116).
 	if !options.Fresh && !isCI && len(cacheState.LastFailedUnits) == 0 && (!impactActive || len(cfg.Impact.AlwaysRun) == 0) {
 		if ts, hit := reuse.LookupFullPass(cacheState, initialTree, fingerprint); hit {
-			currentTree, treeOK := timedWorktreeTreeHash(options.stats, root)
+			currentTree, treeOK := timedWorktreeTreeHashWithSession(options.stats, root, options.snapshot)
 			if !treeOK {
 				return blockedWithTail("", "run: cannot compute the worktree tree hash.", "check that `git add -A` / `git write-tree` work in this repo."), true
 			}
@@ -175,7 +175,7 @@ func runNodeImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 				reuse.UpsertFullPass(&cacheState, initialTree, fingerprint, ts, maxFullEntriesForConfig(cfg))
 				_ = storage.SaveUnitCache(storage.UnitCachePath(gitDir), reuseToStorageUnitCache(cacheState))
 				nodeRunner := runnerNameFor(adapter)
-				if _, failure := recordPassEvidence(root, "", receipt.PassEvidence{
+				if _, failure := recordPassEvidenceWithGitDir(gitDir, root, "", receipt.PassEvidence{
 					TreeHash:     initialTree,
 					Target:       "all",
 					VerifiedAt:   ts,
@@ -382,7 +382,7 @@ func runNodeImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 		passedSet[id] = true
 	}
 
-	finalTree, treeOK := timedWorktreeTreeHash(options.stats, root)
+	finalTree, treeOK := timedWorktreeTreeHashWithSession(options.stats, root, options.snapshot)
 	if !treeOK {
 		return blockedWithTail(tail, "run: cannot compute the worktree tree hash.", "check that `git add -A` / `git write-tree` work in this repo."), true
 	}
@@ -401,7 +401,7 @@ func runNodeImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 	}
 	verifiedAt := nowUTC()
 	nodeRunner := runnerNameFor(adapter)
-	if _, failure := recordPassEvidence(root, tail, receipt.PassEvidence{
+	if _, failure := recordPassEvidenceWithGitDir(gitDir, root, tail, receipt.PassEvidence{
 		TreeHash:      initialTree,
 		Target:        scopeLabel,
 		VerifiedAt:    verifiedAt,

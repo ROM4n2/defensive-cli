@@ -47,7 +47,7 @@ func runWithLocalReuse(ctx context.Context, root string, cfg config.Config, plan
 		probeEnd = deadline
 	}
 	probeStart := time.Now()
-	tools, ok := probeGoInputs(root, freshInvocations, probeEnd)
+	tools, ok := probeGoInputsWithSession(root, freshInvocations, probeEnd, options.snapshot)
 	options.stats.addProbe(probeStart)
 	if !ok {
 		return Result{}, false
@@ -56,7 +56,7 @@ func runWithLocalReuse(ctx context.Context, root string, cfg config.Config, plan
 	if fingerprint == "" {
 		return Result{}, false
 	}
-	gitDir, ok := git.Dir(root)
+	gitDir, ok := options.resolvedGitDir(root)
 	if !ok {
 		return Result{}, false
 	}
@@ -66,7 +66,7 @@ func runWithLocalReuse(ctx context.Context, root string, cfg config.Config, plan
 			Schema: stored.Schema, Tree: stored.Tree, Fingerprint: stored.Fingerprint, VerifiedAt: stored.VerifiedAt,
 		}
 		if timestamp, valid := reuse.LastPassTimestamp(candidate, initialTree, fingerprint); valid {
-			currentTree, treeOK := timedWorktreeTreeHash(options.stats, root)
+			currentTree, treeOK := timedWorktreeTreeHashWithSession(options.stats, root, options.snapshot)
 			if !treeOK {
 				result := blockedWithTail(
 					"", "run: cannot compute the worktree tree hash.",
@@ -75,7 +75,7 @@ func runWithLocalReuse(ctx context.Context, root string, cfg config.Config, plan
 				return result, true
 			}
 			if currentTree == stored.Tree {
-				if _, failure := recordPassEvidence(root, "", receipt.PassEvidence{
+				if _, failure := recordPassEvidenceWithGitDir(gitDir, root, "", receipt.PassEvidence{
 					TreeHash:   stored.Tree,
 					Target:     "all",
 					VerifiedAt: timestamp,
@@ -115,7 +115,7 @@ func runWithLocalReuse(ctx context.Context, root string, cfg config.Config, plan
 		result := blockedWithTail(combined, reason, "fix the failure above, then re-run `dfs-cli run`.")
 		return result, true
 	}
-	finalTree, treeOK := timedWorktreeTreeHash(options.stats, root)
+	finalTree, treeOK := timedWorktreeTreeHashWithSession(options.stats, root, options.snapshot)
 	if !treeOK {
 		result := blockedWithTail(
 			combined,
@@ -132,7 +132,7 @@ func runWithLocalReuse(ctx context.Context, root string, cfg config.Config, plan
 		)
 		return result, true
 	}
-	record, failure := recordPassEvidence(root, combined, receipt.PassEvidence{
+	record, failure := recordPassEvidenceWithGitDir(gitDir, root, combined, receipt.PassEvidence{
 		TreeHash:   initialTree,
 		Target:     "all",
 		VerifiedAt: nowUTC(),
@@ -149,7 +149,7 @@ func runWithLocalReuse(ctx context.Context, root string, cfg config.Config, plan
 			postEnd = deadline
 		}
 		postStart := time.Now()
-		postTools, postOK := probeGoInputs(root, freshInvocations, postEnd)
+		postTools, postOK := probeGoInputsWithSession(root, freshInvocations, postEnd, options.snapshot)
 		options.stats.addProbe(postStart)
 		if postOK && reuse.Fingerprint(candidates, postTools, os.Environ()) == fingerprint {
 			_ = storage.SaveLastPass(cachePath, storage.LastPassRecord{
@@ -315,6 +315,10 @@ func validateManifests(root, moduleRoot string, modulePaths []string) ([]string,
 }
 
 func probeGoInputs(root string, invocations []invocation, end time.Time) ([]any, bool) {
+	return probeGoInputsWithSession(root, invocations, end, nil)
+}
+
+func probeGoInputsWithSession(root string, invocations []invocation, end time.Time, session *git.WorktreeSnapshotSession) ([]any, bool) {
 	if len(invocations) == 0 {
 		return nil, false
 	}
@@ -366,13 +370,19 @@ func probeGoInputs(root string, invocations []invocation, end time.Time) ([]any,
 		if !ok {
 			return nil, false
 		}
-		module, ok := runJSONProbe(executablePath, []string{"mod", "edit", "-json"}, directory, end)
-		if !ok || len(module) == 0 {
-			return nil, false
-		}
-		modulePaths, ok := localReplaceManifests(directory, module)
-		if !ok {
-			return nil, false
+		goModPath := filepath.Join(directory, "go.mod")
+		var modulePaths []string
+		if hasGoModReplaceDirective(goModPath) {
+			module, ok := runJSONProbe(executablePath, []string{"mod", "edit", "-json"}, directory, end)
+			if !ok || len(module) == 0 {
+				return nil, false
+			}
+			modulePaths, ok = localReplaceManifests(directory, module)
+			if !ok {
+				return nil, false
+			}
+		} else {
+			modulePaths = []string{goModPath}
 		}
 		visible, ok := validateManifests(resolvedRoot, directory, modulePaths)
 		if !ok || len(visible) == 0 {
@@ -396,7 +406,14 @@ func probeGoInputs(root string, invocations []invocation, end time.Time) ([]any,
 		visibleNames = append(visibleNames, name)
 	}
 	sort.Strings(visibleNames)
-	if len(visibleNames) == 0 || !git.VisibleFiles(resolvedRoot, visibleNames) {
+	if len(visibleNames) == 0 {
+		return nil, false
+	}
+	if vis, ok := session.HasVisibleFiles(visibleNames); ok {
+		if !vis {
+			return nil, false
+		}
+	} else if !git.VisibleFiles(resolvedRoot, visibleNames) {
 		return nil, false
 	}
 	return []any{executableIdentity, probes}, true

@@ -62,7 +62,7 @@ func runScoped(ctx context.Context, options Options, root string, cfg config.Con
 		options.stats.setFallback("CI environment disables scoped selection")
 		return Result{}, false, "CI environment disables scoped selection"
 	}
-	gitDir, ok := git.Dir(root)
+	gitDir, ok := options.resolvedGitDir(root)
 	if !ok {
 		return Result{}, false, "cannot resolve the git directory for the scoped baseline"
 	}
@@ -75,9 +75,15 @@ func runScoped(ctx context.Context, options Options, root string, cfg config.Con
 		options.stats.setFallback(reason)
 		return Result{}, false, reason
 	}
-	paths, ok := git.DiffTreePaths(root, previous.TreeHash, initialTree)
-	if !ok {
-		return Result{}, false, "cannot diff the previous receipt tree against the worktree"
+	var paths []string
+	if previous.TreeHash == initialTree {
+		paths = []string{}
+	} else {
+		var diffOK bool
+		paths, diffOK = git.DiffTreePaths(root, previous.TreeHash, initialTree)
+		if !diffOK {
+			return Result{}, false, "cannot diff the previous receipt tree against the worktree"
+		}
 	}
 	selectStart := time.Now()
 	decision := testplan.SelectScopes(testplan.ScopeInput{
@@ -140,7 +146,7 @@ func runScoped(ctx context.Context, options Options, root string, cfg config.Con
 		}
 	}
 
-	finalTree, ok := timedWorktreeTreeHash(options.stats, root)
+	finalTree, ok := timedWorktreeTreeHashWithSession(options.stats, root, options.snapshot)
 	if !ok {
 		return blockedWithTail(
 			combined,
@@ -166,7 +172,7 @@ func runScoped(ctx context.Context, options Options, root string, cfg config.Con
 		}
 		options.stats.setRunner(runner)
 		options.stats.setUnits(len(invocations), len(invocations), 0, len(cfg.Scopes.Rules))
-		if _, failure := recordPassEvidence(root, combined, receipt.PassEvidence{
+		if _, failure := recordPassEvidenceWithGitDir(gitDir, root, combined, receipt.PassEvidence{
 			TreeHash:   initialTree,
 			Target:     target,
 			VerifiedAt: nowUTC(),

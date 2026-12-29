@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/ROM4n2/defensive-cli/internal/engine"
-	"github.com/ROM4n2/defensive-cli/internal/git"
 	"github.com/ROM4n2/defensive-cli/internal/process"
 	"github.com/ROM4n2/defensive-cli/internal/receipt"
 	"github.com/ROM4n2/defensive-cli/internal/storage"
@@ -273,7 +272,7 @@ func runWithResume(ctx context.Context, root string, plan testplan.Plan, initial
 	for _, item := range shards {
 		shardIDs = append(shardIDs, item.ID)
 	}
-	gitDir, hasGitDir := git.Dir(root)
+	gitDir, hasGitDir := options.resolvedGitDir(root)
 	progressPath := ""
 	if hasGitDir {
 		progressPath = storage.ProgressPath(gitDir)
@@ -447,7 +446,7 @@ func runWithResume(ctx context.Context, root string, plan testplan.Plan, initial
 		result.Recovery = progress.recovery(true)
 		return result
 	}
-	finalTree, ok := git.WorktreeTreeHash(root)
+	finalTree, ok := timedWorktreeTreeHashWithSession(options.stats, root, options.snapshot)
 	if !ok {
 		progress.verifySaved()
 		reason := "run: cannot compute the worktree tree hash."
@@ -489,7 +488,7 @@ func runWithResume(ctx context.Context, root string, plan testplan.Plan, initial
 		if len(cmd) == 0 {
 			cmd = plan.Argv
 		}
-		if _, failure := recordPassEvidence(root, combined, receipt.PassEvidence{
+		if _, failure := recordPassEvidenceWithGitDir(gitDir, root, combined, receipt.PassEvidence{
 			TreeHash:   initialTree,
 			Target:     plan.Label,
 			VerifiedAt: nowUTC(),
