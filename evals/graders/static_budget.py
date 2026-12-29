@@ -17,6 +17,10 @@ EXPECTED_SKILLS: tuple[str, ...] = (
     "dfs-ship",
     "dfs-spec",
 )
+SKILLS_BY_VERSION = {
+    5: EXPECTED_SKILLS,
+    6: tuple(name for name in EXPECTED_SKILLS if name not in {"dfs-plan", "dfs-interview"}),
+}
 BANNED_TERMS: tuple[str, ...] = (
     "WORKMEMORY",  # dfs-leak-ignore
     "dfs-team",
@@ -27,7 +31,7 @@ BANNED_TERMS: tuple[str, ...] = (
 TWO_WORD_NAMESPACES = frozenset({"handoff"})
 CJK_RE = re.compile(r"[\u4e00-\u9fff\u3400-\u4dbf\u3000-\u303f\uff00-\uffef]")
 MD_LINK_RE = re.compile(r"\[[^\]]+\]\(([^)\s]+)\)")
-CLI_REF_RE = re.compile(r"\bdfs-cli\s+([a-z][a-z-]*)(?:\s+([a-z][a-z-]*))?")
+CLI_REF_RE = re.compile(r"\bdfs-cli\s+(?!v\d)([a-z][a-z-]*)(?:\s+([a-z][a-z-]*))?")
 
 
 def default_paths() -> tuple[pathlib.Path, pathlib.Path, pathlib.Path]:
@@ -36,8 +40,8 @@ def default_paths() -> tuple[pathlib.Path, pathlib.Path, pathlib.Path]:
     entry = pathlib.Path(os.environ["DFS_ENTRY_FILE"]) if os.environ.get("DFS_ENTRY_FILE") else home / ".claude" / "CLAUDE.md"
     skills = pathlib.Path(os.environ["DFS_SKILLS_DIR"]) if os.environ.get("DFS_SKILLS_DIR") else home / ".gemini" / "config" / "skills"
     repo_contract = pathlib.Path(__file__).resolve().parents[2] / "CLI-CONTRACT.md"
-    home_contract = home / ".config" / "dfs" / "CLI-CONTRACT.md"
-    contract = repo_contract if repo_contract.is_file() else home_contract
+    catalog = repo_contract.with_name("FEATURES.md")
+    contract = repo_contract if repo_contract.is_file() else catalog
     return entry, skills, contract
 
 
@@ -70,6 +74,9 @@ def _extract_contract_commands(contract_file: pathlib.Path) -> set[str]:
     text = contract_file.read_text(encoding="utf-8")
     commands: set[str] = set()
     for line in text.splitlines():
+        if contract_file.name == "FEATURES.md" and line.startswith("|"):
+            for cmd in re.findall(r"`(run|inspect|receipt|check|install|handoff (?:rotate|verify))(?= |`)", line):
+                commands.add(cmd)
         if "`dfs-cli " not in line:
             continue
         for top, sub in CLI_REF_RE.findall(line):
@@ -144,10 +151,29 @@ def _make_check(name: str, passed: bool, detail: str, metric: Any) -> dict[str, 
     return {"name": name, "passed": passed, "detail": detail, "metric": metric}
 
 
+def validate_pack(root: pathlib.Path, names: tuple[str, ...]) -> None:
+    found = {p.name for p in root.glob("dfs-*") if p.is_dir()}
+    if found != set(names):
+        raise ValueError(f"Missing or unexpected skills: {sorted(found ^ set(names))}")
+    versions = set()
+    for name in names:
+        text = (root / name / "SKILL.md").read_text(encoding="utf-8")
+        meta, _ = parse_frontmatter(text)
+        version = re.search(r"(?m)^ +version: +([^\s]+)", text.split("---", 2)[1]) if meta else None
+        if meta.get("name") != name or not meta.get("description") or not version:
+            raise ValueError(f"Invalid skill metadata: {name}")
+        if names == SKILLS_BY_VERSION[6] and re.search(r"\bdfs-(?:plan|interview)\b", text):
+            raise ValueError(f"Retired skill reference in {name}")
+        versions.add(version[1])
+    if len(versions) != 1:
+        raise ValueError("Mixed skill release metadata")
+
+
 def run_static_budget(
     entry_file: pathlib.Path,
     skills_dir: pathlib.Path,
     contract_file: pathlib.Path,
+    names: tuple[str, ...] = EXPECTED_SKILLS,
 ) -> dict[str, Any]:
     """Run all L1 static budget, hygiene, and CLI contract checks."""
     checks: list[dict[str, Any]] = []
@@ -165,12 +191,13 @@ def run_static_budget(
         p for p in skills_dir.iterdir() if p.is_dir() and p.name.startswith("dfs-")
     ) if skills_dir.is_dir() else []
     found_names = tuple(p.name for p in dfs_dirs)
-    checks.append(_make_check(
-        "exact_9_skills",
-        found_names == EXPECTED_SKILLS,
-        f"found={len(found_names)} expected={len(EXPECTED_SKILLS)}",
-        list(found_names),
-    ))
+    try:
+        validate_pack(skills_dir, names)
+        detail = f"found={len(names)}"
+        valid = True
+    except (ValueError, OSError) as exc:
+        detail, valid = str(exc), False
+    checks.append(_make_check(f"exact_{len(names)}_skills", valid, detail, list(found_names)))
 
     fm_tokens = 0
     over_120: list[str] = []
