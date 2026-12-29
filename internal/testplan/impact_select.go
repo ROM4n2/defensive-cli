@@ -18,6 +18,7 @@ type ImpactAdapter interface {
 // must never write whole-package cache entries.
 type SelectedUnit struct {
 	ID        string
+	ModuleDir string
 	Argv      []string
 	SubTests  []string
 	Reason    string
@@ -199,12 +200,29 @@ func resolveUnitID(pattern string, snap *GoGraphSnapshot) string {
 	return pattern
 }
 
-func upsertUnit(units map[string]*SelectedUnit, id, reason string, cacheable bool) {
+func isGoManifestPath(path string) bool {
+	switch filepath.Base(path) {
+	case "go.mod", "go.sum", "go.work", "go.work.sum":
+		return true
+	default:
+		return false
+	}
+}
+
+func goUnitArgv(id, moduleDir string) []string {
+	if moduleDir != "" {
+		return []string{"go", "-C", moduleDir, "test", "-json", "-count=1", id}
+	}
+	return []string{"go", "test", "-json", "-count=1", id}
+}
+
+func upsertUnit(units map[string]*SelectedUnit, id, moduleDir, reason string, cacheable bool) {
 	existing := units[id]
 	if existing == nil {
 		units[id] = &SelectedUnit{
 			ID:        id,
-			Argv:      []string{"go", "test", "-json", "-count=1", id},
+			ModuleDir: moduleDir,
+			Argv:      goUnitArgv(id, moduleDir),
 			Reason:    reason,
 			Cacheable: cacheable,
 		}
@@ -268,7 +286,7 @@ func SelectGoImpact(input GoImpactInput) ImpactDecision {
 		if strings.HasPrefix(status, "R") || strings.HasPrefix(status, "C") {
 			return impactFallback("renamed/copied file changed: " + path)
 		}
-		if matchesAny(matcher, shared, path) {
+		if isGoManifestPath(path) || matchesAny(matcher, shared, path) {
 			return impactFallback("shared path changed: " + path)
 		}
 		if isNativeSourceFile(path) {
@@ -347,7 +365,13 @@ func SelectGoImpact(input GoImpactInput) ImpactDecision {
 	}
 
 	units := make(map[string]*SelectedUnit)
+	affectedModules := make(map[string]bool)
 	for pkg := range codeAffected {
+		if node, ok := input.NewGraph.Nodes[pkg]; ok {
+			affectedModules[node.ModuleDir] = true
+		} else if node, ok := input.OldGraph.Nodes[pkg]; ok {
+			affectedModules[node.ModuleDir] = true
+		}
 		node, ok := input.NewGraph.Nodes[pkg]
 		if !ok || !node.HasTests {
 			continue
@@ -356,7 +380,7 @@ func SelectGoImpact(input GoImpactInput) ImpactDecision {
 		if reason == "" {
 			reason = "reverse dependency"
 		}
-		upsertUnit(units, pkg, reason, true)
+		upsertUnit(units, pkg, node.ModuleDir, reason, true)
 	}
 	for pkg := range codeAffected {
 		for dep := range testReverse[pkg] {
@@ -364,7 +388,8 @@ func SelectGoImpact(input GoImpactInput) ImpactDecision {
 			if !ok || !node.HasTests {
 				continue
 			}
-			upsertUnit(units, dep, "reverse test dependency of "+pkg, true)
+			affectedModules[node.ModuleDir] = true
+			upsertUnit(units, dep, node.ModuleDir, "reverse test dependency of "+pkg, true)
 		}
 	}
 	for pkg, reason := range testSeeds {
@@ -372,14 +397,14 @@ func SelectGoImpact(input GoImpactInput) ImpactDecision {
 		if !ok || !node.HasTests {
 			continue
 		}
-		upsertUnit(units, pkg, reason, true)
+		upsertUnit(units, pkg, node.ModuleDir, reason, true)
 	}
 	for _, tu := range triggerUnits {
 		node, ok := input.NewGraph.Nodes[tu.id]
 		if !ok || !node.HasTests {
 			return impactFallback(fmt.Sprintf("%s package %q does not resolve to a testable package", tu.reason, tu.id))
 		}
-		upsertUnit(units, tu.id, tu.reason, tu.cacheable)
+		upsertUnit(units, tu.id, node.ModuleDir, tu.reason, tu.cacheable)
 	}
 	for _, pkg := range input.AlwaysRun {
 		id := resolveUnitID(pkg, input.NewGraph)
@@ -387,7 +412,7 @@ func SelectGoImpact(input GoImpactInput) ImpactDecision {
 		if !ok || !node.HasTests {
 			return impactFallback(fmt.Sprintf("always_run package %q does not resolve to a testable package", pkg))
 		}
-		upsertUnit(units, id, "always_run", false)
+		upsertUnit(units, id, node.ModuleDir, "always_run", false)
 	}
 	for _, pkg := range input.LastFailedUnits {
 		id := resolveUnitID(pkg, input.NewGraph)
@@ -395,11 +420,11 @@ func SelectGoImpact(input GoImpactInput) ImpactDecision {
 		if !ok || !node.HasTests {
 			return impactFallback(fmt.Sprintf("last failed unit %q no longer exists or has no tests", pkg))
 		}
-		upsertUnit(units, id, "last_failed", false)
+		upsertUnit(units, id, node.ModuleDir, "last_failed", false)
 	}
 
 	if input.AutoMode && len(codeSeeds) > 0 {
-		addGoAutoSuspectUnits(units, input.NewGraph)
+		addGoAutoSuspectUnits(units, input.NewGraph, affectedModules)
 	}
 	markTreeBoundTriggerUnits(units, input.Triggers, input.NewGraph)
 

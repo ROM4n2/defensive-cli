@@ -171,3 +171,82 @@ func TestBuildGoGraphSnapshotDirectTestExecIgnoresSyntheticDeps(t *testing.T) {
 		t.Fatalf("direct XTestImports os/exec must set DirectTestExec: %+v", snap.Nodes["example.com/execpkg"])
 	}
 }
+
+func TestMultiModuleGoScopedAutoSuspectAndCrossModuleEdges(t *testing.T) {
+	root := t.TempDir()
+	pkgs := []GoImpactPackage{
+		{
+			ImportPath: "example.com/root/shared", Dir: root + "/shared", ModuleDir: "",
+			Module: &GoImpactModule{Main: true}, GoFiles: []string{"s.go"}, TestGoFiles: []string{"s_test.go"},
+		},
+		{
+			ImportPath: "example.com/root/e2e", Dir: root + "/tests/e2e", ModuleDir: "",
+			Module: &GoImpactModule{Main: true}, TestGoFiles: []string{"e2e_test.go"}, TestImports: []string{"os/exec"},
+		},
+		{
+			ImportPath: "example.com/uiapp/view", Dir: root + "/ui-app/view", ModuleDir: "ui-app",
+			Module: &GoImpactModule{Main: true}, GoFiles: []string{"v.go"}, TestGoFiles: []string{"v_test.go"},
+			Imports: []string{"example.com/root/shared"},
+		},
+		{
+			ImportPath: "example.com/uiapp/other1", Dir: root + "/ui-app/other1", ModuleDir: "ui-app",
+			Module: &GoImpactModule{Main: true}, GoFiles: []string{"o1.go"}, TestGoFiles: []string{"o1_test.go"},
+		},
+		{
+			ImportPath: "example.com/uiapp/other2", Dir: root + "/ui-app/other2", ModuleDir: "ui-app",
+			Module: &GoImpactModule{Main: true}, GoFiles: []string{"o2.go"}, TestGoFiles: []string{"o2_test.go"},
+		},
+	}
+	snap, reason, ok := BuildGoGraphSnapshot(root, pkgs)
+	if !ok {
+		t.Fatalf("multi-module snapshot failed: %s", reason)
+	}
+
+	// 1. Editing ui-app/view/v.go selects ONLY ui-app/view and must NOT pull root tests/e2e.
+	uiOnly := SelectGoImpact(GoImpactInput{
+		Changes:  []TreeChange{{Status: "M", Path: "ui-app/view/v.go"}},
+		ChangeOK: true, OldGraph: &snap, NewGraph: &snap, AutoMode: true,
+	})
+	if uiOnly.Fallback || len(uiOnly.Units) != 1 || uiOnly.Units[0].ID != "example.com/uiapp/view" || uiOnly.Units[0].ModuleDir != "ui-app" {
+		t.Fatalf("isolated ui-app edit unexpected selection: %+v", uiOnly)
+	}
+
+	// 2. Editing root/shared/s.go propagates across modules to ui-app/view AND includes root e2e suspect.
+	crossMod := SelectGoImpact(GoImpactInput{
+		Changes:  []TreeChange{{Status: "M", Path: "shared/s.go"}},
+		ChangeOK: true, OldGraph: &snap, NewGraph: &snap, AutoMode: true,
+	})
+	if crossMod.Fallback || len(crossMod.Units) != 3 {
+		t.Fatalf("cross-module edit expected 3 units (shared + e2e + ui-app/view), got %+v", crossMod)
+	}
+
+	// 3. Editing nested ui-app/go.mod falls back to full suite.
+	modEdit := SelectGoImpact(GoImpactInput{
+		Changes:  []TreeChange{{Status: "M", Path: "ui-app/go.mod"}},
+		ChangeOK: true, OldGraph: &snap, NewGraph: &snap, AutoMode: true,
+	})
+	if !modEdit.Fallback || !containsFoldTest(modEdit.FallbackReason, "shared path changed") {
+		t.Fatalf("nested go.mod edit must fall back full, got %+v", modEdit)
+	}
+
+	// 4. Duplicate import path across modules fails closed.
+	dupPkgs := []GoImpactPackage{
+		{ImportPath: "example.com/dup", Dir: root + "/a", ModuleDir: "", Module: &GoImpactModule{Main: true}, GoFiles: []string{"a.go"}},
+		{ImportPath: "example.com/dup", Dir: root + "/b/dup", ModuleDir: "b", Module: &GoImpactModule{Main: true}, GoFiles: []string{"b.go"}},
+	}
+	if _, reason, ok := BuildGoGraphSnapshot(root, dupPkgs); ok || !containsFoldTest(reason, "duplicate import path") {
+		t.Fatalf("expected duplicate import path rejection, got ok=%v reason=%q", ok, reason)
+	}
+}
+
+func containsFoldTest(s, sub string) bool {
+	if len(sub) == 0 {
+		return true
+	}
+	for i := 0; i+len(sub) <= len(s); i++ {
+		if s[i:i+len(sub)] == sub {
+			return true
+		}
+	}
+	return false
+}

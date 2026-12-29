@@ -129,6 +129,7 @@ func baselineToSnapshot(rec storage.ImpactBaselineRecord) testplan.GoGraphSnapsh
 		nodes[id] = testplan.GoGraphNode{
 			ImportPath:     n.ImportPath,
 			Dir:            n.Dir,
+			ModuleDir:      n.ModuleDir,
 			HasTests:       n.HasTests,
 			Imports:        append([]string(nil), n.Imports...),
 			TestImports:    append([]string(nil), n.TestImports...),
@@ -190,6 +191,7 @@ func snapshotToBaseline(tree, fingerprint string, fpParts reuse.FingerprintParts
 		nodes[id] = storage.BaselineGraphNode{
 			ImportPath:     n.ImportPath,
 			Dir:            n.Dir,
+			ModuleDir:      n.ModuleDir,
 			HasTests:       n.HasTests,
 			Imports:        append([]string(nil), n.Imports...),
 			TestImports:    append([]string(nil), n.TestImports...),
@@ -318,9 +320,9 @@ func failedPackagesFromStream(stdout string, fallback []string) []string {
 	return failed
 }
 
-func saveImpactBaselineAfterFull(ctx context.Context, root, gitDir, tree, fingerprint string, fpParts reuse.FingerprintParts, verifiedAt string, maxEntries int, saveBaseline bool) {
+func saveImpactBaselineAfterFull(ctx context.Context, root, gitDir, tree, fingerprint string, fpParts reuse.FingerprintParts, verifiedAt string, maxEntries int, saveBaseline bool, moduleLabels ...string) {
 	if saveBaseline && ctx.Err() == nil {
-		if pkgs, reason, _ := probeImpactPackagesCtx(ctx, root); reason == "" {
+		if pkgs, reason, _ := probeImpactPackagesForModulesCtx(ctx, root, moduleLabels); reason == "" {
 			if snap, _, ok := testplan.BuildGoGraphSnapshot(root, pkgs); ok {
 				_ = storage.SaveImpactBaseline(
 					storage.ImpactBaselinePath(gitDir),

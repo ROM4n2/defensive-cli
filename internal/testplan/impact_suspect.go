@@ -28,8 +28,10 @@ func isGoSuspectNode(node GoGraphNode) bool {
 
 // addGoAutoSuspectUnits force-includes non-cacheable suspect Go test packages
 // (os/exec in TestImports/XTestImports or e2e/integration path segment) when
-// running in unreviewed auto mode with production code changes.
-func addGoAutoSuspectUnits(units map[string]*SelectedUnit, snap *GoGraphSnapshot) {
+// running in unreviewed auto mode with production code changes. In multi-module
+// repos, suspect inclusion is scoped to affectedModules (Q1: affected modules +
+// reverse-dependent modules only).
+func addGoAutoSuspectUnits(units map[string]*SelectedUnit, snap *GoGraphSnapshot, affectedModules map[string]bool) {
 	if snap == nil {
 		return
 	}
@@ -43,7 +45,10 @@ func addGoAutoSuspectUnits(units map[string]*SelectedUnit, snap *GoGraphSnapshot
 		if !isGoSuspectNode(node) {
 			continue
 		}
-		upsertUnit(units, id, "auto-suspect", false)
+		if len(affectedModules) > 0 && !affectedModules[node.ModuleDir] {
+			continue
+		}
+		upsertUnit(units, id, node.ModuleDir, "auto-suspect", false)
 	}
 }
 

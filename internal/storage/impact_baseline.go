@@ -21,6 +21,7 @@ const (
 type BaselineGraphNode struct {
 	ImportPath     string   `json:"import_path"`
 	Dir            string   `json:"dir"`
+	ModuleDir      string   `json:"module_dir,omitempty"`
 	HasTests       bool     `json:"has_tests,omitempty"`
 	Imports        []string `json:"imports,omitempty"`
 	TestImports    []string `json:"test_imports,omitempty"`

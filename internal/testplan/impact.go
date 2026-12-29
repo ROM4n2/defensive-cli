@@ -9,7 +9,7 @@ import (
 
 // GoImpactPackage is the narrow projection of the Go list native JSON stream.
 type GoImpactPackage struct {
-	ImportPath, Dir, Name, ForTest               string
+	ImportPath, Dir, Name, ForTest, ModuleDir    string
 	Module                                       *GoImpactModule
 	Imports, TestImports, XTestImports, Deps     []string
 	GoFiles, CgoFiles, TestGoFiles, XTestGoFiles []string
@@ -24,6 +24,7 @@ type GoImpactModule struct{ Main bool }
 type GoGraphNode struct {
 	ImportPath     string
 	Dir            string
+	ModuleDir      string
 	HasTests       bool
 	Imports        []string
 	TestImports    []string
@@ -166,8 +167,12 @@ func BuildGoGraphSnapshot(root string, packages []GoImpactPackage) (GoGraphSnaps
 			isXTest = true
 		}
 		node := ensureNode(target)
+		if node.Dir != "" && node.ModuleDir != pkg.ModuleDir {
+			return GoGraphSnapshot{}, fmt.Sprintf("duplicate import path across modules: %s", target), false
+		}
 		if node.Dir == "" {
 			node.Dir = localSlash
+			node.ModuleDir = pkg.ModuleDir
 		}
 		if len(pkg.TestGoFiles) > 0 || len(pkg.XTestGoFiles) > 0 {
 			node.HasTests = true
