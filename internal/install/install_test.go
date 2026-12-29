@@ -211,8 +211,9 @@ func TestInstallChainsAdoptedUpstreamAndForwardsHooks(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !strings.Contains(string(forwarder), `REPO_TOP="$(git rev-parse --show-toplevel`) ||
-		!strings.Contains(string(forwarder), `exec "$REPO_TOP/.githooks/pre-push" "$@"`) {
-		t.Fatalf("forwarder should resolve active worktree dynamically:\n%s", forwarder)
+		!strings.Contains(string(forwarder), `TARGET="$REPO_TOP/.githooks/pre-push"`) ||
+		!strings.Contains(string(forwarder), `exec sh "$TARGET" "$@"`) {
+		t.Fatalf("forwarder should resolve active worktree dynamically with sh fallback:\n%s", forwarder)
 	}
 	if strings.Contains(filepath.ToSlash(string(forwarder)), resolvedPosixPath(hooks)) {
 		t.Fatalf("forwarder must not hardcode primary worktree path:\n%s", forwarder)
