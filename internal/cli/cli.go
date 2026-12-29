@@ -109,7 +109,7 @@ func quote(value string) string {
 
 func printHelp(w io.Writer) {
 	fmt.Fprintln(w, "usage: dfs-cli [-C DIR] <run|check|handoff|receipt|install|inspect> ...")
-	fmt.Fprintln(w, "  inspect [--toml|--impact|--events]  read-only runner discovery, impact graph, or local CLI events")
+	fmt.Fprintln(w, "  inspect [--toml|--impact|--events|--stats]  read-only runner discovery, impact graph, CLI events, or run stats")
 	fmt.Fprintln(w, "  run [TARGET] [--filter PATTERN] [--acceptance|--discover|--fresh]  run tests and issue a tree-hash receipt")
 	fmt.Fprintln(w, "  receipt [--format text|markdown] [--markdown]  read-only receipt summary (does not run tests or issue a receipt)")
 	fmt.Fprintln(w, "  check --mode stop [--claude-hook|--pi-hook|--require-acceptance]  progressive gate (Stop)")

@@ -39,6 +39,7 @@ type Options struct {
 	worktreeChanges      []testplan.Change
 	scopeRecovery        bool
 	scopeRecoveryGoFlags *string
+	stats                *runStatsCollector
 }
 
 type Kind int
@@ -141,6 +142,9 @@ type invocation struct {
 
 func Run(options Options) (out Result) {
 	root := resolveRoot(options.ExplicitCwd)
+	stats := newRunStatsCollector()
+	options.stats = stats
+	defer func() { stats.finish(root, &out) }()
 	cfg, err := config.Load(root)
 	if err != nil {
 		var cfgErr *config.ConfigError
@@ -196,6 +200,7 @@ func Run(options Options) (out Result) {
 				"configure `[tests] acceptance_command` in .dfs.toml.",
 			)
 		}
+		stats.setStrategy(storage.RunStrategyAcceptance)
 		plan = testplan.Plan{
 			Argv:          append([]string(nil), cfg.AcceptanceCommand...),
 			Label:         "--acceptance",
@@ -259,6 +264,9 @@ func Run(options Options) (out Result) {
 			return blocked("run: "+err.Error(), "pass a path that exists in the repo.")
 		}
 		targeted = !plan.RecordReceipt
+		if targeted {
+			stats.setStrategy(storage.RunStrategyTargeted)
+		}
 		if options.Filter != "" {
 			filtered, filterFailure := applyRunFilter(root, engineName, plan.Argv, options.Filter)
 			if filterFailure != nil {
@@ -292,7 +300,10 @@ func Run(options Options) (out Result) {
 		return *failure
 	}
 	defer lock.Close()
-	initialTree, ok := git.WorktreeTreeHash(root)
+	stats.setGitDir(gitDir)
+	stats.setRunner(runnerNameFor(engineName))
+	defer func() { stats.finish(root, &out) }()
+	initialTree, ok := timedWorktreeTreeHash(stats, root)
 	if !ok {
 		return blocked(
 			"run: cannot compute the worktree tree hash.",
@@ -375,7 +386,7 @@ func Run(options Options) (out Result) {
 		)
 	}
 
-	finalTree, ok := git.WorktreeTreeHash(root)
+	finalTree, ok := timedWorktreeTreeHash(stats, root)
 	if !ok {
 		return blockedWithTail(
 			combined,
@@ -452,7 +463,7 @@ func executeInvocations(ctx context.Context, root string, invocations []invocati
 		request := withHeartbeat(process.Request{
 			Argv: argv, Dir: root, Env: env, Timeout: requestTimeout,
 		}, options, argv)
-		proc, startErr := process.Run(ctx, request)
+		proc, startErr := timedProcessRun(ctx, options.stats, request, false)
 		if startErr != nil {
 			var typed *process.StartError
 			if errors.As(startErr, &typed) && typed.NotFound {

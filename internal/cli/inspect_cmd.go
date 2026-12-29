@@ -12,26 +12,33 @@ func inspectCommand(explicitCwd string, args []string, stdout, stderr io.Writer)
 	toml := false
 	impact := false
 	events := false
+	stats := false
 	for _, arg := range args {
 		switch arg {
 		case "-h", "--help":
-			fmt.Fprintln(stdout, "usage: dfs-cli [-C DIR] inspect [--toml|--impact|--events]")
+			fmt.Fprintln(stdout, "usage: dfs-cli [-C DIR] inspect [--toml|--impact|--events|--stats]")
 			fmt.Fprintln(stdout, "  inspect repository test runners; optionally print a reviewable full-command TOML proposal")
 			fmt.Fprintln(stdout, "  --impact  offline Go import graph candidates; full verification remains required")
 			fmt.Fprintln(stdout, "  --events  read-only local CLI friction events (does not require .dfs.toml to parse)")
+			fmt.Fprintln(stdout, "  --stats   read-only bounded run observability stats (not acceptance evidence)")
 			return 0
+		case "--stats":
+			if stats || events || toml || impact {
+				return usage(stderr, "--stats cannot be combined or repeated")
+			}
+			stats = true
 		case "--events":
-			if events || toml || impact {
+			if events || toml || impact || stats {
 				return usage(stderr, "--events cannot be combined or repeated")
 			}
 			events = true
 		case "--impact":
-			if impact || toml || events {
+			if impact || toml || events || stats {
 				return usage(stderr, "--impact cannot be combined or repeated")
 			}
 			impact = true
 		case "--toml":
-			if toml || impact || events {
+			if toml || impact || events || stats {
 				return usage(stderr, "duplicate --toml")
 			}
 			toml = true
@@ -41,6 +48,8 @@ func inspectCommand(explicitCwd string, args []string, stdout, stderr io.Writer)
 	}
 	var result run.InspectResult
 	switch {
+	case stats:
+		result = run.InspectStats(run.Options{ExplicitCwd: explicitCwd})
 	case events:
 		result = run.InspectEvents(run.Options{ExplicitCwd: explicitCwd})
 	case impact:

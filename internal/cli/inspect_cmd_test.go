@@ -120,3 +120,33 @@ func TestInspectEventsFlagsAndBrokenConfig(t *testing.T) {
 		t.Fatalf("inspect --events failed on broken .dfs.toml: %d %q %q", code, out, errOut)
 	}
 }
+
+func TestInspectStatsFlagsAndBrokenConfig(t *testing.T) {
+	code, out, errOut := execCLI("inspect", "--help")
+	if code != 0 || !strings.Contains(out, "--stats") || errOut != "" {
+		t.Fatalf("inspect --help missing --stats: %d %q %q", code, out, errOut)
+	}
+	for _, argv := range [][]string{
+		{"inspect", "--stats", "--toml"},
+		{"inspect", "--toml", "--stats"},
+		{"inspect", "--stats", "--impact"},
+		{"inspect", "--impact", "--stats"},
+		{"inspect", "--stats", "--events"},
+		{"inspect", "--events", "--stats"},
+		{"inspect", "--stats", "--stats"},
+	} {
+		code, _, errOut := execCLI(argv...)
+		if code != 1 || !strings.HasPrefix(errOut, "[BLOCK] bad usage") {
+			t.Errorf("%v exit=%d, want 1 usage block, stderr=%q", argv, code, errOut)
+		}
+	}
+
+	repo := initCLIRepo(t)
+	if err := os.WriteFile(filepath.Join(repo, ".dfs.toml"), []byte("[tests\nbroken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errOut = execCLI("-C", repo, "inspect", "--stats")
+	if code != 0 || errOut != "" || !strings.Contains(out, "Run stats") || !strings.Contains(out, "not acceptance evidence") {
+		t.Fatalf("inspect --stats failed on broken .dfs.toml: %d %q %q", code, out, errOut)
+	}
+}

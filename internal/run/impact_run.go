@@ -19,6 +19,7 @@ import (
 
 func runFullWithImpactBaseline(ctx context.Context, root, gitDir string, cfg config.Config, plan testplan.Plan, initialTree, fingerprint string, fpParts reuse.FingerprintParts, fallbackReason string, saveBaseline bool, timeout time.Duration, deadline time.Time, invocations []invocation, options Options) Result {
 	if (cfg.Impact.IsReviewed() || options.autoMode()) && fallbackReason != "" {
+		options.stats.setFallback(fallbackReason)
 		recordRunEvent(gitDir, storage.CLIEventImpactFallback, options.Version, fallbackReason)
 	}
 	results, failure := executeInvocations(ctx, root, invocations, timeout, deadline, options)
@@ -58,7 +59,7 @@ func runFullWithImpactBaseline(ctx context.Context, root, gitDir string, cfg con
 		res.ImpactFallback = fallbackReason != ""
 		return appendCacheInvalidationErr(res, err)
 	}
-	finalTree, ok := git.WorktreeTreeHash(root)
+	finalTree, ok := timedWorktreeTreeHash(options.stats, root)
 	if !ok {
 		return blockedWithTail(combined, "run: cannot compute the worktree tree hash.",
 			"check that `git add -A` / `git write-tree` work in this repo.")
@@ -165,7 +166,9 @@ func runWithImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 		return runFullWithImpactBaseline(ctx, root, gitDir, cfg, plan, initialTree, "", reuse.FingerprintParts{}, reason, false, timeout, deadline, fullFallbackInvocations(root, invocations, deadline), options), true
 	}
 	freshInvocations := uncachedImpactInvocations(invocations)
+	probeStart := time.Now()
 	fingerprint, fpParts, fpOK := impactFingerprint(root, cfg, freshInvocations, deadline)
+	options.stats.addProbe(probeStart)
 	if !fpOK {
 		if options.autoMode() && !cfg.Cache.Configured {
 			return Result{}, false
@@ -183,7 +186,7 @@ func runWithImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 	if !options.Fresh && !isCI && len(cacheState.LastFailedUnits) == 0 &&
 		(!impactActive || len(cfg.Impact.AlwaysRun) == 0) {
 		if ts, hit := reuse.LookupFullPass(cacheState, initialTree, fingerprint); hit {
-			currentTree, treeOK := git.WorktreeTreeHash(root)
+			currentTree, treeOK := timedWorktreeTreeHash(options.stats, root)
 			if !treeOK {
 				return blockedWithTail("", "run: cannot compute the worktree tree hash.",
 					"check that `git add -A` / `git write-tree` work in this repo."), true
@@ -258,8 +261,11 @@ func runWithImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 	if len(rawChanges) == 0 {
 		return runFullWithImpactBaseline(ctx, root, gitDir, cfg, plan, initialTree, fingerprint, fpParts, "no changed paths since baseline", true, timeout, deadline, invocations, options), true
 	}
+	pkgProbeStart := time.Now()
 	pkgs, probeReason, canceled := probeImpactPackagesCtx(ctx, root)
+	options.stats.addProbe(pkgProbeStart)
 	if canceled {
+		options.stats.setOutcome(storage.RunOutcomeCanceled)
 		return blocked("run: canceled; no new receipt was issued.", "re-run `dfs-cli run` when ready."), true
 	}
 	if probeReason != "" {
@@ -274,6 +280,7 @@ func runWithImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 		changes[i] = testplan.TreeChange{Status: c.Status, Path: c.Path}
 	}
 	oldSnap := baselineToSnapshot(baseline)
+	selectStart := time.Now()
 	decision := testplan.SelectGoImpact(testplan.GoImpactInput{
 		Changes:          changes,
 		ChangeOK:         true,
@@ -286,6 +293,7 @@ func runWithImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 		MaxAffectedRatio: cfg.Impact.MaxAffectedRatio,
 		AutoMode:         options.autoMode(),
 	})
+	options.stats.addSelect(selectStart)
 	if decision.Fallback {
 		return runFullWithImpactBaseline(ctx, root, gitDir, cfg, plan, initialTree, fingerprint, fpParts, decision.FallbackReason, true, timeout, deadline, invocations, options), true
 	}
@@ -322,9 +330,17 @@ func runWithImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 		Units:    allUnitIDs,
 		Triggers: decision.MatchedTriggers,
 	}
+	options.stats.setUnits(len(decision.Units), len(toRun), len(reusedIDs), decision.TotalTestable)
+	if len(toRun) == 0 {
+		options.stats.setStrategy(storage.RunStrategyImpactReused)
+	} else if len(reusedIDs) > 0 {
+		options.stats.setStrategy(storage.RunStrategyImpactMixed)
+	} else {
+		options.stats.setStrategy(storage.RunStrategyImpactExecuted)
+	}
 
 	if len(toRun) == 0 {
-		finalTree, treeOK := git.WorktreeTreeHash(root)
+		finalTree, treeOK := timedWorktreeTreeHash(options.stats, root)
 		if !treeOK || finalTree != initialTree {
 			return changedTreeResult("", "run: worktree changed during cache check; no new receipt was issued.",
 				"stop concurrent edits, then re-run `dfs-cli run`."), true
@@ -369,9 +385,9 @@ func runWithImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 		reqTimeout = remaining
 	}
 	env := engine.SpawnEnv(root, argv, os.Environ())
-	proc, startErr := process.Run(ctx, withHeartbeat(process.Request{
+	proc, startErr := timedProcessRun(ctx, options.stats, withHeartbeat(process.Request{
 		Argv: argv, Dir: root, Env: env, Timeout: reqTimeout,
-	}, options, argv))
+	}, options, argv), false)
 	if startErr != nil {
 		err := persistFailureCache(gitDir, initialTree, toRunIDs)
 		return appendCacheInvalidationErr(blocked("run: could not start go test — "+startErr.Error(), "check your Go toolchain and re-run `dfs-cli run`."), err), true
@@ -431,7 +447,7 @@ func runWithImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 			}
 		}
 	}
-	finalTree, treeOK := git.WorktreeTreeHash(root)
+	finalTree, treeOK := timedWorktreeTreeHash(options.stats, root)
 	if !treeOK {
 		return blockedWithTail(tail, "run: cannot compute the worktree tree hash.",
 			"check that `git add -A` / `git write-tree` work in this repo."), true
