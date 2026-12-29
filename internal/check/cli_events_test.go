@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ROM4n2/defensive-cli/internal/git"
 	"github.com/ROM4n2/defensive-cli/internal/storage"
 )
 
@@ -113,5 +114,45 @@ func TestCheckConfigUnknownKeyEmitsEvent(t *testing.T) {
 	events := storage.LoadCLIEvents(storage.CLIEventsPath(filepath.Join(repo, ".git")))
 	if len(events) != 1 || events[0].Kind != storage.CLIEventConfigVersionMismatch {
 		t.Fatalf("expected config_version_mismatch event, got %+v", events)
+	}
+}
+
+func TestCheckStopLegacyReceiptEmitsDegradedEvent(t *testing.T) {
+	repo := t.TempDir()
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", repo}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	runGit("init", "-q")
+	runGit("config", "user.name", "T")
+	runGit("config", "user.email", "t@example.invalid")
+	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", "a.txt")
+	runGit("commit", "-qm", "seed")
+	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tree, ok := git.WorktreeTreeHashForRoot(repo)
+	if !ok {
+		t.Fatal("cannot compute tree hash")
+	}
+	gitDir := filepath.Join(repo, ".git")
+	if err := storage.Save(storage.StatePath(gitDir), storage.Record{
+		TreeHash: tree, Target: "all", VerifiedAt: "2026-12-20T00:00:00Z",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	res := Stop(Options{ExplicitCwd: repo, Version: "5.2.1-dev"})
+	if res.ExitCode != 0 || !res.Allowed || res.Status != StatusPass {
+		t.Fatalf("legacy valid receipt must still pass Stop, got %+v", res)
+	}
+	events := storage.LoadCLIEvents(storage.CLIEventsPath(gitDir))
+	if len(events) != 1 || events[0].Kind != storage.CLIEventReceiptDegraded || events[0].Severity != storage.CLIEventSeverityWarn {
+		t.Fatalf("expected receipt_degraded warn event, got %+v", events)
 	}
 }

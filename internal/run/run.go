@@ -97,6 +97,7 @@ type Result struct {
 	Notice             string
 	ImpactFallback     bool
 	Source             string
+	Runner             string
 	BaselineTree       string
 	ImpactSummary      *receipt.ImpactSummary
 	Recovery           *Recovery
@@ -397,7 +398,16 @@ func Run(options Options) (out Result) {
 			target = "acceptance"
 			accepted = receipt.AcceptanceKey(initialTree, plan.Argv)
 		}
-		if _, failure := recordPass(root, initialTree, target, accepted, combined, nowUTC()); failure != nil {
+		runner := runnerNameFor(engineName)
+		if _, failure := recordPassEvidence(root, combined, receipt.PassEvidence{
+			TreeHash:    initialTree,
+			Target:      target,
+			VerifiedAt:  nowUTC(),
+			AcceptedKey: accepted,
+			Source:      receipt.ProvenanceExecuted,
+			Runner:      runner,
+			Command:     plan.Argv,
+		}); failure != nil {
 			return *failure
 		}
 		kind := KindVerified
@@ -408,6 +418,7 @@ func Run(options Options) (out Result) {
 		}
 		return Result{
 			ExitCode: 0, Kind: kind, Tail: combined, Scope: scope, TreeHash: initialTree,
+			Source: receipt.ProvenanceExecuted, Runner: runner,
 		}
 	default:
 		return blockedWithTail(combined, "run: unexpected receipt verdict.", "re-run `dfs-cli run`.")

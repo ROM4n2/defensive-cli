@@ -185,6 +185,12 @@ func Stop(options Options) Result {
 	if verdict.Basis == gate.BasisClean {
 		status = StatusClean
 	}
+	if status == StatusPass && (previous.Source == "" || len(previous.Command) == 0) {
+		recordCheckEventWithSeverity(
+			gitDir, storage.CLIEventSeverityWarn, storage.CLIEventReceiptDegraded, options.Version,
+			"legacy or incomplete receipt missing source/command; re-run dfs-cli run",
+		)
+	}
 	result := Result{ExitCode: 0, Hook: options.ClaudeHook, Allowed: true, Status: status}
 	if status == StatusPass {
 		result.TreeHash = treeHash

@@ -50,3 +50,30 @@ func TestNewPassPreservesOrReplacesAcceptanceKey(t *testing.T) {
 		t.Fatalf("evidence matching is tree-hash equality: %+v", proof)
 	}
 }
+
+func TestNewPassFromEvidenceClonesCommandAndSummary(t *testing.T) {
+	cmd := []string{"go", "test", "./..."}
+	summary := &ImpactSummary{Ran: 1, Reused: 2, Total: 3, Units: []string{"pkg/a"}, Triggers: []string{"e2e"}}
+	proof := NewPassFromEvidence(PassEvidence{
+		TreeHash:           "t1",
+		Target:             "all",
+		VerifiedAt:         "2026-12-29T00:00:00Z",
+		PreviousAcceptance: "prev",
+		Source:             ProvenanceExecuted,
+		Runner:             "go",
+		Command:            cmd,
+		BaselineTree:       "b1",
+		ImpactSummary:      summary,
+	})
+	cmd[0] = "mutated"
+	summary.Units[0] = "mutated"
+	if proof.Source != ProvenanceExecuted || proof.Runner != "go" || proof.AcceptanceKey != "prev" || proof.FailCount != 0 {
+		t.Fatalf("unexpected proof: %+v", proof)
+	}
+	if len(proof.Command) != 3 || proof.Command[0] != "go" {
+		t.Fatalf("command not cloned: %+v", proof.Command)
+	}
+	if proof.ImpactSummary == nil || proof.ImpactSummary.Units[0] != "pkg/a" {
+		t.Fatalf("summary not cloned: %+v", proof.ImpactSummary)
+	}
+}

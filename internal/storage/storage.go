@@ -33,6 +33,8 @@ type Record struct {
 	FailCount     int
 	AcceptanceKey string
 	Source        string
+	Runner        string
+	Command       []string
 	BaselineTree  string
 	ImpactSummary *ImpactSummary
 }
@@ -45,6 +47,8 @@ type wireRecord struct {
 	FailCount     int            `json:"fail_count"`
 	AcceptanceKey string         `json:"acceptance_key"`
 	Source        string         `json:"source,omitempty"`
+	Runner        string         `json:"runner,omitempty"`
+	Command       []string       `json:"command,omitempty"`
 	BaselineTree  string         `json:"baseline_tree,omitempty"`
 	ImpactSummary *ImpactSummary `json:"impact_summary,omitempty"`
 }
@@ -76,6 +80,7 @@ func ReadState(path string) (Record, error) {
 	if !ok {
 		return Record{}, nil
 	}
+	cmd, _ := optionalStringSlice(object["command"])
 	return Record{
 		TreeHash:      pyString(object["tree_hash"]),
 		Target:        pyString(object["target"]),
@@ -83,6 +88,8 @@ func ReadState(path string) (Record, error) {
 		AcceptanceKey: pyString(object["acceptance_key"]),
 		FailCount:     pyFailCount(object["fail_count"]),
 		Source:        pyString(object["source"]),
+		Runner:        pyString(object["runner"]),
+		Command:       cmd,
 		BaselineTree:  pyString(object["baseline_tree"]),
 		ImpactSummary: decodeImpactSummary(object["impact_summary"]),
 	}, nil
@@ -207,6 +214,8 @@ func Save(path string, record Record) error {
 		FailCount:     record.FailCount,
 		AcceptanceKey: record.AcceptanceKey,
 		Source:        record.Source,
+		Runner:        record.Runner,
+		Command:       record.Command,
 		BaselineTree:  record.BaselineTree,
 		ImpactSummary: record.ImpactSummary,
 	}

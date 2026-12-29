@@ -3,6 +3,7 @@ package run
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 
 	"github.com/ROM4n2/defensive-cli/internal/storage"
@@ -24,7 +25,7 @@ func TestFailedAttemptScopeBarrierLifecycle(t *testing.T) {
 	if err := recoverAttempt(dir); err != nil {
 		t.Fatal(err)
 	}
-	if got := storage.Load(storage.StatePath(dir)); got != prior {
+	if got := storage.Load(storage.StatePath(dir)); !reflect.DeepEqual(got, prior) {
 		t.Fatalf("historical ordinary/independent acceptance evidence changed: %+v", got)
 	}
 	if _, err := os.Stat(marker); err != nil {

@@ -26,15 +26,23 @@ func invalidateAttempt(gitDir string, attempt storage.Attempt) error {
 		return err
 	}
 	next := previous
+	changed := false
 	if previous.TreeHash == attempt.Tree && (attempt.AcceptanceKey == "" || previous.Target == "acceptance") {
 		next.TreeHash = ""
 		next.Target = ""
 		next.VerifiedAt = ""
+		next.Source = ""
+		next.Runner = ""
+		next.Command = nil
+		next.BaselineTree = ""
+		next.ImpactSummary = nil
+		changed = true
 	}
 	if attempt.AcceptanceKey != "" && previous.AcceptanceKey == attempt.AcceptanceKey {
 		next.AcceptanceKey = ""
+		changed = true
 	}
-	if next != previous {
+	if changed {
 		if err := storage.Save(statePath, next); err != nil {
 			return err
 		}
@@ -177,11 +185,24 @@ func markResumeAttempt(gitDir string, attempt *storage.Attempt) *Result {
 	return nil
 }
 
-func recordPass(root, tree, target, accepted, tail, verifiedAt string) (storage.Record, *Result) {
-	return recordPassWithProvenance(root, tree, target, accepted, tail, verifiedAt, "", "", nil)
+func runnerNameFor(engineName string) string {
+	if engineName == "" {
+		return "custom"
+	}
+	return engineName
 }
 
-func recordPassWithProvenance(root, tree, target, accepted, tail, verifiedAt, source, baselineTree string, summary *receipt.ImpactSummary) (storage.Record, *Result) {
+// recordPassEvidence is the single receipt writer for every verified path.
+// It fails closed if required provenance (Source, Runner, Command) is missing.
+func recordPassEvidence(root, tail string, ev receipt.PassEvidence) (storage.Record, *Result) {
+	if ev.Source == "" || ev.Runner == "" || len(ev.Command) == 0 {
+		result := blockedWithTail(
+			tail,
+			"run: internal error — receipt provenance incomplete (source, runner, and command are required).",
+			"re-run `dfs-cli run`.",
+		)
+		return storage.Record{}, &result
+	}
 	gitDir, ok := git.Dir(root)
 	if !ok {
 		result := blockedWithTail(tail, "run: cannot resolve the git directory.", "run this from inside a Git repository.")
@@ -194,7 +215,8 @@ func recordPassWithProvenance(root, tree, target, accepted, tail, verifiedAt, so
 			"check permissions on the Git directory, then re-run `dfs-cli run`.")
 		return storage.Record{}, &result
 	}
-	proof := receipt.NewPassWithProvenance(tree, target, verifiedAt, accepted, previous.AcceptanceKey, source, baselineTree, summary)
+	ev.PreviousAcceptance = previous.AcceptanceKey
+	proof := receipt.NewPassFromEvidence(ev)
 	var wireSummary *storage.ImpactSummary
 	if proof.ImpactSummary != nil {
 		wireSummary = &storage.ImpactSummary{
@@ -208,7 +230,8 @@ func recordPassWithProvenance(root, tree, target, accepted, tail, verifiedAt, so
 	record := storage.Record{
 		TreeHash: proof.TreeHash, Target: proof.Target, VerifiedAt: proof.VerifiedAt,
 		FailCount: proof.FailCount, AcceptanceKey: proof.AcceptanceKey,
-		Source: proof.Source, BaselineTree: proof.BaselineTree, ImpactSummary: wireSummary,
+		Source: proof.Source, Runner: proof.Runner, Command: proof.Command,
+		BaselineTree: proof.BaselineTree, ImpactSummary: wireSummary,
 	}
 	if saveErr := storage.Save(statePath, record); saveErr != nil {
 		result := blockedWithTail(

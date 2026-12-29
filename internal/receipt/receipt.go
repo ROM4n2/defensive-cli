@@ -31,8 +31,39 @@ type Proof struct {
 	FailCount     int
 	AcceptanceKey string
 	Source        string
+	Runner        string
+	Command       []string
 	BaselineTree  string
 	ImpactSummary *ImpactSummary
+}
+
+// PassEvidence carries the required fields for issuing a verified receipt.
+// Callers must supply non-empty Source, Runner, and Command.
+type PassEvidence struct {
+	TreeHash           string
+	Target             string
+	VerifiedAt         string
+	AcceptedKey        string
+	PreviousAcceptance string
+	Source             string
+	Runner             string
+	Command            []string
+	BaselineTree       string
+	ImpactSummary      *ImpactSummary
+}
+
+// NewPassFromEvidence creates a passing Proof carrying required execution
+// provenance and cloned slices/summaries.
+func NewPassFromEvidence(ev PassEvidence) Proof {
+	proof := NewPass(ev.TreeHash, ev.Target, ev.VerifiedAt, ev.AcceptedKey, ev.PreviousAcceptance)
+	proof.Source = ev.Source
+	proof.Runner = ev.Runner
+	if len(ev.Command) > 0 {
+		proof.Command = append([]string(nil), ev.Command...)
+	}
+	proof.BaselineTree = ev.BaselineTree
+	proof.ImpactSummary = cloneImpactSummary(ev.ImpactSummary)
+	return proof
 }
 
 type VerdictKind int

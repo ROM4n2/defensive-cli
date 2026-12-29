@@ -476,7 +476,27 @@ func runWithResume(ctx context.Context, root string, plan testplan.Plan, initial
 		result.Recovery = progress.recovery(true)
 		return result
 	case receipt.VerdictRecordPass:
-		if _, failure := recordPass(root, initialTree, plan.Label, "", combined, nowUTC()); failure != nil {
+		source := receipt.ProvenanceExecuted
+		if len(trusted) > 0 {
+			if len(pending) == 0 {
+				source = receipt.ProvenanceReused
+			} else {
+				source = receipt.ProvenanceMixed
+			}
+		}
+		runner := runnerNameFor(engineName)
+		cmd := baseCommand
+		if len(cmd) == 0 {
+			cmd = plan.Argv
+		}
+		if _, failure := recordPassEvidence(root, combined, receipt.PassEvidence{
+			TreeHash:   initialTree,
+			Target:     plan.Label,
+			VerifiedAt: nowUTC(),
+			Source:     source,
+			Runner:     runner,
+			Command:    cmd,
+		}); failure != nil {
 			result := *failure
 			progress.verifySaved()
 			if extra := progress.degradedReason(); extra != "" {
@@ -486,7 +506,10 @@ func runWithResume(ctx context.Context, root string, plan testplan.Plan, initial
 			return result
 		}
 		progress.clear()
-		result := Result{ExitCode: 0, Kind: KindVerified, Tail: combined, Scope: plan.Label, TreeHash: initialTree}
+		result := Result{
+			ExitCode: 0, Kind: KindVerified, Tail: combined, Scope: plan.Label, TreeHash: initialTree,
+			Source: source, Runner: runner,
+		}
 		result.Recovery = progress.recovery(false)
 		return result
 	default:

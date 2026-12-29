@@ -16,6 +16,7 @@ import (
 	"github.com/ROM4n2/defensive-cli/internal/engine"
 	"github.com/ROM4n2/defensive-cli/internal/git"
 	"github.com/ROM4n2/defensive-cli/internal/process"
+	"github.com/ROM4n2/defensive-cli/internal/receipt"
 	"github.com/ROM4n2/defensive-cli/internal/reuse"
 	"github.com/ROM4n2/defensive-cli/internal/storage"
 	"github.com/ROM4n2/defensive-cli/internal/testplan"
@@ -72,10 +73,20 @@ func runWithLocalReuse(ctx context.Context, root string, cfg config.Config, plan
 				return result, true
 			}
 			if currentTree == stored.Tree {
-				if _, failure := recordPass(root, stored.Tree, "all", "", "", timestamp); failure != nil {
+				if _, failure := recordPassEvidence(root, "", receipt.PassEvidence{
+					TreeHash:   stored.Tree,
+					Target:     "all",
+					VerifiedAt: timestamp,
+					Source:     receipt.ProvenanceReused,
+					Runner:     "go",
+					Command:    plan.Argv,
+				}); failure != nil {
 					return *failure, true
 				}
-				return Result{ExitCode: 0, Kind: KindReused, Scope: "all", TreeHash: stored.Tree}, true
+				return Result{
+					ExitCode: 0, Kind: KindReused, Scope: "all", TreeHash: stored.Tree,
+					Source: receipt.ProvenanceReused, Runner: "go",
+				}, true
 			}
 		}
 	}
@@ -119,7 +130,14 @@ func runWithLocalReuse(ctx context.Context, root string, cfg config.Config, plan
 		)
 		return result, true
 	}
-	record, failure := recordPass(root, initialTree, "all", "", combined, nowUTC())
+	record, failure := recordPassEvidence(root, combined, receipt.PassEvidence{
+		TreeHash:   initialTree,
+		Target:     "all",
+		VerifiedAt: nowUTC(),
+		Source:     receipt.ProvenanceExecuted,
+		Runner:     "go",
+		Command:    plan.Argv,
+	})
 	if failure != nil {
 		return *failure, true
 	}
@@ -135,7 +153,10 @@ func runWithLocalReuse(ctx context.Context, root string, cfg config.Config, plan
 			})
 		}
 	}
-	return Result{ExitCode: 0, Kind: KindVerified, Tail: combined, Scope: "all", TreeHash: initialTree}, true
+	return Result{
+		ExitCode: 0, Kind: KindVerified, Tail: combined, Scope: "all", TreeHash: initialTree,
+		Source: receipt.ProvenanceExecuted, Runner: "go",
+	}, true
 }
 
 func overrideEnv(env []string, overrides map[string]string) []string {
