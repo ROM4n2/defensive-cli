@@ -105,10 +105,30 @@ func resolveCLIBin() string {
 	return "dfs-cli"
 }
 
-func renderHook(template []byte, upstream, cliBin string) []byte {
+// classifyHookTarget returns a repo-relative POSIX path when hookPath resides
+// inside repoRoot so shared <common-git-dir>/dfs-hooks resolves against each
+// linked worktree's own checkout. External hooks retain their resolved path.
+func classifyHookTarget(repoRoot, hookPath string) (relPath, absPath string) {
+	if hookPath == "" {
+		return "", ""
+	}
+	resolvedRoot, errRoot := resolveLenient(repoRoot)
+	resolvedHook, errHook := resolveLenient(hookPath)
+	if errRoot == nil && errHook == nil {
+		if rel, err := filepath.Rel(resolvedRoot, resolvedHook); err == nil &&
+			!filepath.IsAbs(rel) && rel != "." && rel != ".." &&
+			!strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return filepath.ToSlash(rel), ""
+		}
+	}
+	return "", resolvedPosixPath(hookPath)
+}
+
+func renderHook(template []byte, upstreamRel, upstreamAbs, cliBin string) []byte {
 	text := strings.ReplaceAll(string(template), "\r\n", "\n")
 	text = strings.ReplaceAll(text, "__DFS_CLI_BIN__", cliBin)
-	text = strings.ReplaceAll(text, "__UPSTREAM_HOOK__", upstream)
+	text = strings.ReplaceAll(text, "__UPSTREAM_HOOK_REL__", upstreamRel)
+	text = strings.ReplaceAll(text, "__UPSTREAM_HOOK__", upstreamAbs)
 	return []byte(text)
 }
 
