@@ -114,7 +114,7 @@ func TestRunStatsSanitizesPrivacyFieldsAndWhitelists(t *testing.T) {
 	path := RunStatsPath(dir)
 
 	secret := "SUPER_SECRET_TOKEN_XYZ"
-	hostPath := `/home/user/private/repo/secret.go`
+	hostPath := filepath.Join(dir, "private", "repo", "secret.go")
 	err := RecordRunStats(path, RunStatsEntry{
 		TS:               "not-a-timestamp",
 		Strategy:         "invalid_" + secret,
