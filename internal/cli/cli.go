@@ -107,21 +107,10 @@ func quote(value string) string {
 	return "'" + strings.ReplaceAll(value, "'", "\\'") + "'"
 }
 
-func printHelp(w io.Writer) {
-	fmt.Fprintln(w, "usage: dfs-cli [-C DIR] <run|check|handoff|receipt|install|inspect> ...")
-	fmt.Fprintln(w, "  inspect [--toml|--impact|--events|--stats]  read-only runner discovery, impact graph, CLI events, or run stats")
-	fmt.Fprintln(w, "  run [TARGET] [--filter PATTERN] [--acceptance|--discover|--fresh]  run tests and issue a tree-hash receipt")
-	fmt.Fprintln(w, "  receipt [--format text|markdown] [--markdown]  read-only receipt summary (does not run tests or issue a receipt)")
-	fmt.Fprintln(w, "  check --mode stop [--claude-hook|--pi-hook|--require-acceptance]  progressive gate (Stop)")
-	fmt.Fprintln(w, "  check --mode pre-commit|ci [--only STEP] [--emit-baseline] [--ratchet-guard] [--structure-base REV]  audit gate")
-	fmt.Fprintln(w, "  handoff rotate|verify [--target DIR] [--json]  session handoff rotation and verification")
-	fmt.Fprintln(w, "  install [--target DIR] [--agent none|claude|pi] [--dry-run] [--print]  mount overlay pre-commit and agent Stop hook")
-}
-
 func runCommand(explicitCwd string, args []string, stdout, stderr io.Writer) int {
 	parsed, code := parseRunArgs(args, stderr)
 	if parsed.help {
-		printHelp(stdout)
+		printRunHelp(stdout)
 		return 0
 	}
 	if code != 0 {
@@ -222,7 +211,7 @@ func parseCheckArgs(args []string, stdout, stderr io.Writer) (checkArgs, int, bo
 		arg := args[index]
 		switch {
 		case arg == "-h" || arg == "--help":
-			printHelp(stdout)
+			printCheckHelp(stdout)
 			return parsed, 0, false
 		case arg == "--claude-hook":
 			parsed.claudeHook = true
@@ -460,7 +449,7 @@ func installCommand(explicitCwd string, args []string, stdout, stderr io.Writer)
 		arg := args[index]
 		switch {
 		case arg == "-h" || arg == "--help":
-			printHelp(stdout)
+			printInstallHelp(stdout)
 			return 0
 		case arg == "--dry-run":
 			options.DryRun = true
@@ -511,7 +500,7 @@ func handoffCommand(explicitCwd string, args []string, stdout, stderr io.Writer)
 	}
 	action := args[0]
 	if action == "-h" || action == "--help" {
-		printHelp(stdout)
+		printHandoffHelp(stdout)
 		return 0
 	}
 	rest := args[1:]
@@ -574,7 +563,7 @@ func parseRotateArgs(args []string, stdout, stderr io.Writer) (string, bool, int
 		arg := args[index]
 		switch {
 		case arg == "-h" || arg == "--help":
-			printHelp(stdout)
+			printHandoffHelp(stdout)
 			return target, jsonOutput, 0, false
 		case arg == "--json":
 			jsonOutput = true
@@ -597,7 +586,7 @@ func parseVerifyArgs(args []string, stdout, stderr io.Writer) (string, int, bool
 		arg := args[index]
 		switch {
 		case arg == "-h" || arg == "--help":
-			printHelp(stdout)
+			printHandoffHelp(stdout)
 			return target, 0, false
 		case arg == "--target" || strings.HasPrefix(arg, "--target="):
 			value, ok := splitFlagValue(arg, "--target", args, &index)

@@ -78,7 +78,7 @@ func Stop(options Options) Result {
 			recordCheckEventForRoot(root, storage.CLIEventConfigVersionMismatch, options.Version, cfgErr.Error())
 		}
 		var unsupported *config.UnsupportedError
-		action := "fix the input above and re-run `dfs-cli check`."
+		action := "fix .dfs.toml (run `dfs-cli inspect --schema` for valid keys) and re-run `dfs-cli check`."
 		if errors.As(err, &unsupported) {
 			action = config.CoverageGapAction
 		}
@@ -221,7 +221,7 @@ func RequireAcceptance(options Options) AcceptanceResult {
 		if unknownKey {
 			recordCheckEventForRoot(root, storage.CLIEventConfigVersionMismatch, options.Version, cfgErr.Error())
 		}
-		action := "fix the input above and re-run `dfs-cli check`."
+		action := "fix .dfs.toml (run `dfs-cli inspect --schema` for valid keys) and re-run `dfs-cli check`."
 		var unsupported *config.UnsupportedError
 		if errors.As(err, &unsupported) {
 			action = config.CoverageGapAction

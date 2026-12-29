@@ -397,12 +397,12 @@ func TestRunConfigErrorsBlockWithoutEngine(t *testing.T) {
 	}{
 		{
 			name: "invalid-toml", tomlBody: "[tests\ncommand = 1\n",
-			reason: "not valid TOML", action: "fix .dfs.toml so it parses, then re-run `dfs-cli run`.",
+			reason: "not valid TOML", action: "fix .dfs.toml (run `dfs-cli inspect --schema` for valid keys), then re-run `dfs-cli run`.",
 		},
 		{
 			name: "unknown-section", tomlBody: "[run]\ncommand = [\"pytest\"]\n",
 			reason: "unknown section [run] in .dfs.toml (did you mean [tests]?)",
-			action: "fix .dfs.toml so it parses, then re-run `dfs-cli run`.",
+			action: "fix .dfs.toml (run `dfs-cli inspect --schema` for valid keys), then re-run `dfs-cli run`.",
 		},
 	}
 	for _, item := range cases {

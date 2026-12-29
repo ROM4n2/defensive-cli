@@ -18,7 +18,7 @@ func receiptCommand(explicitCwd string, args []string, stdout, stderr io.Writer)
 		arg := args[index]
 		switch {
 		case arg == "-h" || arg == "--help":
-			printHelp(stdout)
+			printReceiptHelp(stdout)
 			return 0
 		case arg == "--markdown":
 			markdown = true

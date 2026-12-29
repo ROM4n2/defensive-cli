@@ -8,7 +8,7 @@ Unless noted otherwise, entries describe released capabilities. For exact versio
 | Feature / 功能 | How to use / 用法 | Guarantee & limit / 能力与边界 |
 |---|---|---|
 | Native CLI / 原生单文件 | `dfs-cli --version` | Go binary; Windows/Linux x64 releases. CLI 不需要 Python/Node 运行时；项目自行提供测试工具链。 |
-| Entry discovery / 测试入口发现 | `inspect`, `inspect --toml`, `run --discover` | Read-only Go, pytest and Node discovery. 只读探测根级和嵌套候选，明确入口可输出配置建议；拒绝自动推断时 `inspect --toml` 仍返回注释态合法模板与候选路径（退出码 `1`，不替换已有 `.dfs.toml`）；不执行测试、不安装依赖、不写配置。 |
+| Entry discovery / 测试入口发现 | `inspect`, `inspect --toml`, `inspect --schema`, `run --discover` | Read-only Go, pytest and Node discovery. 只读探测根级和嵌套候选，明确入口可输出配置建议；拒绝自动推断时 `inspect --toml` 仍返回注释态合法模板与候选路径（退出码 `1`，不替换已有 `.dfs.toml`）；`inspect --schema` 在任何目录或已有/损坏 `.dfs.toml` 下均可输出与当前二进制单源同步的完整注释参考（退出码 `0`）；不执行测试、不安装依赖、不写配置。 |
 | Local CLI diagnostics / 本地 CLI 诊断事件 | `inspect --events` | Read-only view of bounded `<git-dir>/dfs-cli-events.jsonl` (works even when `.dfs.toml` fails to parse). 仅读取本地有界诊断事件，不修改状态。 |
 | Run observability stats / 运行观测统计 | `inspect --stats` | Read-only diagnostic view of bounded `<git-dir>/dfs-run-stats.json` (Schema v1, <= 64 KiB, 32-entry ring, works even when `.dfs.toml` fails to parse): totals, strategy/fallback enum counts, unit reuse/impact rates, and phase timings (`git_hash`/`probe`/`select`/`exec` ms). Isolated from `dfs-cli-events.jsonl`, omitted from `receipt --markdown`, zero env/argv/path leakage, not acceptance evidence. |
 | Full verification / 全量验证 | `run`, Go `run ./...` | Runs the repository's selected strategy with a tree-bound receipt. 裸跑可能按仓库配置启用快测、选测、复用或续跑，不等同于无条件全量。 |
@@ -119,7 +119,7 @@ extra_patterns = ["INTERNAL-[0-9]{4}"]
 | `install --agent claude` | Install project-local Claude Code Stop hook. 不修改全局设置。 |
 | `install --agent pi` | Install project-local Pi extension, then restart or `/reload` in a trusted project. 不改全局配置、不覆盖非本工具扩展。 |
 | `handoff rotate` / `handoff verify` | Rotate ignored handoff Markdown with `head_sha`/`branch`/`updated_at` (RFC3339) metadata; check freshness and ignored/untracked status. 原子轮转和校验本地交接，不是自动长期记忆。 |
-| `--help` / `-C DIR` | CLI help and repository selection. 更多参数以 CLI 实际帮助为准。 |
+| `--help` / `-C DIR` | Layered CLI help (`dfs-cli <command> --help` prints dedicated subcommand guidance, linking to `inspect --schema`) and repository selection. 更多参数以 CLI 实际帮助为准。 |
 
 Pi checks Stop at `agent_before_settle`; up to three extra continuations per run, subject to the repository retry limit. Noninteractive stderr status `[DFS-PI]` reports `pass`, `blocked` or `unavailable`; absent status is not a pass. It cannot retract streamed replies or change Pi's exit code. Pi 退出码不能代替 Stop 或验收回执。升级后重新安装对应 Agent 钩子；使用 PATH 上的原生 `dfs-cli.exe`，而不是 Windows `.cmd` shim。
 

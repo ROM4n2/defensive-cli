@@ -159,7 +159,7 @@ func Run(options Options) (out Result) {
 			}
 			res := blocked(
 				"run: cannot load .dfs.toml — "+err.Error(),
-				"fix .dfs.toml so it parses, then re-run `dfs-cli run`.",
+				"fix .dfs.toml (run `dfs-cli inspect --schema` for valid keys), then re-run `dfs-cli run`.",
 			)
 			res.ConfigUnknownKey = cfgErr.UnknownKey
 			return res
