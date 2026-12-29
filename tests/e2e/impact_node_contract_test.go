@@ -229,7 +229,7 @@ func TestImpactNodeE2EVitestAndJestLifecycle(t *testing.T) {
 
 		// Receipt text & markdown checks.
 		textRec := runCLI(t, repo, 0, []string{"receipt"}, withUnset(unsetCIEnv()...))
-		for _, want := range []string{"impact (impact:2/4)", "baseline tree:", "source: executed", "impact summary: ran=2 reused=0 total=4", "impact triggers: contract-edge"} {
+		for _, want := range []string{"scope=impact:2/4", "source=executed", "baseline:", "impact: ran=2 reused=0 total=4", "impact_triggers: contract-edge"} {
 			if !strings.Contains(textRec.Stdout, want) {
 				t.Errorf("receipt text missing %q:\n%s", want, textRec.Stdout)
 			}

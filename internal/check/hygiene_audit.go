@@ -37,8 +37,13 @@ func loadModuleBudgets(root string) (map[string]int, error) {
 
 func readAttributeLines(root string) []string {
 	lines := make([]string, 0)
-	for _, rel := range []string{".gitattributes", filepath.Join(".git", "info", "attributes")} {
-		path := filepath.Join(root, rel)
+	candidates := []string{filepath.Join(root, ".gitattributes")}
+	if attrsPath, ok := git.GitPath(root, "info/attributes"); ok {
+		candidates = append(candidates, attrsPath)
+	} else {
+		candidates = append(candidates, filepath.Join(root, ".git", "info", "attributes"))
+	}
+	for _, path := range candidates {
 		info, err := os.Stat(path)
 		if err != nil || !info.Mode().IsRegular() {
 			continue
