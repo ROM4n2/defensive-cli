@@ -60,8 +60,8 @@ func TestImpactFingerprintDiagnosticsGo(t *testing.T) {
 	}
 	assertNoLeakAndNoPathRewrite(t, "baseline json", string(rawBase), secretKey, "initial")
 	base, ok := storage.LoadImpactBaseline(basePath)
-	if !ok || base.FingerprintParts == nil || !storageToReuseFingerprintParts(base.FingerprintParts).Complete() {
-		t.Fatalf("expected complete fingerprint_parts in Go baseline: ok=%v parts=%+v", ok, base.FingerprintParts)
+	if !ok || base.FingerprintParts == nil || !storageToReuseFingerprintParts(base.FingerprintParts).Complete() || len(base.FingerprintParts.EnvCategoryHashes) == 0 {
+		t.Fatalf("expected complete fingerprint_parts with category hashes in Go baseline: ok=%v parts=%+v", ok, base.FingerprintParts)
 	}
 
 	// Env change under full-env policy reports component without leaking raw key/value.
@@ -70,7 +70,7 @@ func TestImpactFingerprintDiagnosticsGo(t *testing.T) {
 	if envMiss.ExitCode != 0 || envMiss.Scope != "all" || !envMiss.ImpactFallback {
 		t.Fatalf("expected full fallback on env change: %+v", envMiss)
 	}
-	wantEnv := "env changed under full-env policy; review and set [tests.cache].env_keys to stabilize across sessions"
+	wantEnv := "env changed under full-env policy; review and set [tests.cache].env_keys to stabilize across sessions (categories: other)"
 	if envMiss.Notice != wantEnv {
 		t.Fatalf("Go env fallback notice = %q, want %q", envMiss.Notice, wantEnv)
 	}
@@ -119,7 +119,7 @@ func TestImpactFingerprintDiagnosticsGo(t *testing.T) {
 
 	t.Setenv(secretKey, "rotated-value-888")
 	allowEnvMiss := Run(Options{ExplicitCwd: repo})
-	wantAllowEnv := "env changed under [tests.cache].env_keys allowlist"
+	wantAllowEnv := "env changed under [tests.cache].env_keys allowlist (categories: other)"
 	if allowEnvMiss.Notice != wantAllowEnv {
 		t.Fatalf("expected allowlist env notice %q, got %q", wantAllowEnv, allowEnvMiss.Notice)
 	}
@@ -166,8 +166,8 @@ max_full_entries = 4
 		t.Fatalf("node cold run failed: %+v", cold)
 	}
 	base, ok := storage.LoadImpactBaseline(storage.ImpactBaselinePath(gd))
-	if !ok || base.FingerprintParts == nil || !storageToReuseFingerprintParts(base.FingerprintParts).Complete() {
-		t.Fatalf("expected complete fingerprint_parts in Node baseline: ok=%v parts=%+v", ok, base.FingerprintParts)
+	if !ok || base.FingerprintParts == nil || !storageToReuseFingerprintParts(base.FingerprintParts).Complete() || len(base.FingerprintParts.EnvCategoryHashes) == 0 {
+		t.Fatalf("expected complete fingerprint_parts with category hashes in Node baseline: ok=%v parts=%+v", ok, base.FingerprintParts)
 	}
 
 	t.Setenv(secretKey, secretVal)
@@ -175,7 +175,7 @@ max_full_entries = 4
 	if envMiss.ExitCode != 0 || envMiss.Scope != "all" || !envMiss.ImpactFallback {
 		t.Fatalf("expected Node full fallback on env change: %+v", envMiss)
 	}
-	wantEnv := "env changed under full-env policy; review and set [tests.cache].env_keys to stabilize across sessions"
+	wantEnv := "env changed under full-env policy; review and set [tests.cache].env_keys to stabilize across sessions (categories: other)"
 	if envMiss.Notice != wantEnv {
 		t.Fatalf("Node env fallback notice = %q, want %q", envMiss.Notice, wantEnv)
 	}
@@ -217,8 +217,8 @@ func TestImpactFingerprintDiagnosticsPython(t *testing.T) {
 		t.Fatalf("python cold run failed: handled=%v res=%+v", handled, cold)
 	}
 	base, ok := storage.LoadImpactBaseline(storage.ImpactBaselinePath(gd))
-	if !ok || base.FingerprintParts == nil || !storageToReuseFingerprintParts(base.FingerprintParts).Complete() {
-		t.Fatalf("expected complete fingerprint_parts in Python baseline: ok=%v parts=%+v", ok, base.FingerprintParts)
+	if !ok || base.FingerprintParts == nil || !storageToReuseFingerprintParts(base.FingerprintParts).Complete() || len(base.FingerprintParts.EnvCategoryHashes) == 0 {
+		t.Fatalf("expected complete fingerprint_parts with category hashes in Python baseline: ok=%v parts=%+v", ok, base.FingerprintParts)
 	}
 
 	t.Setenv(secretKey, secretVal)
@@ -226,7 +226,7 @@ func TestImpactFingerprintDiagnosticsPython(t *testing.T) {
 	if !handled || envMiss.ExitCode != 0 || envMiss.Scope != "all" || !envMiss.ImpactFallback {
 		t.Fatalf("expected Python full fallback on env change: handled=%v res=%+v", handled, envMiss)
 	}
-	wantEnv := "env changed under full-env policy; review and set [tests.cache].env_keys to stabilize across sessions"
+	wantEnv := "env changed under full-env policy; review and set [tests.cache].env_keys to stabilize across sessions (categories: other)"
 	if envMiss.Notice != wantEnv {
 		t.Fatalf("Python env fallback notice = %q, want %q", envMiss.Notice, wantEnv)
 	}

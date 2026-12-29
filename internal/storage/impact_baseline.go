@@ -49,11 +49,12 @@ type BaselinePythonNode struct {
 // BaselineFingerprintParts records leak-free component hashes alongside the
 // full fingerprint so mismatch diagnostics never log env names or values.
 type BaselineFingerprintParts struct {
-	Policy      string `json:"policy,omitempty"`       // "full" or "allowlist"
-	PolicyHash  string `json:"policy_hash,omitempty"`  // sha256 of policy domain + sorted allowlist keys
-	CommandHash string `json:"command_hash,omitempty"` // sha256 of command argv/labels
-	ToolsHash   string `json:"tools_hash,omitempty"`   // sha256 of OS/arch + toolchain/manifest/config blobs
-	EnvHash     string `json:"env_hash,omitempty"`     // sha256 of normalized env
+	Policy            string            `json:"policy,omitempty"`              // "full" or "allowlist"
+	PolicyHash        string            `json:"policy_hash,omitempty"`         // sha256 of policy domain + sorted allowlist keys
+	CommandHash       string            `json:"command_hash,omitempty"`        // sha256 of command argv/labels
+	ToolsHash         string            `json:"tools_hash,omitempty"`          // sha256 of OS/arch + toolchain/manifest/config blobs
+	EnvHash           string            `json:"env_hash,omitempty"`            // sha256 of normalized env
+	EnvCategoryHashes map[string]string `json:"env_category_hashes,omitempty"` // sha256 per fixed non-sensitive category
 }
 
 // ImpactBaselineRecord persists the verified full-suite tree hash, fingerprint,

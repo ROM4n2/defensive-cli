@@ -13,23 +13,28 @@ const (
 	EnvPolicyFull      = "full"
 	EnvPolicyAllowlist = "allowlist"
 
-	legacyFallbackNotice      = "impact baseline fingerprint changed"
-	legacyFullEnvNotice       = "impact baseline fingerprint changed (full-env policy; review and set [tests.cache].env_keys to stabilize across sessions)"
-	commandChangedNotice      = "test command changed"
-	toolsChangedNotice        = "toolchain inputs changed"
-	policyChangedNotice       = "env_keys policy changed"
-	envChangedFullPolicyMsg   = "env changed under full-env policy; review and set [tests.cache].env_keys to stabilize across sessions"
-	envChangedAllowlistMsg    = "env changed under [tests.cache].env_keys allowlist"
+	maxDiagnosticBytes = 200
+
+	legacyFallbackNotice       = "impact baseline fingerprint changed"
+	legacyFullEnvNotice        = "impact baseline fingerprint changed (full-env policy; review and set [tests.cache].env_keys to stabilize across sessions)"
+	commandChangedNotice       = "test command changed"
+	toolsChangedNotice         = "toolchain inputs changed"
+	policyChangedNotice        = "env_keys policy changed"
+	envChangedFullPolicyMsg    = "env changed under full-env policy; review and set [tests.cache].env_keys to stabilize across sessions"
+	envChangedFullPolicyShort  = "env changed under full-env policy"
+	envChangedAllowlistMsg     = "env changed under [tests.cache].env_keys allowlist"
+	envChangedAllowlistShort   = "env changed under env_keys allowlist"
 )
 
 // FingerprintParts holds leak-free diagnostic component hashes. It is never
 // used to authorize cache reuse; callers still match the full Fingerprint.
 type FingerprintParts struct {
-	Policy      string
-	PolicyHash  string
-	CommandHash string
-	ToolsHash   string
-	EnvHash     string
+	Policy            string
+	PolicyHash        string
+	CommandHash       string
+	ToolsHash         string
+	EnvHash           string
+	EnvCategoryHashes map[string]string
 }
 
 func (p FingerprintParts) Complete() bool {
@@ -70,7 +75,7 @@ func sortedConfigPairs(blobs map[string]string) [][2]string {
 // FingerprintWithAllowlist alongside leak-free diagnostic component hashes.
 func GoFingerprintWithParts(candidates []Candidate, tools any, env, allowlist []string, allowlistSet bool) (string, FingerprintParts) {
 	normEnv := NormalizeEnvWithMode(env, allowlist, allowlistSet)
-	policyMode, policy := policySpec("dfs-cli-go-env-policy-v2", allowlist, allowlistSet)
+	policyMode, policy := policySpec(GoEnvPolicyDomain, allowlist, allowlistSet)
 	fp := Fingerprint(candidates, []any{policy, tools}, normEnv)
 	if fp == "" {
 		return "", FingerprintParts{}
@@ -80,11 +85,12 @@ func GoFingerprintWithParts(candidates []Candidate, tools any, env, allowlist []
 		pairs[i] = []any{c.Argv, c.Label}
 	}
 	return fp, FingerprintParts{
-		Policy:      policyMode,
-		PolicyHash:  hashJSON(policy),
-		CommandHash: hashJSON(pairs),
-		ToolsHash:   hashJSON([]any{runtime.GOOS, runtime.GOARCH, tools}),
-		EnvHash:     hashJSON(normEnv),
+		Policy:            policyMode,
+		PolicyHash:        hashJSON(policy),
+		CommandHash:       hashJSON(pairs),
+		ToolsHash:         hashJSON([]any{runtime.GOOS, runtime.GOARCH, tools}),
+		EnvHash:           hashJSON(normEnv),
+		EnvCategoryHashes: ComputeEnvCategoryHashes(normEnv),
 	}
 }
 
@@ -96,7 +102,7 @@ func NodeFingerprintWithParts(command []string, tools NodeToolInputs, env, allow
 		return "", FingerprintParts{}
 	}
 	normEnv := NormalizeEnvWithMode(env, allowlist, allowlistSet)
-	policyMode, policy := policySpec("dfs-cli-node-env-policy-v2", allowlist, allowlistSet)
+	policyMode, policy := policySpec(NodeEnvPolicyDomain, allowlist, allowlistSet)
 	return fp, FingerprintParts{
 		Policy:      policyMode,
 		PolicyHash:  hashJSON(policy),
@@ -112,7 +118,8 @@ func NodeFingerprintWithParts(command []string, tools NodeToolInputs, env, allow
 			tools.LockfileHash,
 			sortedConfigPairs(tools.ConfigBlobs),
 		}),
-		EnvHash: hashJSON(normEnv),
+		EnvHash:           hashJSON(normEnv),
+		EnvCategoryHashes: ComputeEnvCategoryHashes(normEnv),
 	}
 }
 
@@ -124,7 +131,7 @@ func PythonFingerprintWithParts(command []string, tools PythonToolInputs, env, a
 		return "", FingerprintParts{}
 	}
 	normEnv := NormalizeEnvWithMode(env, allowlist, allowlistSet)
-	policyMode, policy := policySpec("dfs-cli-python-env-policy-v2", allowlist, allowlistSet)
+	policyMode, policy := policySpec(PythonEnvPolicyDomain, allowlist, allowlistSet)
 	return fp, FingerprintParts{
 		Policy:      policyMode,
 		PolicyHash:  hashJSON(policy),
@@ -138,7 +145,8 @@ func PythonFingerprintWithParts(command []string, tools PythonToolInputs, env, a
 			tools.LockfileHash,
 			sortedConfigPairs(tools.ConfigBlobs),
 		}),
-		EnvHash: hashJSON(normEnv),
+		EnvHash:           hashJSON(normEnv),
+		EnvCategoryHashes: ComputeEnvCategoryHashes(normEnv),
 	}
 }
 
@@ -152,25 +160,36 @@ func DescribeFingerprintChange(old, cur FingerprintParts, envKeysSet bool) strin
 		}
 		return legacyFallbackNotice
 	}
-	changes := make([]string, 0, 4)
+	prefix := make([]string, 0, 3)
 	if old.CommandHash != cur.CommandHash {
-		changes = append(changes, commandChangedNotice)
+		prefix = append(prefix, commandChangedNotice)
 	}
 	if old.ToolsHash != cur.ToolsHash {
-		changes = append(changes, toolsChangedNotice)
+		prefix = append(prefix, toolsChangedNotice)
 	}
 	if old.Policy != cur.Policy || old.PolicyHash != cur.PolicyHash {
-		changes = append(changes, policyChangedNotice)
+		prefix = append(prefix, policyChangedNotice)
 	}
-	if old.EnvHash != cur.EnvHash {
-		if !envKeysSet {
-			changes = append(changes, envChangedFullPolicyMsg)
-		} else {
-			changes = append(changes, envChangedAllowlistMsg)
+	envChanged := old.EnvHash != cur.EnvHash
+	if !envChanged {
+		if len(prefix) == 0 {
+			return legacyFallbackNotice
 		}
+		return strings.Join(prefix, "; ")
 	}
-	if len(changes) == 0 {
-		return legacyFallbackNotice
+	envMsg := envChangedFullPolicyMsg
+	envShort := envChangedFullPolicyShort
+	if envKeysSet {
+		envMsg = envChangedAllowlistMsg
+		envShort = envChangedAllowlistShort
 	}
-	return strings.Join(changes, "; ")
+	if changedCats := changedEnvCategories(old.EnvCategoryHashes, cur.EnvCategoryHashes); len(changedCats) > 0 {
+		catSuffix := " (categories: " + strings.Join(changedCats, ", ") + ")"
+		full := strings.Join(append(append([]string(nil), prefix...), envMsg+catSuffix), "; ")
+		if len(full) <= maxDiagnosticBytes {
+			return full
+		}
+		return strings.Join(append(append([]string(nil), prefix...), envShort+catSuffix), "; ")
+	}
+	return strings.Join(append(append([]string(nil), prefix...), envMsg), "; ")
 }

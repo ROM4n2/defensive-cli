@@ -21,6 +21,10 @@ func TestImpactBaselineRoundTripAndFailClosed(t *testing.T) {
 			CommandHash: "ch",
 			ToolsHash:   "th",
 			EnvHash:     "eh",
+			EnvCategoryHashes: map[string]string{
+				"toolchain": "tch",
+				"other":     "oh",
+			},
 		},
 		VerifiedAt: "2026-12-24T12:00:00+00:00",
 		Nodes: map[string]BaselineGraphNode{

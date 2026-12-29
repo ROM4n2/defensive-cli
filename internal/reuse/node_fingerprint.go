@@ -26,12 +26,7 @@ type NodeToolInputs struct {
 // mandatory Go/Node/locale/CI runtime keys (#103).
 func NodeFingerprintWithAllowlist(command []string, tools NodeToolInputs, env, allowlist []string, allowlistSet bool) string {
 	normEnv := NormalizeEnvWithMode(env, allowlist, allowlistSet)
-	policy := []any{"dfs-cli-node-env-policy-v2", "full"}
-	if allowlistSet {
-		keys := append([]string(nil), allowlist...)
-		sort.Strings(keys)
-		policy = []any{"dfs-cli-node-env-policy-v2", "allowlist", keys}
-	}
+	_, policy := policySpec(NodeEnvPolicyDomain, allowlist, allowlistSet)
 	configPairs := make([][2]string, 0, len(tools.ConfigBlobs))
 	for k, v := range tools.ConfigBlobs {
 		configPairs = append(configPairs, [2]string{k, v})
@@ -54,7 +49,7 @@ func NodeFingerprintWithAllowlist(command []string, tools NodeToolInputs, env, a
 		ConfigBlobs  [][2]string `json:"config_blobs,omitempty"`
 		Env          []string    `json:"env"`
 	}{
-		Schema:       "dfs-cli-node-env-policy-v2",
+		Schema:       NodeEnvPolicyDomain,
 		Policy:       policy,
 		OS:           runtime.GOOS,
 		Arch:         runtime.GOARCH,

@@ -1,7 +1,11 @@
 package reuse
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"reflect"
+	"runtime"
 	"sort"
 	"testing"
 )
@@ -27,20 +31,173 @@ func TestNormalizeEnvDefaultRetainsEveryEntry(t *testing.T) {
 		"CGO_ENABLED=0",
 		"CI=1",
 	}
-	got := NormalizeEnv(env, nil)
+	got := normalizeEnvForOS(env, nil, false, false)
 	want := append([]string(nil), env...)
 	sort.Strings(want)
 	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("NormalizeEnv default:\n got: %v\nwant: %v", got, want)
+		t.Fatalf("NormalizeEnv default (linux):\n got: %v\nwant: %v", got, want)
 	}
 
-	// Windows also preserves drive-directory entries and session variables.
+	// Windows preserves drive-directory entries and session variables while canonicalizing keys to uppercase.
 	winEnv := []string{"wt_session=xyz", "ShLvl=5", "MY_TEST_SWITCH=1", "=C:=C:\\repo"}
-	wantWin := append([]string(nil), winEnv...)
-	sort.Strings(wantWin)
+	wantWin := []string{"=C:=C:\\repo", "MY_TEST_SWITCH=1", "SHLVL=5", "WT_SESSION=xyz"}
 	gotWin := normalizeEnvForOS(winEnv, nil, false, true)
 	if !reflect.DeepEqual(gotWin, wantWin) {
-		t.Fatalf("windows default must retain all entries: %v", gotWin)
+		t.Fatalf("windows default must canonicalize keys and retain all entries:\n got: %v\nwant: %v", gotWin, wantWin)
+	}
+}
+
+func TestNormalizeEnvWindowsKeyCaseCanonicalization(t *testing.T) {
+	cands := []Candidate{{Argv: []string{"go", "test", "./..."}, Label: "default"}}
+
+	// Windows: Path=C:\a and PATH=C:\a produce identical normalized env and fingerprint.
+	winLower := normalizeEnvForOS([]string{`Path=C:\a`, `=d:=D:\work`}, nil, false, true)
+	winUpper := normalizeEnvForOS([]string{`PATH=C:\a`, `=D:=D:\work`}, nil, false, true)
+	wantWin := []string{`=D:=D:\work`, `PATH=C:\a`}
+	if !reflect.DeepEqual(winLower, wantWin) || !reflect.DeepEqual(winUpper, wantWin) {
+		t.Fatalf("windows canonicalization mismatch:\n lower: %v\n upper: %v\n  want: %v", winLower, winUpper, wantWin)
+	}
+	if Fingerprint(cands, "go1.24", winLower) != Fingerprint(cands, "go1.24", winUpper) {
+		t.Fatalf("windows Path vs PATH must produce identical fingerprint")
+	}
+
+	// Windows: value case change (C:\a vs C:\A) still mismatches!
+	winValCase := normalizeEnvForOS([]string{`Path=C:\A`, `=d:=d:\work`}, nil, false, true)
+	wantValCase := []string{`=D:=d:\work`, `PATH=C:\A`}
+	if !reflect.DeepEqual(winValCase, wantValCase) {
+		t.Fatalf("windows value case must be preserved:\n got: %v\nwant: %v", winValCase, wantValCase)
+	}
+	if Fingerprint(cands, "go1.24", winLower) == Fingerprint(cands, "go1.24", winValCase) {
+		t.Fatalf("windows value case change must mismatch fingerprint")
+	}
+
+	// Windows hidden drive-directory entries without second '=' stay intact.
+	if got := canonicalizeEnvEntry("=orphan", true); got != "=orphan" {
+		t.Fatalf("expected malformed leading-= entry preserved, got %q", got)
+	}
+
+	// Linux/macOS stays case-sensitive.
+	linLower := normalizeEnvForOS([]string{`Path=C:\a`}, nil, false, false)
+	linUpper := normalizeEnvForOS([]string{`PATH=C:\a`}, nil, false, false)
+	if reflect.DeepEqual(linLower, linUpper) {
+		t.Fatalf("non-Windows must keep keys case-sensitive: %v vs %v", linLower, linUpper)
+	}
+	if Fingerprint(cands, "go1.24", linLower) == Fingerprint(cands, "go1.24", linUpper) {
+		t.Fatalf("non-Windows Path vs PATH must produce distinct fingerprints")
+	}
+}
+
+func TestEnvFingerprintRegression115(t *testing.T) {
+	cands := []Candidate{{Argv: []string{"go", "test", "./..."}, Label: "default"}}
+	nodeCmd := []string{"npm", "test"}
+	nodeTools := NodeToolInputs{Adapter: "vitest", NodeVersion: "v22", RunnerVersion: "3.0", PackageJSON: "pkg"}
+	pyCmd := []string{"pytest", "-q"}
+	pyTools := PythonToolInputs{PythonVersion: "3.12", PytestVersion: "8.3"}
+
+	pairs := []struct {
+		name string
+		a, b []string
+	}{
+		{"TERM", []string{"TERM=xterm"}, []string{"TERM=dumb"}},
+		{"MY_FLAG", []string{"MY_FLAG=1"}, []string{"MY_FLAG=2"}},
+	}
+	for _, tc := range pairs {
+		t.Run(tc.name, func(t *testing.T) {
+			if FingerprintWithAllowlist(cands, "go1.24", tc.a, nil, false) == FingerprintWithAllowlist(cands, "go1.24", tc.b, nil, false) {
+				t.Fatalf("Go full-env must mismatch on %s change", tc.name)
+			}
+			if NodeFingerprintWithAllowlist(nodeCmd, nodeTools, tc.a, nil, false) == NodeFingerprintWithAllowlist(nodeCmd, nodeTools, tc.b, nil, false) {
+				t.Fatalf("Node full-env must mismatch on %s change", tc.name)
+			}
+			if PythonFingerprintWithAllowlist(pyCmd, pyTools, tc.a, nil, false) == PythonFingerprintWithAllowlist(pyCmd, pyTools, tc.b, nil, false) {
+				t.Fatalf("Python full-env must mismatch on %s change", tc.name)
+			}
+		})
+	}
+}
+
+func TestEnvPolicyV3DiffersFromV2(t *testing.T) {
+	if GoEnvPolicyDomain != "dfs-cli-go-env-policy-v3" ||
+		NodeEnvPolicyDomain != "dfs-cli-node-env-policy-v3" ||
+		PythonEnvPolicyDomain != "dfs-cli-python-env-policy-v3" {
+		t.Fatalf("unexpected v3 policy domains: %q %q %q", GoEnvPolicyDomain, NodeEnvPolicyDomain, PythonEnvPolicyDomain)
+	}
+	env := []string{"PATH=/bin", "MY_FLAG=1"}
+	normEnv := NormalizeEnvWithMode(env, nil, false)
+
+	goCands := []Candidate{{Argv: []string{"go", "test", "./..."}, Label: "default"}}
+	goV2 := Fingerprint(goCands, []any{[]any{"dfs-cli-go-env-policy-v2", "full"}, "go1.24"}, normEnv)
+	goV3 := FingerprintWithAllowlist(goCands, "go1.24", env, nil, false)
+	if goV3 == goV2 {
+		t.Fatal("Go v3 fingerprint must not collide with v2")
+	}
+
+	nodeCmd := []string{"npm", "test"}
+	nodeTools := NodeToolInputs{Adapter: "vitest", NodeVersion: "v22", RunnerVersion: "3.0", PackageJSON: "pkg"}
+	nodeV2Payload := struct {
+		Schema       string      `json:"schema"`
+		Policy       []any       `json:"policy"`
+		OS           string      `json:"os"`
+		Arch         string      `json:"arch"`
+		Command      []string    `json:"command"`
+		Adapter      string      `json:"adapter"`
+		NodeVersion  string      `json:"node_version"`
+		RunnerVer    string      `json:"runner_version"`
+		PackageJSON  string      `json:"package_json"`
+		LockfileName string      `json:"lockfile_name,omitempty"`
+		LockfileHash string      `json:"lockfile_hash,omitempty"`
+		ConfigBlobs  [][2]string `json:"config_blobs,omitempty"`
+		Env          []string    `json:"env"`
+	}{
+		Schema:      "dfs-cli-node-env-policy-v2",
+		Policy:      []any{"dfs-cli-node-env-policy-v2", "full"},
+		OS:          runtime.GOOS,
+		Arch:        runtime.GOARCH,
+		Command:     nodeCmd,
+		Adapter:     nodeTools.Adapter,
+		NodeVersion: nodeTools.NodeVersion,
+		RunnerVer:   nodeTools.RunnerVersion,
+		PackageJSON: nodeTools.PackageJSON,
+		ConfigBlobs: [][2]string{},
+		Env:         normEnv,
+	}
+	b, _ := json.Marshal(nodeV2Payload)
+	sum := sha256.Sum256(b)
+	nodeV2 := hex.EncodeToString(sum[:])
+	if NodeFingerprintWithAllowlist(nodeCmd, nodeTools, env, nil, false) == nodeV2 {
+		t.Fatal("Node v3 fingerprint must not collide with v2")
+	}
+
+	pyCmd := []string{"pytest", "-q"}
+	pyTools := PythonToolInputs{PythonVersion: "3.12", PytestVersion: "8.3"}
+	pyV2Payload := struct {
+		Schema        string      `json:"schema"`
+		Policy        []any       `json:"policy"`
+		OS            string      `json:"os"`
+		Arch          string      `json:"arch"`
+		Command       []string    `json:"command"`
+		PythonVersion string      `json:"python_version"`
+		PytestVersion string      `json:"pytest_version"`
+		LockfileName  string      `json:"lockfile_name,omitempty"`
+		LockfileHash  string      `json:"lockfile_hash,omitempty"`
+		ConfigBlobs   [][2]string `json:"config_blobs,omitempty"`
+		Env           []string    `json:"env"`
+	}{
+		Schema:        "dfs-cli-python-env-policy-v2",
+		Policy:        []any{"dfs-cli-python-env-policy-v2", "full"},
+		OS:            runtime.GOOS,
+		Arch:          runtime.GOARCH,
+		Command:       pyCmd,
+		PythonVersion: pyTools.PythonVersion,
+		PytestVersion: pyTools.PytestVersion,
+		ConfigBlobs:   [][2]string{},
+		Env:           normEnv,
+	}
+	pb, _ := json.Marshal(pyV2Payload)
+	psum := sha256.Sum256(pb)
+	pyV2 := hex.EncodeToString(psum[:])
+	if PythonFingerprintWithAllowlist(pyCmd, pyTools, env, nil, false) == pyV2 {
+		t.Fatal("Python v3 fingerprint must not collide with v2")
 	}
 }
 
