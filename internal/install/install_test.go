@@ -89,17 +89,22 @@ func TestInstallMountsOverlayAndChainsUpstream(t *testing.T) {
 		t.Fatal("hook contains CRLF")
 	}
 	text := string(body)
-	for _, forbidden := range []string{"__DFS_CLI_BIN__", "__UPSTREAM_HOOK__"} {
+	for _, forbidden := range []string{"__DFS_CLI_BIN__", "__UPSTREAM_HOOK_REL__", "__UPSTREAM_HOOK__"} {
 		if strings.Contains(text, forbidden) {
 			t.Fatalf("hook still contains %s", forbidden)
 		}
 	}
+	if !strings.Contains(text, "# dfs-overlay-hook-version: 4") {
+		t.Fatalf("hook missing version 4 marker:\n%s", text)
+	}
 	if !strings.Contains(text, "check --mode pre-commit") {
 		t.Fatalf("hook missing pre-commit call:\n%s", text)
 	}
-	if !strings.Contains(filepath.ToSlash(text), filepath.ToSlash("pre-commit")) ||
-		!strings.Contains(filepath.ToSlash(text), resolvedPosixPath(upstream)) {
-		t.Fatalf("hook missing upstream path %s:\n%s", resolvedPosixPath(upstream), text)
+	if !strings.Contains(text, `UPSTREAM_HOOK_REL=".githooks/pre-commit"`) || !strings.Contains(text, `UPSTREAM_HOOK=""`) {
+		t.Fatalf("hook should store repo-relative upstream path:\n%s", text)
+	}
+	if !strings.Contains(text, `git rev-parse --show-toplevel`) {
+		t.Fatalf("hook missing runtime toplevel resolution:\n%s", text)
 	}
 	if got := runGit(t, repo, "config", "--get", "core.hooksPath"); got != ".git/dfs-hooks" {
 		t.Fatalf("core.hooksPath = %q", got)
@@ -192,8 +197,8 @@ func TestInstallChainsAdoptedUpstreamAndForwardsHooks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(filepath.ToSlash(string(hookBody)), resolvedPosixPath(filepath.Join(hooks, "pre-commit.adopted"))) {
-		t.Fatalf("hook did not chain adopted upstream:\n%s", hookBody)
+	if !strings.Contains(string(hookBody), `UPSTREAM_HOOK_REL=".githooks/pre-commit.adopted"`) {
+		t.Fatalf("hook did not chain adopted upstream relatively:\n%s", hookBody)
 	}
 	if strings.Contains(string(hookBody), "repo-hook-version") {
 		t.Fatalf("hook chained dead scaffold:\n%s", hookBody)
@@ -205,8 +210,12 @@ func TestInstallChainsAdoptedUpstreamAndForwardsHooks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(filepath.ToSlash(string(forwarder)), resolvedPosixPath(filepath.Join(hooks, "pre-push"))) {
-		t.Fatalf("forwarder path mismatch:\n%s", forwarder)
+	if !strings.Contains(string(forwarder), `REPO_TOP="$(git rev-parse --show-toplevel`) ||
+		!strings.Contains(string(forwarder), `exec "$REPO_TOP/.githooks/pre-push" "$@"`) {
+		t.Fatalf("forwarder should resolve active worktree dynamically:\n%s", forwarder)
+	}
+	if strings.Contains(filepath.ToSlash(string(forwarder)), resolvedPosixPath(hooks)) {
+		t.Fatalf("forwarder must not hardcode primary worktree path:\n%s", forwarder)
 	}
 	if detectUpstream(repo, filepath.Join(repo, ".git")) != resolvedPosixPath(filepath.Join(hooks, "pre-commit.adopted")) {
 		t.Fatal("detectUpstream did not prefer adopted over scaffold")
@@ -422,9 +431,13 @@ func TestInstallPrintOnlyAndOutsideGit(t *testing.T) {
 }
 
 func TestRenderHookAndFallbackCLIBin(t *testing.T) {
-	rendered := string(renderHook([]byte("bin=__DFS_CLI_BIN__\r\nup=__UPSTREAM_HOOK__\r\n"), "/repo/hook", "/bin/dfs-cli"))
-	if rendered != "bin=/bin/dfs-cli\nup=/repo/hook\n" {
+	rendered := string(renderHook([]byte("bin=__DFS_CLI_BIN__\r\nrel=__UPSTREAM_HOOK_REL__\r\nup=__UPSTREAM_HOOK__\r\n"), ".githooks/pre-commit", "", "/bin/dfs-cli"))
+	if rendered != "bin=/bin/dfs-cli\nrel=.githooks/pre-commit\nup=\n" {
 		t.Fatalf("rendered = %q", rendered)
+	}
+	renderedAbs := string(renderHook([]byte("rel=__UPSTREAM_HOOK_REL__\nup=__UPSTREAM_HOOK__\n"), "", "/external/pre-commit", "/bin/dfs-cli"))
+	if renderedAbs != "rel=\nup=/external/pre-commit\n" {
+		t.Fatalf("renderedAbs = %q", renderedAbs)
 	}
 	t.Setenv("PATH", "")
 	if got := resolveCLIBin(); got != "dfs-cli" {

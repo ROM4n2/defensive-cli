@@ -1,10 +1,11 @@
 #!/usr/bin/env sh
-# dfs-overlay-hook-version: 3
+# dfs-overlay-hook-version: 4
 # Overlay pre-commit proxy (private <git-dir> state, never tracked).
 # Calls the dfs-cli on PATH — nothing is vendored into the repository.
 set -u
 
 DFS_CLI="__DFS_CLI_BIN__"
+UPSTREAM_HOOK_REL="__UPSTREAM_HOOK_REL__"
 UPSTREAM_HOOK="__UPSTREAM_HOOK__"
 
 if [ -x "$DFS_CLI" ] || command -v "$DFS_CLI" >/dev/null 2>&1; then
@@ -22,16 +23,24 @@ if [ "$rc" -ne 0 ]; then
     exit "$rc"
 fi
 
-if [ -n "$UPSTREAM_HOOK" ]; then
-    if [ -f "$UPSTREAM_HOOK" ]; then
-        if [ -x "$UPSTREAM_HOOK" ]; then
-            "$UPSTREAM_HOOK" "$@"
+RESOLVED_UPSTREAM=""
+if [ -n "$UPSTREAM_HOOK_REL" ]; then
+    REPO_TOP="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+    RESOLVED_UPSTREAM="$REPO_TOP/$UPSTREAM_HOOK_REL"
+elif [ -n "$UPSTREAM_HOOK" ]; then
+    RESOLVED_UPSTREAM="$UPSTREAM_HOOK"
+fi
+
+if [ -n "$RESOLVED_UPSTREAM" ]; then
+    if [ -f "$RESOLVED_UPSTREAM" ]; then
+        if [ -x "$RESOLVED_UPSTREAM" ]; then
+            "$RESOLVED_UPSTREAM" "$@"
         else
-            sh "$UPSTREAM_HOOK" "$@"
+            sh "$RESOLVED_UPSTREAM" "$@"
         fi
         exit $?
     else
-        printf '[dfs/pre-commit] WARN: recorded upstream hook missing (%s); skipped.\n' "$UPSTREAM_HOOK" >&2
+        printf '[dfs/pre-commit] WARN: recorded upstream hook missing (%s); skipped.\n' "$RESOLVED_UPSTREAM" >&2
     fi
 fi
 

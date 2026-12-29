@@ -274,6 +274,7 @@ func PreCommit(options Options) Result {
 		defer func() {
 			recordSlowCheck(gitDir, "pre-commit", options.Version, time.Since(start))
 		}()
+		diagnoseOverlayHook(root, options.Version)
 	}
 	if options.Only != "" && options.Only != "leak" && options.Only != "hygiene" {
 		return resultWithEvents(1, errorEvents(

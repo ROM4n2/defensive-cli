@@ -79,10 +79,11 @@ type Result struct {
 }
 
 type installer struct {
-	root   string
-	gdir   string
-	dryRun bool
-	events []Event
+	root     string
+	toplevel string
+	gdir     string
+	dryRun   bool
+	events   []Event
 }
 
 func (in *installer) add(kind EventKind, text string) {
@@ -130,7 +131,7 @@ func Install(root string, options Options) Result {
 		piTarget = target
 	}
 
-	in := &installer{root: root, gdir: gdir, dryRun: options.DryRun}
+	in := &installer{root: root, toplevel: repoRoot, gdir: gdir, dryRun: options.DryRun}
 	hooksPath, err := in.writeOverlayHook()
 	if err != nil {
 		return failure(err, in.events)
@@ -160,10 +161,14 @@ func Install(root string, options Options) Result {
 }
 
 func (in *installer) writeOverlayHook() (string, error) {
-	upstream := detectUpstream(in.root, in.gdir)
+	upstream := detectUpstream(in.toplevel, in.gdir)
+	upstreamRel, upstreamAbs := classifyHookTarget(in.toplevel, upstream)
 	hookPath := filepath.Join(in.gdir, hookDirName, "pre-commit")
 	hooksPath := hookDirPosix(in.root, in.gdir)
-	upstreamLabel := upstream
+	upstreamLabel := upstreamRel
+	if upstreamLabel == "" {
+		upstreamLabel = upstreamAbs
+	}
 	if upstreamLabel == "" {
 		upstreamLabel = "none"
 	}
@@ -171,7 +176,7 @@ func (in *installer) writeOverlayHook() (string, error) {
 		in.add(EventDry, fmt.Sprintf("would write %s (upstream=%s)", posix(hookPath), upstreamLabel))
 		return hooksPath, nil
 	}
-	body := renderHook(hookTemplate, upstream, resolveCLIBin())
+	body := renderHook(hookTemplate, upstreamRel, upstreamAbs, resolveCLIBin())
 	if err := fsio.AtomicReplace(hookPath, body); err != nil {
 		return "", err
 	}
@@ -181,7 +186,7 @@ func (in *installer) writeOverlayHook() (string, error) {
 }
 
 func (in *installer) mirrorExtraHooks() error {
-	source := filepath.Join(in.root, ".githooks")
+	source := filepath.Join(in.toplevel, ".githooks")
 	info, err := os.Stat(source)
 	if err != nil || !info.IsDir() {
 		return nil
@@ -195,8 +200,14 @@ func (in *installer) mirrorExtraHooks() error {
 			in.add(EventOK, "would forward .githooks/"+name)
 			continue
 		}
+		rel, abs := classifyHookTarget(in.toplevel, hook)
 		target := filepath.Join(in.gdir, hookDirName, name)
-		body := "#!/usr/bin/env sh\n# dfs overlay forwarder\nexec \"" + resolvedPosixPath(hook) + "\" \"$@\"\n"
+		var body string
+		if rel != "" {
+			body = "#!/usr/bin/env sh\n# dfs overlay forwarder\nREPO_TOP=\"$(git rev-parse --show-toplevel 2>/dev/null || pwd)\"\nexec \"$REPO_TOP/" + rel + "\" \"$@\"\n"
+		} else {
+			body = "#!/usr/bin/env sh\n# dfs overlay forwarder\nexec \"" + abs + "\" \"$@\"\n"
+		}
 		if err := fsio.AtomicReplace(target, []byte(body)); err != nil {
 			return err
 		}
@@ -207,8 +218,12 @@ func (in *installer) mirrorExtraHooks() error {
 }
 
 func (in *installer) applyGitConfig(hooksPath string) error {
+	excludePath := filepath.Join(in.gdir, "info", "exclude")
+	if resolved, ok := git.GitPath(in.root, "info/exclude"); ok {
+		excludePath = resolved
+	}
 	excludeNote, err := ensureLines(
-		filepath.Join(in.gdir, "info", "exclude"),
+		excludePath,
 		privateExcludes,
 		"# Local private runtime state (never tracked)",
 		in.dryRun,
@@ -218,8 +233,12 @@ func (in *installer) applyGitConfig(hooksPath string) error {
 		return err
 	}
 	in.add(EventOK, excludeNote)
+	attributesPath := filepath.Join(in.gdir, "info", "attributes")
+	if resolved, ok := git.GitPath(in.root, "info/attributes"); ok {
+		attributesPath = resolved
+	}
 	attributesNote, err := ensureLines(
-		filepath.Join(in.gdir, "info", "attributes"),
+		attributesPath,
 		[]string{attributesPin},
 		"# Deterministic LF line endings for hooks and shell scripts",
 		in.dryRun,

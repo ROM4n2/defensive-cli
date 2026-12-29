@@ -15,9 +15,9 @@ import (
 
 const (
 	CLIEventsFileName      = "dfs-cli-events.jsonl"
-	CLIEventsMaxEntries    = 20
-	CLIEventsMaxBytes      = 16 * 1024
-	CLIEventsReadMaxBytes  = 64 * 1024
+	CLIEventsMaxEntries    = 50
+	CLIEventsMaxBytes      = 32 * 1024
+	CLIEventsReadMaxBytes  = 128 * 1024
 	CLIEventMaxDetailBytes = 200
 
 	CLIEventImpactFallback        = "impact_fallback"
@@ -26,6 +26,13 @@ const (
 	CLIEventConfigVersionMismatch = "config_version_mismatch"
 	CLIEventSlowCheck             = "slow_check"
 	CLIEventHeartbeatStalled      = "heartbeat_stalled"
+	CLIEventHookUpstreamAnomaly   = "hook_upstream_anomaly"
+	CLIEventReceiptDegraded       = "receipt_degraded"
+	CLIEventUnmatchedDiffRunner   = "unmatched_diff_runner"
+	CLIEventOutputSNRFallback     = "output_snr_fallback"
+
+	CLIEventSeverityWarn  = "warn"
+	CLIEventSeverityError = "error"
 )
 
 var knownCLIEventKinds = map[string]bool{
@@ -35,11 +42,16 @@ var knownCLIEventKinds = map[string]bool{
 	CLIEventConfigVersionMismatch: true,
 	CLIEventSlowCheck:             true,
 	CLIEventHeartbeatStalled:      true,
+	CLIEventHookUpstreamAnomaly:   true,
+	CLIEventReceiptDegraded:       true,
+	CLIEventUnmatchedDiffRunner:   true,
+	CLIEventOutputSNRFallback:     true,
 }
 
 // CLIEvent records one bounded local CLI friction event under <git-dir>/.
 type CLIEvent struct {
 	Timestamp string `json:"timestamp"`
+	Severity  string `json:"severity,omitempty"`
 	Kind      string `json:"kind"`
 	Command   string `json:"command"`
 	Version   string `json:"version"`
@@ -80,6 +92,7 @@ func LoadCLIEvents(path string) []CLIEvent {
 		ev.Command = normalizeEventField(ev.Command, 32)
 		ev.Version = normalizeEventField(ev.Version, 32)
 		ev.Timestamp = normalizeEventField(ev.Timestamp, 40)
+		ev.Severity = normalizeEventSeverity(ev.Severity)
 		events = append(events, ev)
 	}
 	if len(events) > CLIEventsMaxEntries {
@@ -100,6 +113,7 @@ func AppendCLIEvent(path string, event CLIEvent) error {
 	event.Command = normalizeEventField(event.Command, 32)
 	event.Version = normalizeEventField(event.Version, 32)
 	event.Timestamp = normalizeEventField(event.Timestamp, 40)
+	event.Severity = normalizeEventSeverity(event.Severity)
 	event.Detail = normalizeEventDetail(event.Detail)
 
 	events := LoadCLIEvents(path)
@@ -141,6 +155,17 @@ func normalizeEventDetail(value string) string {
 
 func normalizeEventField(value string, maxBytes int) string {
 	return truncateUTF8(collapseControlAndSpace(value), maxBytes)
+}
+
+func normalizeEventSeverity(value string) string {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case CLIEventSeverityWarn:
+		return CLIEventSeverityWarn
+	case CLIEventSeverityError:
+		return CLIEventSeverityError
+	default:
+		return ""
+	}
 }
 
 func collapseControlAndSpace(value string) string {
