@@ -1,6 +1,7 @@
 package reuse
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -18,7 +19,7 @@ func TestFingerprintWithPartsMatchesFullHashAndIsDeterministic(t *testing.T) {
 		if got1 != want || got2 != want {
 			t.Fatalf("go allowlistSet=%v: got %q/%q, want %q", set, got1, got2, want)
 		}
-		if !parts1.Complete() || parts1 != parts2 {
+		if !parts1.Complete() || !reflect.DeepEqual(parts1, parts2) {
 			t.Fatalf("go parts allowlistSet=%v not complete/deterministic: %+v vs %+v", set, parts1, parts2)
 		}
 	}
@@ -38,7 +39,7 @@ func TestFingerprintWithPartsMatchesFullHashAndIsDeterministic(t *testing.T) {
 		if got1 != want || got2 != want {
 			t.Fatalf("node allowlistSet=%v: got %q/%q, want %q", set, got1, got2, want)
 		}
-		if !parts1.Complete() || parts1 != parts2 {
+		if !parts1.Complete() || !reflect.DeepEqual(parts1, parts2) {
 			t.Fatalf("node parts allowlistSet=%v not complete/deterministic: %+v vs %+v", set, parts1, parts2)
 		}
 	}
@@ -56,7 +57,7 @@ func TestFingerprintWithPartsMatchesFullHashAndIsDeterministic(t *testing.T) {
 		if got1 != want || got2 != want {
 			t.Fatalf("python allowlistSet=%v: got %q/%q, want %q", set, got1, got2, want)
 		}
-		if !parts1.Complete() || parts1 != parts2 {
+		if !parts1.Complete() || !reflect.DeepEqual(parts1, parts2) {
 			t.Fatalf("python parts allowlistSet=%v not complete/deterministic: %+v vs %+v", set, parts1, parts2)
 		}
 	}
@@ -76,8 +77,9 @@ func TestFingerprintWithPartsFullEnvPreservesArbitraryKeys(t *testing.T) {
 		t.Fatalf("expected full policy, got %q / %q", partsA.Policy, partsB.Policy)
 	}
 	msg := DescribeFingerprintChange(partsA, partsB, false)
-	if msg != envChangedFullPolicyMsg {
-		t.Fatalf("got %q, want %q", msg, envChangedFullPolicyMsg)
+	want := envChangedFullPolicyMsg + " (categories: other)"
+	if msg != want {
+		t.Fatalf("got %q, want %q", msg, want)
 	}
 }
 
@@ -98,6 +100,19 @@ func TestDescribeFingerprintChangeComponentsLeakFreeAndBounded(t *testing.T) {
 	_, envFullChanged := PythonFingerprintWithParts(baseCmd, baseTools, []string{"PATH=/bin", secretKey + "=" + secretVal}, nil, false)
 	_, envAllowChanged := PythonFingerprintWithParts(baseCmd, baseTools, []string{"PATH=/bin", secretKey + "=" + secretVal}, []string{secretKey}, true)
 	_, allChanged := PythonFingerprintWithParts([]string{"pytest", "-x"}, PythonToolInputs{PythonVersion: "3.13", PytestVersion: "8.3"}, []string{"PATH=/bin", secretKey + "=" + secretVal}, []string{secretKey}, true)
+	allCatsEnv := []string{
+		"PATH=/bin2",
+		"LANG=fr_FR.UTF-8",
+		"CI=true",
+		"HOME=/other",
+		"TERM=dumb",
+		"CLAUDECODE=1",
+		secretKey + "=" + secretVal,
+	}
+	_, allCatsChanged := PythonFingerprintWithParts([]string{"pytest", "-x"}, PythonToolInputs{PythonVersion: "3.13", PytestVersion: "8.3"}, allCatsEnv, nil, false)
+	allCatsPolicyChanged := allCatsChanged
+	allCatsPolicyChanged.Policy = EnvPolicyAllowlist
+	allCatsPolicyChanged.PolicyHash = "different-policy-hash"
 
 	cases := []struct {
 		name       string
@@ -145,28 +160,42 @@ func TestDescribeFingerprintChangeComponentsLeakFreeAndBounded(t *testing.T) {
 			old:        baseFull,
 			cur:        envFullChanged,
 			envKeysSet: false,
-			want:       "env changed under full-env policy; review and set [tests.cache].env_keys to stabilize across sessions",
+			want:       "env changed under full-env policy; review and set [tests.cache].env_keys to stabilize across sessions (categories: other)",
 		},
 		{
 			name:       "env-allowlist",
 			old:        baseAllow,
 			cur:        envAllowChanged,
 			envKeysSet: true,
-			want:       "env changed under [tests.cache].env_keys allowlist",
+			want:       "env changed under [tests.cache].env_keys allowlist (categories: other)",
 		},
 		{
 			name:       "policy-switch-full-to-allowlist",
 			old:        baseFull,
 			cur:        baseAllow,
 			envKeysSet: true,
-			want:       "env_keys policy changed; env changed under [tests.cache].env_keys allowlist",
+			want:       "env_keys policy changed; env changed under [tests.cache].env_keys allowlist (categories: toolchain)",
 		},
 		{
 			name:       "all-four-full-env",
 			old:        baseFull,
 			cur:        allChanged,
 			envKeysSet: false,
-			want:       "test command changed; toolchain inputs changed; env_keys policy changed; env changed under full-env policy; review and set [tests.cache].env_keys to stabilize across sessions",
+			want:       "test command changed; toolchain inputs changed; env_keys policy changed; env changed under full-env policy (categories: other, toolchain)",
+		},
+		{
+			name:       "all-four-all-seven-categories-bounded",
+			old:        baseFull,
+			cur:        allCatsPolicyChanged,
+			envKeysSet: false,
+			want:       "test command changed; toolchain inputs changed; env_keys policy changed; env changed under full-env policy (categories: agent_harness, ci, locale, os_system, other, shell_terminal, toolchain)",
+		},
+		{
+			name:       "all-four-all-seven-categories-allowlist-bounded",
+			old:        baseFull,
+			cur:        allCatsPolicyChanged,
+			envKeysSet: true,
+			want:       "test command changed; toolchain inputs changed; env_keys policy changed; env changed under env_keys allowlist (categories: agent_harness, ci, locale, os_system, other, shell_terminal, toolchain)",
 		},
 		{
 			name:       "identical-parts-fallback",

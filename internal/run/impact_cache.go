@@ -145,16 +145,28 @@ func baselineToSnapshot(rec storage.ImpactBaselineRecord) testplan.GoGraphSnapsh
 	return testplan.GoGraphSnapshot{Nodes: nodes}
 }
 
+func cloneStringMap(in map[string]string) map[string]string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
+
 func reuseToStorageFingerprintParts(p reuse.FingerprintParts) *storage.BaselineFingerprintParts {
 	if !p.Complete() {
 		return nil
 	}
 	return &storage.BaselineFingerprintParts{
-		Policy:      p.Policy,
-		PolicyHash:  p.PolicyHash,
-		CommandHash: p.CommandHash,
-		ToolsHash:   p.ToolsHash,
-		EnvHash:     p.EnvHash,
+		Policy:            p.Policy,
+		PolicyHash:        p.PolicyHash,
+		CommandHash:       p.CommandHash,
+		ToolsHash:         p.ToolsHash,
+		EnvHash:           p.EnvHash,
+		EnvCategoryHashes: cloneStringMap(p.EnvCategoryHashes),
 	}
 }
 
@@ -163,11 +175,12 @@ func storageToReuseFingerprintParts(p *storage.BaselineFingerprintParts) reuse.F
 		return reuse.FingerprintParts{}
 	}
 	return reuse.FingerprintParts{
-		Policy:      p.Policy,
-		PolicyHash:  p.PolicyHash,
-		CommandHash: p.CommandHash,
-		ToolsHash:   p.ToolsHash,
-		EnvHash:     p.EnvHash,
+		Policy:            p.Policy,
+		PolicyHash:        p.PolicyHash,
+		CommandHash:       p.CommandHash,
+		ToolsHash:         p.ToolsHash,
+		EnvHash:           p.EnvHash,
+		EnvCategoryHashes: cloneStringMap(p.EnvCategoryHashes),
 	}
 }
 
