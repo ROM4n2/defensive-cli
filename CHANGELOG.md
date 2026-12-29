@@ -1,5 +1,32 @@
 # Changelog
 
+## v5.3.0 (2026-12-29)
+
+### Added
+
+- **ADR-0008 default auto-impact and trusted incremental verification contract (#131):** recorded the approved P0 architecture decision amending ADR-0006/0007 opt-in defaults for unambiguous single-root repositories, locking Q1 (mixed/nested fail-closed block), Q2 (Auto-Suspect guard), bounded run observability, hot-path spawn deduplication, Windows env key-case normalization (v3), and gated cross-worktree CAS boundaries.
+- **Default zero-config auto-admission, mixed/nested honesty, and Auto-Suspect guard (#132):** bare `dfs-cli run` now auto-enables Tier 1 full-tree LRU caching and Tier 2 anchored impact selection on unambiguous single-root Go, Python (`pytest`), Vitest (`>= 3.0`), and Jest repositories (`[tests.impact].mode = "auto" | "on" | "off"`, retaining explicit `enabled = false` / `mode = "off"` opt-out and rejecting contradictory combinations). Unconfigured repositories with multiple root ecosystems (including `Cargo.toml`, `build.gradle*`, `settings.gradle*`, `pom.xml`, `*.sln`, `*.csproj`) or uncovered nested projects fail closed (exit `1`) instead of signing fake `all` (exempting pure multi-module Go and explicit `[tests].command`). In auto mode (`!Reviewed`), production edits automatically force-include non-cacheable test units importing `os/exec` (Go `DirectTestExec`), `subprocess`/`os.system`/`os.popen` (Python `SubprocessRisk`), or matching `e2e`/`integration` paths (falling back full past `max_affected_ratio = 0.6`). First-time cold baseline creation is silent (no `[NOTE]` or `impact_fallback`), and `unmatched_diff_runner` / `output_snr_fallback` now run consistently across all three full-run helpers.
+- **Independent bounded run observability (`dfs-run-stats.json` and `dfs-cli inspect --stats`, #133):** added `<git-dir>/dfs-run-stats.json` (Schema v1, hard cap `64 KiB`, atomic replace, 32-entry `recent` ring, cumulative counters, 9 strategy fields, 13 whitelisted `fallback_counts` keys, `phase_ms` for `git_hash`/`probe`/`select`/`exec`, and planned/executed/reused unit totals) with strict privacy (zero env names/values, source snippets, raw argv, or file paths) and complete isolation from `dfs-cli-events.jsonl` so routine runs never evict anomalies. Added strictly read-only `dfs-cli inspect --stats` (works even when `.dfs.toml` fails to parse, omitted from `receipt --markdown`).
+- **7-category leak-free environment drift diagnostics (#134):** partitioned normalized environment entries into 7 fixed public categories (`agent_harness`, `ci`, `locale`, `os_system`, `other`, `shell_terminal`, `toolchain`) stored as `env_category_hashes` (`omitempty`) in `dfs-impact-baseline.json` and surfaced only changed category names (<= 200 B, no `/`) on mismatch diagnostics without logging env names or values.
+
+### Changed
+
+- **Windows full-mode environment key-case normalization and policy domain `v3` (#134):** canonicalized environment variable keys to uppercase under Windows `full` mode while preserving values byte-exact and hidden `=X:` drive-directory prefixes (Linux/macOS remain case-sensitive), and bumped Go/Node/Python env policy domains to `dfs-cli-{go,node,python}-env-policy-v3` while keeping the default 100% full-env policy (`#115`).
+- **Hot-path Git/Go spawn deduplication (#135):** added `git.WorktreeSnapshotSession` (scoped to one `Run()`, preserving all `internal/git/tree_test.go` invariants, falling back to full `WorktreeTreeHashForRoot` on any real-index change or failure, and reusing `stagedSet` for manifest visibility), threaded a single `git.ResolveRepoContext` through `run_context.go`, short-circuited same-tree diffs in `scope.go`, and added a bounded (1 MiB) read-only `go.mod` `replace` scanner skipping `go mod edit -json` when no `replace` directive exists. Measured on Windows (single-module Go fixture, 5 warm same-tree runs): `auto-go` wall median `1663.4ms → 840.1ms` (`-49.5%`, `inspect --stats` total `1536ms → 711ms`, `git_hash` `925ms → 496ms`, `probe` `222ms → 68ms`); `reuse-full-go` wall median `1553.8ms → 871.7ms` (`-43.9%`).
+
+### Known Limitations
+
+- Cross-worktree shared immutable CAS (PR-5 / Direction D) remains gated on empirical PR-4 drift data collected across real multi-session and linked-worktree runs; each worktree continues to isolate baselines, caches, locks, pending markers, and receipts.
+- Heavy-test tiering (P1), historical-duration LPT/DAG scheduling (P2), Node monorepo `workspaces` auto-impact, and Go function-level selection remain deferred.
+- Because `v5.3.0` bumps env policy domains to `v3`, existing `v5.2.x` baselines and cache entries cleanly miss and rebuild once on the first run.
+
+### Rollback Procedure
+
+1. **Artifact:** downgrade to `v5.2.2` from GitHub Releases (`dfs-cli-windows-amd64.exe` / `dfs-cli-linux-amd64` with `SHA256SUMS`).
+2. **Data:** `dfs-run-stats.json` is optional and safely ignored by `v5.2.2`; `v5.2.2` safely misses `v3` `dfs-impact-baseline.json` fingerprints and rebuilds its own `v2` baseline cleanly.
+3. **Schema:** `dfs-state.json` remains `schema_version: "1"` unchanged; `omitempty` extensions in `dfs-impact-baseline.json` (`subprocess_risk`, `direct_test_exec`, `env_category_hashes`) are ignored cleanly by `v5.2.2`.
+4. **Config / Channel:** remove `[tests.impact].mode` from `.dfs.toml` if configured before downgrading to `v5.2.2`; Git hook overlay remains `dfs-overlay-hook-version: 4`.
+
 ## v5.2.2 (2026-12-29)
 
 ### Fixed
