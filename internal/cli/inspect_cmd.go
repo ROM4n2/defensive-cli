@@ -10,35 +10,42 @@ import (
 
 func inspectCommand(explicitCwd string, args []string, stdout, stderr io.Writer) int {
 	toml := false
+	schema := false
 	impact := false
 	events := false
 	stats := false
 	for _, arg := range args {
 		switch arg {
 		case "-h", "--help":
-			fmt.Fprintln(stdout, "usage: dfs-cli [-C DIR] inspect [--toml|--impact|--events|--stats]")
-			fmt.Fprintln(stdout, "  inspect repository test runners; optionally print a reviewable full-command TOML proposal")
-			fmt.Fprintln(stdout, "  --impact  offline Go import graph candidates; full verification remains required")
-			fmt.Fprintln(stdout, "  --events  read-only local CLI friction events (does not require .dfs.toml to parse)")
+			fmt.Fprintln(stdout, "usage: dfs-cli [-C DIR] inspect [--toml|--schema|--impact|--events|--stats]")
+			fmt.Fprintln(stdout, "  --toml    propose repo .dfs.toml (or commented template if declined)")
+			fmt.Fprintln(stdout, "  --schema  print full commented .dfs.toml schema reference (works anywhere)")
+			fmt.Fprintln(stdout, "  --impact  offline Go import graph candidates; advisory only")
+			fmt.Fprintln(stdout, "  --events  read-only local CLI friction events (works if .dfs.toml fails)")
 			fmt.Fprintln(stdout, "  --stats   read-only bounded run observability stats (not acceptance evidence)")
 			return 0
+		case "--schema":
+			if schema || toml || impact || events || stats {
+				return usage(stderr, "--schema cannot be combined or repeated")
+			}
+			schema = true
 		case "--stats":
-			if stats || events || toml || impact {
+			if stats || events || toml || impact || schema {
 				return usage(stderr, "--stats cannot be combined or repeated")
 			}
 			stats = true
 		case "--events":
-			if events || toml || impact || stats {
+			if events || toml || impact || stats || schema {
 				return usage(stderr, "--events cannot be combined or repeated")
 			}
 			events = true
 		case "--impact":
-			if impact || toml || events || stats {
+			if impact || toml || events || stats || schema {
 				return usage(stderr, "--impact cannot be combined or repeated")
 			}
 			impact = true
 		case "--toml":
-			if toml || impact || events || stats {
+			if toml || impact || events || stats || schema {
 				return usage(stderr, "duplicate --toml")
 			}
 			toml = true
@@ -48,6 +55,13 @@ func inspectCommand(explicitCwd string, args []string, stdout, stderr io.Writer)
 	}
 	var result run.InspectResult
 	switch {
+	case schema:
+		result = run.InspectSchema()
+		if _, err := io.WriteString(stdout, result.TOML); err != nil {
+			output.Block(stderr, "inspect could not write schema reference", "retry with a writable output stream.")
+			return 1
+		}
+		return 0
 	case stats:
 		result = run.InspectStats(run.Options{ExplicitCwd: explicitCwd})
 	case events:

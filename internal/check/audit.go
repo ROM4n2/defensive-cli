@@ -56,7 +56,7 @@ func loadCheckConfig(root, version string) (config.Config, []Event, bool, bool) 
 		if unknownKey {
 			recordCheckEventForRoot(root, storage.CLIEventConfigVersionMismatch, version, cfgErr.Error())
 		}
-		action := fixInputAction
+		action := "fix .dfs.toml (run `dfs-cli inspect --schema` for valid keys) and re-run `dfs-cli check`."
 		var unsupported *config.UnsupportedError
 		if errors.As(err, &unsupported) {
 			action = config.CoverageGapAction

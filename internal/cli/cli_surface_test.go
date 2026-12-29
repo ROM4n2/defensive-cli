@@ -22,7 +22,7 @@ func TestHelpListsEveryKeptFlagAndTopLevelOptions(t *testing.T) {
 		"check", "--mode", "--only", "--emit-baseline", "--ratchet-guard", "--structure-base",
 		"handoff", "rotate", "verify", "--target", "--json",
 		"receipt", "--format", "--markdown",
-		"install", "--agent", "--dry-run", "--print", "inspect", "--toml",
+		"install", "--agent", "--dry-run", "--print", "inspect", "--toml", "--schema",
 	} {
 		if !strings.Contains(out, token) {
 			t.Errorf("--help missing %q:\n%s", token, out)
@@ -32,6 +32,9 @@ func TestHelpListsEveryKeptFlagAndTopLevelOptions(t *testing.T) {
 		rc, subOut, subErr := execCLI(sub...)
 		if rc != 0 || !strings.Contains(subOut, "usage: dfs-cli") {
 			t.Errorf("%v exit=%d stdout=%q stderr=%q", sub, rc, subOut, subErr)
+		}
+		if subOut == out {
+			t.Errorf("%v should return dedicated subcommand help, not top-level help", sub)
 		}
 	}
 }

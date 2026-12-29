@@ -216,7 +216,7 @@ command = ["pytest", "-q"]
 	if stop.Allowed || !strings.Contains(stop.Reason, "not valid TOML") {
 		t.Fatalf("invalid config stop = %+v", stop)
 	}
-	if stop.Action != "fix the input above and re-run `dfs-cli check`." {
+	if stop.Action != "fix .dfs.toml (run `dfs-cli inspect --schema` for valid keys) and re-run `dfs-cli check`." {
 		t.Fatalf("invalid config action = %q", stop.Action)
 	}
 	acceptance := RequireAcceptance(Options{ExplicitCwd: invalid})

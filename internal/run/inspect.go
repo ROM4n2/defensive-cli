@@ -24,7 +24,7 @@ type InspectResult struct {
 // starts a project test/configuration command, and never writes state.
 func Inspect(options Options) InspectResult {
 	result := InspectResult{Lines: []string{"Static inspection only; no tests executed or receipt written."},
-		Action: "review the intended full test command in .dfs.toml."}
+		Action: "run `dfs-cli inspect --toml` for a repo template or `dfs-cli inspect --schema` for all .dfs.toml options (propose protected .dfs.toml edits for user approval)."}
 	root := resolveRoot(options.ExplicitCwd)
 	if root == "" || !git.IsInsideWorkTree(root) {
 		result.Reason, result.ExitCode = "inspect requires a Git worktree", 1
@@ -99,6 +99,7 @@ func Inspect(options Options) InspectResult {
 	switch {
 	case facts.ExistingConfig:
 		result.Reason = "existing .dfs.toml; automatic replacement is not offered"
+		result.Action = "existing .dfs.toml is preserved; run `dfs-cli inspect --schema` to inspect all supported options before editing."
 	case result.Reason != "":
 	case len(facts.Projects) != 1:
 		result.Reason = "no unique root runner; mixed or unknown project"

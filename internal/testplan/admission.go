@@ -140,7 +140,7 @@ func EvaluateAutoAdmission(input AdmissionInput) AdmissionDecision {
 			Verdict:       AdmissionBlockMixedOrNested,
 			DetectedItems: items,
 			Reason:        fmt.Sprintf("run: mixed or nested project layout requires explicit test configuration (%s).", strings.Join(items, ", ")),
-			Action:        "run `dfs-cli inspect --toml`, configure `[tests].command` in .dfs.toml, or pass an explicit target with `dfs-cli run <target>`.",
+			Action:        "use `dfs-cli run <target>` for targeted feedback now, or run `dfs-cli inspect --toml` / `dfs-cli inspect --schema` to draft a `[tests].command` update for user approval.",
 		}
 	}
 

@@ -42,7 +42,7 @@ func TestInspectExistingConfigNotReplaced(t *testing.T) {
 		t.Fatal(err)
 	}
 	code, out, errOut := execCLI("-C", repo, "inspect", "--toml")
-	if code != 1 || out != "" || !strings.Contains(errOut, "existing .dfs.toml") {
+	if code != 1 || out != "" || !strings.Contains(errOut, "existing .dfs.toml") || !strings.Contains(errOut, "inspect --schema") {
 		t.Fatalf("unexpected verdict: %d %q %q", code, out, errOut)
 	}
 	if actual, _ := os.ReadFile(path); string(actual) != string(body) {
@@ -216,5 +216,47 @@ func TestInspectMultiModuleGoDeclinedTemplateIncludesScopes(t *testing.T) {
 	}
 	if !strings.Contains(out, "# [tests.scopes]") || !strings.Contains(out, `go", "-C", "ui-app", "test", "./..."`) {
 		t.Fatalf("expected commented multi-module scope guidance in template:\n%s", out)
+	}
+}
+
+func TestInspectSchemaWorksAnywhereAndMutuallyExclusive(t *testing.T) {
+	// Works outside a Git repository.
+	plain := t.TempDir()
+	code, out, errOut := execCLI("-C", plain, "inspect", "--schema")
+	if code != 0 || errOut != "" {
+		t.Fatalf("inspect --schema outside git failed: %d %q %q", code, out, errOut)
+	}
+	var parsed map[string]any
+	if err := toml.Unmarshal([]byte(out), &parsed); err != nil || len(parsed) != 0 {
+		t.Fatalf("schema must parse as empty commented TOML: err=%v parsed=%v", err, parsed)
+	}
+	for _, want := range []string{"[tests]", "[tests.scopes]", "[tests.impact]", "[tests.cache]", "[gate]", "[leak]"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("inspect --schema missing %q", want)
+		}
+	}
+
+	// Works even when .dfs.toml already exists or is broken.
+	repo := initCLIRepo(t)
+	if err := os.WriteFile(filepath.Join(repo, ".dfs.toml"), []byte("[tests\nbroken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out2, errOut := execCLI("-C", repo, "inspect", "--schema")
+	if code != 0 || errOut != "" || out2 != out {
+		t.Fatalf("inspect --schema failed on broken .dfs.toml: %d %q", code, errOut)
+	}
+
+	for _, argv := range [][]string{
+		{"inspect", "--schema", "--toml"},
+		{"inspect", "--toml", "--schema"},
+		{"inspect", "--schema", "--impact"},
+		{"inspect", "--schema", "--events"},
+		{"inspect", "--schema", "--stats"},
+		{"inspect", "--schema", "--schema"},
+	} {
+		code, _, errOut := execCLI(argv...)
+		if code != 1 || !strings.HasPrefix(errOut, "[BLOCK] bad usage") {
+			t.Errorf("%v exit=%d, want 1 usage block, stderr=%q", argv, code, errOut)
+		}
 	}
 }
