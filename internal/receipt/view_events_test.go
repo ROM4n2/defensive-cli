@@ -43,22 +43,12 @@ func TestViewCLIEventsTextVsMarkdown(t *testing.T) {
 	if !strings.HasPrefix(text, textEmpty) {
 		t.Fatalf("expected CLI notices to be appended without altering existing lines:\nGOT:\n%s\nBASE:\n%s", text, textEmpty)
 	}
-	if !strings.Contains(text, "CLI notices (last 7):") {
-		t.Fatalf("missing notices header:\n%s", text)
+	wantLine := "CLI notices: 7 event(s), latest=impact_fallback — run `dfs-cli inspect --events`\n"
+	if !strings.HasSuffix(text, wantLine) {
+		t.Fatalf("expected single compact notices line %q, got:\n%s", wantLine, text)
 	}
-	if !strings.Contains(text, "dfs-cli inspect --events") {
-		t.Fatalf("missing inspect --events pointer:\n%s", text)
-	}
-	// Oldest two (notice-1, notice-2) omitted; latest 5 (notice-3..notice-7) shown.
-	for _, omitted := range []string{"notice-1", "notice-2"} {
-		if strings.Contains(text, omitted) {
-			t.Errorf("expected %q to be trimmed from compact notices:\n%s", omitted, text)
-		}
-	}
-	for _, shown := range []string{"notice-3", "notice-4", "notice-5", "notice-6", "notice-7"} {
-		if !strings.Contains(text, shown) {
-			t.Errorf("expected %q in compact notices:\n%s", shown, text)
-		}
+	if strings.Contains(text, "notice-1") || strings.Contains(text, "notice-7") {
+		t.Fatalf("compact receipt notices must not dump event details:\n%s", text)
 	}
 
 	// Markdown MUST strictly exclude CLI events and remain byte-for-byte identical.

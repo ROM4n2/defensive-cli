@@ -18,11 +18,16 @@ var runHeartbeatStalledThreshold = HeartbeatStalledThreshold
 // recordRunEvent persists a single best-effort, redacted CLI friction event.
 // Write failures are ignored so telemetry never alters gate verdicts or teardown.
 func recordRunEvent(gitDir, kind, version, detail string) {
+	recordRunEventWithSeverity(gitDir, "", kind, version, detail)
+}
+
+func recordRunEventWithSeverity(gitDir, severity, kind, version, detail string) {
 	if gitDir == "" {
 		return
 	}
 	_ = storage.AppendCLIEvent(storage.CLIEventsPath(gitDir), storage.CLIEvent{
 		Timestamp: nowUTC(),
+		Severity:  severity,
 		Kind:      kind,
 		Command:   "run",
 		Version:   version,
@@ -31,11 +36,15 @@ func recordRunEvent(gitDir, kind, version, detail string) {
 }
 
 func recordRunEventForRoot(root, kind, version, detail string) {
+	recordRunEventForRootWithSeverity(root, "", kind, version, detail)
+}
+
+func recordRunEventForRootWithSeverity(root, severity, kind, version, detail string) {
 	if root == "" {
 		return
 	}
 	if gitDir, ok := git.Dir(root); ok {
-		recordRunEvent(gitDir, kind, version, detail)
+		recordRunEventWithSeverity(gitDir, severity, kind, version, detail)
 	}
 }
 

@@ -85,15 +85,19 @@ func TestShowAcceptanceFixtures(t *testing.T) {
 		receiptSave(t, repo, storage.Record{
 			TreeHash: receiptTree(t, repo), Target: "all",
 			VerifiedAt: "2026-12-24T00:00:00+00:00",
+			Runner:     "go", Source: "executed", Command: []string{"go", "test", "./..."},
 		})
 		result := Show(Options{ExplicitCwd: repo})
 		if result.ExitCode != 0 {
 			t.Fatalf("exit=%d reason=%q", result.ExitCode, result.Reason)
 		}
-		for _, want := range []string{"full (all)", "current", "source: unknown"} {
+		for _, want := range []string{"scope=all", "runner=go", "source=executed", "command: go test ./...", "receipt: current"} {
 			if !strings.Contains(result.Text, want) {
 				t.Errorf("output missing %q:\n%s", want, result.Text)
 			}
+		}
+		if strings.Contains(result.Text, "unknown") || strings.Contains(result.Text, "Flow") {
+			t.Errorf("fresh receipt must not contain unknown or Flow:\n%s", result.Text)
 		}
 	})
 
@@ -126,7 +130,7 @@ func TestShowAcceptanceFixtures(t *testing.T) {
 			t.Fatal(err)
 		}
 		result := Show(Options{ExplicitCwd: repo})
-		if !strings.Contains(result.Text, "source: unknown") || !strings.Contains(result.Text, "matching last-pass metadata") {
+		if !strings.Contains(result.Text, "source=unknown") || !strings.Contains(result.Text, "matching last-pass metadata") {
 			t.Fatalf("want matching metadata but unknown source, got:\n%s", result.Text)
 		}
 	})
@@ -254,7 +258,7 @@ func TestShowRendersImpactProvenance(t *testing.T) {
 	if textRes.ExitCode != 0 {
 		t.Fatalf("text exit=%d reason=%q", textRes.ExitCode, textRes.Reason)
 	}
-	for _, want := range []string{"impact (impact:2/10)", "source: mixed", "baseline tree: " + base[:10], "impact summary: ran=2 reused=8 total=10", "impact units: internal/config, internal/storage", "impact triggers: e2e-cli"} {
+	for _, want := range []string{"scope=impact:2/10", "source=mixed", "baseline: " + base[:10], "impact: ran=2 reused=8 total=10", "impact_units: internal/config, internal/storage", "impact_triggers: e2e-cli"} {
 		if !strings.Contains(textRes.Text, want) {
 			t.Errorf("text missing %q:\n%s", want, textRes.Text)
 		}
@@ -272,5 +276,25 @@ func TestShowRendersImpactProvenance(t *testing.T) {
 		if strings.Contains(mdRes.Text, forbidden) {
 			t.Errorf("markdown leaked %q:\n%s", forbidden, mdRes.Text)
 		}
+	}
+}
+
+func TestShowLinkedWorktreeDeduplicatesWorktreeID(t *testing.T) {
+	repo := receiptRepo(t)
+	linked := filepath.Join(t.TempDir(), "wt-alpha")
+	cmd := exec.Command("git", "-C", repo, "worktree", "add", "-b", "feat/wt-alpha", linked)
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git worktree add: %v\n%s", err, out)
+	}
+	res := Show(Options{ExplicitCwd: linked})
+	if res.ExitCode != 0 {
+		t.Fatalf("Show linked worktree failed: %+v", res)
+	}
+	if strings.Contains(res.Text, "wt-alpha/wt-alpha") {
+		t.Fatalf("worktree ID duplicated segment:\n%s", res.Text)
+	}
+	if !strings.Contains(res.Text, "worktree: wt-alpha @ HEAD ") {
+		t.Fatalf("expected clean worktree ID:\n%s", res.Text)
 	}
 }

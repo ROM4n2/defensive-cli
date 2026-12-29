@@ -6,6 +6,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/ROM4n2/defensive-cli/internal/output"
+	"github.com/ROM4n2/defensive-cli/internal/run"
 )
 
 func TestRunGoTimeoutRetainsDiagnostic(t *testing.T) {
@@ -51,5 +54,21 @@ func TestRunGoTimeoutRetainsDiagnostic(t *testing.T) {
 	}
 	if len(errLines) != 2 || !strings.HasPrefix(errLines[0], "[BLOCK]") || !strings.HasPrefix(errLines[1], "[NEXT]") {
 		t.Fatalf("block contract violated: %q", stderr.String())
+	}
+}
+
+func TestEmitRunProgressSuppressesShardPassedNonTTY(t *testing.T) {
+	ev := run.ProgressEvent{Kind: run.ProgressShardPassed, ShardID: "pkg/a", Completed: 1, Total: 50}
+	var nonTTYBuf strings.Builder
+	nonTTY := &output.HeartbeatReporter{Interactive: false}
+	emitRunProgress(&nonTTYBuf, nonTTY, ev)
+	if nonTTYBuf.Len() != 0 {
+		t.Fatalf("non-TTY must suppress ProgressShardPassed spam, got %q", nonTTYBuf.String())
+	}
+	var ttyBuf strings.Builder
+	tty := &output.HeartbeatReporter{Interactive: true}
+	emitRunProgress(&ttyBuf, tty, ev)
+	if !strings.Contains(ttyBuf.String(), "shard passed: pkg/a (1/50)") {
+		t.Fatalf("interactive TTY should keep ProgressShardPassed, got %q", ttyBuf.String())
 	}
 }

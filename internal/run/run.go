@@ -95,6 +95,7 @@ type Result struct {
 	Reason             string
 	Action             string
 	Notice             string
+	DiagNote           string
 	ImpactFallback     bool
 	Source             string
 	Runner             string
@@ -416,9 +417,14 @@ func Run(options Options) (out Result) {
 			kind = KindVerifiedRepository
 			scope = "acceptance"
 		}
+		var diagNote string
+		if !acceptance && options.Target == nil && options.Filter == "" && plan.Label == "all" {
+			recordOutputSNRFallback(root, options.Version, engineName, combined)
+			diagNote = checkUnmatchedDiffRunner(root, options.Version, engineName, changes)
+		}
 		return Result{
 			ExitCode: 0, Kind: kind, Tail: combined, Scope: scope, TreeHash: initialTree,
-			Source: receipt.ProvenanceExecuted, Runner: runner,
+			Source: receipt.ProvenanceExecuted, Runner: runner, DiagNote: diagNote,
 		}
 	default:
 		return blockedWithTail(combined, "run: unexpected receipt verdict.", "re-run `dfs-cli run`.")

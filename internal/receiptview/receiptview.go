@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/ROM4n2/defensive-cli/internal/config"
@@ -38,12 +39,19 @@ func blocked(reason, action string) Result {
 	return Result{ExitCode: 1, Reason: reason, Action: action}
 }
 
+func sameWorktreeSegment(a, b string) bool {
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
+}
+
 // worktreeID identifies the worktree without leaking its absolute path:
 // the toplevel base name, plus the linked-worktree name when the git dir
-// is not the plain ".git" directory.
+// is not the plain ".git" directory and differs from the toplevel name.
 func worktreeID(root, gitDir string) string {
 	name := filepath.Base(root)
-	if base := filepath.Base(gitDir); base != ".git" && base != "" {
+	if base := filepath.Base(gitDir); base != ".git" && base != "" && !sameWorktreeSegment(name, base) {
 		name += "/" + base
 	}
 	return name
@@ -133,6 +141,8 @@ func Show(options Options) Result {
 		LastPassTree:         lastPass.Tree,
 		LastPassVerifiedAt:   lastPass.VerifiedAt,
 		Source:               record.Source,
+		Runner:               record.Runner,
+		RecordedCommand:      record.Command,
 		BaselineTree:         record.BaselineTree,
 		ImpactSummary:        summary,
 		CLIEvents:            cliEvents,

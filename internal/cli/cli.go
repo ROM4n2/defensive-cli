@@ -148,18 +148,7 @@ func runCommand(explicitCwd string, args []string, stdout, stderr io.Writer) int
 	result := run.Run(run.Options{
 		Context: ctx, ExplicitCwd: explicitCwd, Target: target, Filter: parsed.filter, Acceptance: acceptance,
 		Fresh: fresh, Version: version, OnProgress: func(event run.ProgressEvent) {
-			switch event.Kind {
-			case run.ProgressResumeSkipped:
-				output.ProgressResumeSkipped(stderr, event.Completed, event.Total, event.ShardIDs)
-			case run.ProgressShardPassed:
-				output.ProgressShardPassed(stderr, event.ShardID, event.Completed, event.Total)
-			case run.ProgressShardsCompleted:
-				output.ProgressShardsCompleted(stderr, event.Completed, event.Total, event.ShardIDs)
-			case run.ProgressShardsPending:
-				output.ProgressShardsPending(stderr, event.ShardIDs)
-			case run.ProgressHeartbeat:
-				heartbeats.EmitEvent(stderr, toOutputHeartbeatEvent(event))
-			}
+			emitRunProgress(stderr, &heartbeats, event)
 		},
 	})
 	if result.Tail != "" {
@@ -178,6 +167,9 @@ func runCommand(explicitCwd string, args []string, stdout, stderr io.Writer) int
 			prefix = "impact fallback to full suite: "
 		}
 		output.NoteLine(stdout, prefix+result.Notice)
+	}
+	if result.DiagNote != "" {
+		output.NoteLine(stdout, result.DiagNote)
 	}
 	switch result.Kind {
 	case run.KindVerified:

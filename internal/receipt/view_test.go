@@ -35,10 +35,13 @@ func TestViewDescribeAcceptanceFixtures(t *testing.T) {
 				HasReceipt: true, TreeHash: current, Target: "all",
 				VerifiedAt:  "2026-12-24T00:00:00+00:00",
 				CurrentTree: current, CurrentTreeKnown: true,
-				Worktree: "repo", ConfigCommand: []string{"go", "test", "./..."},
+				Worktree: "repo", Runner: "go", Source: ProvenanceExecuted,
+				RecordedCommand: []string{"go", "test", "./..."},
+				ConfigCommand:   []string{"go", "test", "./..."},
 			},
-			wantScope: ScopeFull, wantStatus: StatusCurrent, wantSource: SourceUnknown,
-			contains: []string{"full (all)", "current", "source: unknown"},
+			wantScope: ScopeFull, wantStatus: StatusCurrent, wantSource: SourceExecuted,
+			contains:   []string{"receipt: current (scope=all, runner=go, source=executed)", "command: go test ./...", "acceptance: none"},
+			notContain: []string{"unknown", "Flow"},
 		},
 		{
 			// Issue #45 case (c): receipt recorded for an older tree.
@@ -50,7 +53,7 @@ func TestViewDescribeAcceptanceFixtures(t *testing.T) {
 				Worktree: "repo", ConfigCommand: []string{"go", "test", "./..."},
 			},
 			wantScope: ScopeFull, wantStatus: StatusExpired, wantSource: SourceUnknown,
-			contains: []string{"expired", "worktree changed after"},
+			contains: []string{"receipt: expired", "receipt_tree: " + old[:10], "worktree changed after"},
 		},
 		{
 			// A fresh cacheable execution and a cache reuse have identical stored data.
@@ -63,8 +66,8 @@ func TestViewDescribeAcceptanceFixtures(t *testing.T) {
 				HasLastPass: true, LastPassTree: current, LastPassVerifiedAt: "2026-12-23T00:00:00+00:00",
 			},
 			wantScope: ScopeFull, wantStatus: StatusCurrent, wantSource: SourceUnknown,
-			contains:   []string{"source: unknown", "matching last-pass metadata"},
-			notContain: []string{"source: reused", "source: executed"},
+			contains:   []string{"source=unknown", "matching last-pass metadata"},
+			notContain: []string{"source=reused", "source=executed"},
 		},
 		{
 			// Issue #45 case (e): no receipt file at all.
@@ -85,7 +88,7 @@ func TestViewDescribeAcceptanceFixtures(t *testing.T) {
 				Worktree: "repo", ConfigCommand: []string{"go", "test", "./..."},
 			},
 			wantScope: ScopeScoped, wantStatus: StatusCurrent, wantSource: SourceUnknown,
-			contains: []string{"scoped (scoped:docs-only)", "partial, not the full suite"},
+			contains: []string{"scope=scoped:docs-only", "partial, not the full suite"},
 		},
 		{
 			name: "acceptance receipt verified by key",
@@ -98,7 +101,7 @@ func TestViewDescribeAcceptanceFixtures(t *testing.T) {
 				AcceptanceKeyMatches: true,
 			},
 			wantScope: ScopeAcceptance, wantStatus: StatusCurrent, wantSource: SourceUnknown,
-			contains: []string{"independent acceptance (acceptance)", "python scripts/run_acceptance.py (verified by acceptance key)"},
+			contains: []string{"scope=acceptance", "python scripts/run_acceptance.py (verified by acceptance key)", "acceptance: verified (recorded tree)"},
 		},
 		{
 			name: "historical receipt with missing fields shows unknown",
@@ -108,7 +111,7 @@ func TestViewDescribeAcceptanceFixtures(t *testing.T) {
 				Worktree: "repo",
 			},
 			wantScope: ScopeUnknown, wantStatus: StatusCurrent, wantSource: SourceUnknown,
-			contains: []string{"scope: unknown", "verified at: unknown", "command: unknown"},
+			contains: []string{"scope=unknown", "verified_at: unknown", "command: unknown (legacy receipt)"},
 		},
 	}
 	for _, tc := range cases {
@@ -135,11 +138,20 @@ func TestViewDescribeAcceptanceFixtures(t *testing.T) {
 					t.Errorf("output must not contain %q:\n%s", unwanted, text)
 				}
 			}
-			if !strings.Contains(text, "does not replace CI or Flow independent verification") {
-				t.Errorf("text output must carry the read-only disclaimer:\n%s", text)
+			if strings.Contains(text, "Flow") || strings.Contains(markdown, "Flow") {
+				t.Errorf("output must not hardcode external product name 'Flow':\n%s\n---\n%s", text, markdown)
 			}
-			if !strings.Contains(markdown, "does not replace CI or Flow independent verification") {
+			if !strings.Contains(markdown, "does not replace CI or independent verification") {
 				t.Errorf("markdown output must carry the read-only disclaimer:\n%s", markdown)
+			}
+			nonEmpty := 0
+			for _, line := range strings.Split(strings.TrimSpace(text), "\n") {
+				if strings.TrimSpace(line) != "" {
+					nonEmpty++
+				}
+			}
+			if nonEmpty > 8 {
+				t.Errorf("compact receipt text exceeded 8 lines (%d):\n%s", nonEmpty, text)
 			}
 		})
 	}
@@ -233,11 +245,11 @@ func TestViewImpactAndProvenanceDisclosure(t *testing.T) {
 		wantSource ViewSource
 		wantText   string
 	}{
-		{"executed", "executed", SourceExecuted, "source: executed"},
-		{"reused", "reused", SourceReused, "source: reused"},
-		{"mixed", "mixed", SourceMixed, "source: mixed"},
-		{"empty-legacy", "", SourceUnknown, "source: unknown"},
-		{"unknown-string", "magic", SourceUnknown, "source: unknown"},
+		{"executed", "executed", SourceExecuted, "source=executed"},
+		{"reused", "reused", SourceReused, "source=reused"},
+		{"mixed", "mixed", SourceMixed, "source=mixed"},
+		{"empty-legacy", "", SourceUnknown, "source=unknown"},
+		{"unknown-string", "magic", SourceUnknown, "source=unknown"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -269,7 +281,7 @@ func TestViewImpactAndProvenanceDisclosure(t *testing.T) {
 				t.Fatalf("baseline = %q, want %q", view.BaselineTree, base[:10])
 			}
 			text := view.RenderText()
-			for _, want := range []string{"impact (impact:3/21)", "partial, not the full suite", "baseline tree: " + base[:10], tc.wantText, "impact summary: ran=3 reused=18 total=21", "impact units: internal/config, <absolute-path>", "impact triggers: e2e-cli"} {
+			for _, want := range []string{"scope=impact:3/21", "baseline: " + base[:10], tc.wantText, "impact: ran=3 reused=18 total=21", "impact_units: internal/config, <absolute-path>", "impact_triggers: e2e-cli"} {
 				if !strings.Contains(text, want) {
 					t.Errorf("text missing %q:\n%s", want, text)
 				}
