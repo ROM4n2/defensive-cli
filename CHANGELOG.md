@@ -1,5 +1,25 @@
 # Changelog
 
+## v5.3.1 (2026-12-29)
+
+### Fixed
+
+- **Runtime-only nested `package.json` admission & commented `inspect --toml` templates (#136, #140):** `testplan.Discover` now marks bounded, valid nested `package.json` subdirectories with no `test`/`pretest`/`posttest` scripts, no workspaces, no known JS/TS test runner dependencies, and no test files/`__tests__` as `RuntimeOnly`, ignoring them for auto-admission blocking (failing closed on symlinks, malformed JSON, or scan-limit hits). When `dfs-cli inspect --toml` declines auto-inference on a valid repository without an existing `.dfs.toml`, it now prints a valid commented-only `.dfs.toml` template (including detected candidates, safe defaults, and commented `[tests.scopes]` rules for multi-module layouts) to stdout while keeping exit `1` and the 2-line `[BLOCK]`/`[NEXT]` diagnostic on stderr.
+- **High-SNR `receipt` `CLI notices` and `check --mode ci` output (#138, #140):** terminal `dfs-cli receipt` now filters `CLI notices` to the current CLI version and last 7 days (`inspect --events` retains full bounded history; `--markdown` unchanged); `unmatched_diff_runner` ignores untracked local cache/db artifacts (`*.db*`, `*.sqlite*`, `*.log`, `.dfs/`, etc.) while preserving warnings for tracked edits and untracked source files; whole-tree `check --mode ci` hygiene audits show individual `[BLOAT-WARN]` lines only for changed files and collapse unchanged tracked files into 1 summary line; full `check --mode ci` omits irrelevant `structure: no Python modules found` `[SKIP]` lines (`--only structure` preserves `[SKIP]`).
+- **RFC3339 `updated_at` in `handoff rotate` (#139, #140):** `dfs-cli handoff rotate` now writes `updated_at` automatically in `.dfs/handoff.md` frontmatter, stdout, and `--json` output while keeping `handoff verify` backward-compatible with legacy handoffs.
+
+### Known Limitations
+
+- Issue `#137`: explicit multi-module Go `[tests.scopes]` (`go -C <module> test ./...`) is now templated by `inspect --toml` and verified by E2E to sign a Stop receipt without running the root module, while automatic zero-config multi-module Go impact selection remains open for separate design/ADR.
+- Cross-worktree shared immutable CAS (PR-5 / Direction D) remains gated on empirical PR-4 drift data collected across real multi-session and linked-worktree runs.
+
+### Rollback Procedure
+
+1. **Artifact:** downgrade to `v5.3.0` from GitHub Releases (`dfs-cli-windows-amd64.exe` / `dfs-cli-linux-amd64` with `SHA256SUMS`).
+2. **Data:** `dfs-cli-events.jsonl` schema and bounds are unchanged; `v5.3.0` safely reads `.dfs/handoff.md` files containing `updated_at`.
+3. **Schema:** `dfs-state.json` remains `schema_version: "1"` unchanged; `dfs-impact-baseline.json` env policy domain remains `v3`.
+4. **Config / Channel:** `.dfs.toml` schema is unchanged; Git hook overlay remains `dfs-overlay-hook-version: 4`.
+
 ## v5.3.0 (2026-12-29)
 
 ### Added
