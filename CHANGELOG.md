@@ -1,18 +1,32 @@
 # Changelog
 
-## [Unreleased]
+## v5.2.2 (2026-12-29)
 
 ### Fixed
 
-- **Linked-worktree overlay and forwarded hook resolution (#129):** bumped `pre-commit-overlay.sh` to `dfs-overlay-hook-version: 4` with `classifyHookTarget` storing repo-internal upstream hooks as `UPSTREAM_HOOK_REL` resolved dynamically via `git rev-parse --show-toplevel` (external hooks remain absolute); updated all 7 forwarded hooks in `mirrorExtraHooks()` to resolve `REPO_TOP` at runtime; switched `applyGitConfig()` to `git.GitPath` for `info/exclude` and `info/attributes`; and added non-blocking `diagnoseOverlayHook` in `check --mode pre-commit` to log `hook_upstream_anomaly` on missing or legacy cross-worktree hooks.
-- **Deduplicated linked-worktree `receipt` identifier (#129):** `worktreeID` no longer emits `<name>/<name>` when a linked worktree's checkout directory and Git dir share the same basename (case-insensitive on Windows).
-- **Linked-worktree `info/attributes` lookup in `pre-commit` hygiene (#129):** `readAttributeLines` in `internal/check/hygiene_audit.go` now resolves `info/attributes` via `git.GitPath` instead of literal `.git/info/attributes`, preventing false `[EOL_PIN]` blocks inside secondary linked worktrees.
+- **Leak-free impact baseline fingerprint change diagnostics (#128):** added component-hash `FingerprintParts` and `DescribeFingerprintChange` across Go, Node, and Python adapters while preserving ADR-0006/0007 default full-env hashing and `schema_version: "1"` `omitempty` compatibility; fixed missing Node `CLIEventImpactFallback` parity.
+- **Linked-worktree overlay and forwarded hook resolution (#129, #130):** bumped `pre-commit-overlay.sh` to `dfs-overlay-hook-version: 4` with `classifyHookTarget` storing repo-internal upstream hooks as `UPSTREAM_HOOK_REL` resolved dynamically via `git rev-parse --show-toplevel` (external hooks remain absolute); updated all 7 forwarded hooks in `mirrorExtraHooks()` to resolve `REPO_TOP` at runtime with `-x` / `exec sh` fallback for non-executable hooks on Unix; switched `applyGitConfig()` to `git.GitPath` for `info/exclude` and `info/attributes`; and added non-blocking `diagnoseOverlayHook` in `check --mode pre-commit` to log `hook_upstream_anomaly` on missing or legacy cross-worktree hooks.
+- **Deduplicated linked-worktree `receipt` identifier (#129, #130):** `worktreeID` no longer emits `<name>/<name>` when a linked worktree's checkout directory and Git dir share the same basename (case-insensitive on Windows).
+- **Linked-worktree `info/attributes` lookup in `pre-commit` hygiene (#129, #130):** `readAttributeLines` in `internal/check/hygiene_audit.go` now resolves `info/attributes` via `git.GitPath` instead of literal `.git/info/attributes`, preventing false `[EOL_PIN]` blocks inside secondary linked worktrees.
 
 ### Changed
 
-- **Single-writer receipt provenance (`runner`, `command`, mandatory `source`, #129):** extended `dfs-state.json` (`schema_version: "1"`, `omitempty`) with `runner` and `command`, replaced legacy `recordPass()` / `recordPassWithProvenance()` with a single fail-closed `recordPassEvidence()` across all 6 receipt-issuing paths, surfaced `runner=<runner>` in `verified:` / `reused:` stdout lines, and emitted non-blocking `receipt_degraded` on `check --mode stop` when passing on a legacy receipt missing `source` or `command`.
-- **Agent-First high-SNR outputs (#129):** compacted `dfs-cli receipt` text output to 5–6 key-value lines (0 `unknown` on fresh receipts, removed duplicated disclaimers and hardcoded external product name `Flow`, collapsed terminal `CLI notices` to 1 line pointing to `dfs-cli inspect --events`); updated `receipt --markdown` to add `runner` and remove `Flow` while omitting raw argv and notices; compressed non-verbose passing Go output into a single `go: <ok>/<total> ok (<cached> cached, <ran> ran[, <no-tests> no-tests])` line; suppressed per-shard `[RUN] shard passed` spam in non-TTY `resume` pipes and capped `ShardSummary` to 5 items; and added `unmatched_diff_runner` guidance/telemetry for bare full runs whose changed files have zero language overlap with the executed runner (still fail-closed, never skipping tests).
-- **Expanded bounded local anomaly events log (`dfs-cli-events.jsonl`, #129):** raised caps from `20 / 16 KiB` to `50 / 32 KiB`, added normalized `severity` (`warn`/`error`), and added `hook_upstream_anomaly`, `receipt_degraded`, `unmatched_diff_runner`, and `output_snr_fallback`.
+- **Single-writer receipt provenance (`runner`, `command`, mandatory `source`, #129, #130):** extended `dfs-state.json` (`schema_version: "1"`, `omitempty`) with `runner` and `command`, replaced legacy `recordPass()` / `recordPassWithProvenance()` with a single fail-closed `recordPassEvidence()` across all 6 receipt-issuing paths, surfaced `runner=<runner>` in `verified:` / `reused:` stdout lines, and emitted non-blocking `receipt_degraded` on `check --mode stop` when passing on a legacy receipt missing `source` or `command`.
+- **Agent-First high-SNR outputs (#129, #130):** compacted `dfs-cli receipt` text output to 5–6 key-value lines (0 `unknown` on fresh receipts, removed duplicated disclaimers and hardcoded external product name `Flow`, collapsed terminal `CLI notices` to 1 line pointing to `dfs-cli inspect --events`); updated `receipt --markdown` to add `runner` and remove `Flow` while omitting raw argv and notices; compressed non-verbose passing Go output into a single `go: <ok>/<total> ok (<cached> cached, <ran> ran[, <no-tests> no-tests])` line; suppressed per-shard `[RUN] shard passed` spam in non-TTY `resume` pipes and capped `ShardSummary` to 5 items; and added `unmatched_diff_runner` guidance/telemetry for bare full runs whose changed files have zero language overlap with the executed runner (still fail-closed, never skipping tests).
+- **Expanded bounded local anomaly events log (`dfs-cli-events.jsonl`, #129, #130):** raised caps from `20 / 16 KiB` to `50 / 32 KiB`, added normalized `severity` (`warn`/`error`), and added `hook_upstream_anomaly`, `receipt_degraded`, `unmatched_diff_runner`, and `output_snr_fallback`.
+
+### Known Limitations
+
+- Zero-config polyglot repositories remain fail-closed: `dfs-cli` does not auto-skip Go tests when `.dfs.toml` is absent (it reports `runner=go`, logs `unmatched_diff_runner`, and emits a 1-line `[NOTE]` pointing to `dfs-cli inspect --toml` or `[tests.impact]` / `[tests.scopes]`).
+- Upstream `pre-commit` hooks cannot sign or bypass `dfs-cli` Stop receipts.
+- Automatic Node monorepo `workspaces` impact selection remains deferred per `docs/specs/2026-12-26-node-monorepo-workspaces-research.md`.
+
+### Rollback Procedure
+
+1. **Artifact:** downgrade to `v5.2.1` from GitHub Releases (`dfs-cli-windows-amd64.exe` / `dfs-cli-linux-amd64` with `SHA256SUMS`).
+2. **Data:** `dfs-cli-events.jsonl` remains forward- and backward-compatible (`severity` is optional; older binaries ignore extra JSONL entries or unknown event kinds safely).
+3. **Schema:** `dfs-state.json` remains `schema_version: "1"` with `omitempty` extensions (`runner`, `command`); `v5.2.1` ignores unknown JSON fields cleanly.
+4. **Config / Channel:** `.dfs.toml` schema is unchanged; if rolling back after running `v5.2.2`'s `dfs-cli install`, re-run `v5.2.1`'s `dfs-cli install` to restore `dfs-overlay-hook-version: 3` hooks.
 
 ## v5.2.1 (2026-12-26)
 
