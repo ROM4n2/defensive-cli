@@ -72,6 +72,9 @@ func mixedOrNestedItems(input AdmissionInput) []string {
 		add(marker)
 	}
 	for _, cand := range input.Nested {
+		if cand.RuntimeOnly {
+			continue
+		}
 		if hasRootGo && strings.EqualFold(cand.Engine, "go") {
 			continue
 		}
@@ -101,11 +104,23 @@ func isMixedOrNestedBlock(input AdmissionInput) ([]string, bool) {
 		return items, true
 	}
 	for _, cand := range input.Nested {
+		if cand.RuntimeOnly {
+			continue
+		}
 		if !hasRootGo || !strings.EqualFold(cand.Engine, "go") {
 			return items, true
 		}
 	}
 	return nil, false
+}
+
+func hasBlockingNested(nested []DiscoveryCandidate) bool {
+	for _, cand := range nested {
+		if !cand.RuntimeOnly {
+			return true
+		}
+	}
+	return false
 }
 
 // EvaluateAutoAdmission decides whether a bare run should block on mixed/nested
@@ -140,7 +155,7 @@ func EvaluateAutoAdmission(input AdmissionInput) AdmissionDecision {
 	if input.FastCommandSet || input.ReuseFull || input.Resume || input.ScopesEnabled {
 		return AdmissionDecision{Verdict: AdmissionFullOnly, AutoMode: false, Reviewed: false}
 	}
-	if len(input.RootEngines) != 1 || len(input.ForeignMarkers) > 0 || len(input.Nested) > 0 {
+	if len(input.RootEngines) != 1 || len(input.ForeignMarkers) > 0 || hasBlockingNested(input.Nested) {
 		return AdmissionDecision{Verdict: AdmissionFullOnly, AutoMode: false, Reviewed: false}
 	}
 

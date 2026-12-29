@@ -165,6 +165,9 @@ func runCIStep(name, root string, cfg config.Config, options Options) ([]Event, 
 		if fatal != nil {
 			return append(stepEvents, errorEvents(fatal.Error(), fixInputAction)...), true
 		}
+		if options.Only == "" && options.StructureBase == nil && !failed && len(stepEvents) == 1 && stepEvents[0].Kind == EventSkip {
+			stepEvents = nil
+		}
 		events := stepEvents
 		if failed {
 			events = append(events, Event{Kind: EventFail, Text: "step: structure"})

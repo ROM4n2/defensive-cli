@@ -58,6 +58,9 @@ func inspectCommand(explicitCwd string, args []string, stdout, stderr io.Writer)
 		result = run.Inspect(run.Options{ExplicitCwd: explicitCwd})
 	}
 	if result.ExitCode != 0 || (toml && result.TOML == "") {
+		if toml && result.Template != "" {
+			_, _ = io.WriteString(stdout, result.Template)
+		}
 		output.Block(stderr, result.Reason, result.Action)
 		return 1
 	}

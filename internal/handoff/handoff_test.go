@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func initRepo(t *testing.T) string {
@@ -70,11 +71,17 @@ func TestRotateScaffoldsHeaderAndSecondRotatePreservesPrevious(t *testing.T) {
 	ignoreDFS(t, repo)
 	sha := runGit(t, repo, "rev-parse", "HEAD")
 
+	fixedTime := time.Date(2026, 12, 29, 21, 45, 0, 0, time.FixedZone("CST", 8*3600))
+	prevNow := nowTime
+	nowTime = func() time.Time { return fixedTime }
+	t.Cleanup(func() { nowTime = prevNow })
+
 	first := Rotate(Options{ExplicitCwd: repo, Target: "."})
 	if first.ExitCode != 0 {
 		t.Fatalf("first rotate = %+v", first)
 	}
-	if first.HeadSHA != sha || first.Branch != "main" || first.Rotated || first.PrevPath != nil {
+	wantUpdatedAt := fixedTime.Format(time.RFC3339)
+	if first.HeadSHA != sha || first.Branch != "main" || first.UpdatedAt != wantUpdatedAt || first.Rotated || first.PrevPath != nil {
 		t.Fatalf("first rotate fields = %+v", first)
 	}
 	handoffPath := filepath.Join(repo, filepath.FromSlash(HandoffRel))
@@ -82,7 +89,7 @@ func TestRotateScaffoldsHeaderAndSecondRotatePreservesPrevious(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantHeader := "---\nhead_sha: " + sha + "\nbranch: main\n---\n"
+	wantHeader := "---\nhead_sha: " + sha + "\nbranch: main\nupdated_at: " + wantUpdatedAt + "\n---\n"
 	if string(header) != wantHeader {
 		t.Fatalf("header = %q", header)
 	}

@@ -237,3 +237,35 @@ func TestCIJobs1AndJobs2IdenticalOnRealRepos(t *testing.T) {
 		t.Fatalf("public CI() does not match parallel jobs=2 result:\njobs2=%s\nCI()=%s", b2, b3)
 	}
 }
+
+func TestCIFullOmitsNoPythonStructureSkip(t *testing.T) {
+	repo := initCheckRepo(t, "")
+	writeRepoFile(t, repo, "go.mod", "module example.com/purego\n")
+	writeRepoFile(t, repo, "main.go", "package main\nfunc main() {}\n")
+	w1CheckGit(t, repo, "add", ".")
+	w1CheckGit(t, repo, "commit", "-qm", "pure go repo")
+
+	full := CI(Options{ExplicitCwd: repo})
+	if full.ExitCode != 0 {
+		t.Fatalf("expected full CI clean: %+v", full)
+	}
+	for _, ev := range full.Events {
+		if ev.Kind == EventSkip && ev.Text == "structure: no Python modules found; native project tools must take over." {
+			t.Fatalf("full CI should omit irrelevant Python skip: %+v", full.Events)
+		}
+	}
+
+	only := CI(Options{ExplicitCwd: repo, Only: "structure"})
+	if only.ExitCode != 0 {
+		t.Fatalf("expected --only structure clean: %+v", only)
+	}
+	foundSkip := false
+	for _, ev := range only.Events {
+		if ev.Kind == EventSkip && ev.Text == "structure: no Python modules found; native project tools must take over." {
+			foundSkip = true
+		}
+	}
+	if !foundSkip {
+		t.Fatalf("explicit --only structure must keep [SKIP] line: %+v", only.Events)
+	}
+}

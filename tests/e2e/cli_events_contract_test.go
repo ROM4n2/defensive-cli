@@ -63,4 +63,25 @@ func TestCLIEventsEndToEndContract(t *testing.T) {
 	requireContains(t, termAfterCorrupt.Stdout, "CLI notices", "receipt tolerates corrupt JSONL")
 	inspectAfterCorrupt := runCLI(t, repoImpact, 0, []string{"inspect", "--events"})
 	requireContains(t, inspectAfterCorrupt.Stdout, "impact_fallback", "inspect --events skips corrupt JSONL")
+
+	// 4. Old-version and expired (>7d) events stay in inspect --events but do
+	//    not clutter `dfs-cli receipt` CLI notices.
+	repoOld := initRepo(t, t.TempDir())
+	writeFile(t, filepath.Join(repoOld, "go.mod"), "module example.com/e2eold\n\ngo 1.26\n")
+	writeFile(t, filepath.Join(repoOld, "ok_test.go"), "package e2eold\nimport \"testing\"\nfunc TestOK(t *testing.T) {}\n")
+	runGit(t, repoOld, "add", "-A")
+	runGit(t, repoOld, "commit", "-m", "feat: init")
+	oldEventsPath := filepath.Join(repoOld, ".git", "dfs-cli-events.jsonl")
+	oldLines := strings.Join([]string{
+		`{"timestamp":"2026-12-29T00:00:00Z","kind":"heartbeat_stalled","command":"run","version":"5.1.0","detail":"stale version"}`,
+		`{"timestamp":"2020-01-01T00:00:00Z","kind":"slow_check","command":"check","version":"","detail":"expired timestamp"}`,
+	}, "\n") + "\n"
+	writeFile(t, oldEventsPath, oldLines)
+	oldReceipt := runCLI(t, repoOld, 0, []string{"receipt"})
+	if strings.Contains(oldReceipt.Stdout, "CLI notices") {
+		t.Fatalf("expected stale/expired events omitted from receipt CLI notices:\n%s", oldReceipt.Stdout)
+	}
+	oldInspect := runCLI(t, repoOld, 0, []string{"inspect", "--events"})
+	requireContains(t, oldInspect.Stdout, "heartbeat_stalled", "inspect --events retains full history")
+	requireContains(t, oldInspect.Stdout, "slow_check", "inspect --events retains expired history")
 }
