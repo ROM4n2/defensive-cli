@@ -51,12 +51,15 @@ func runScoped(ctx context.Context, options Options, root string, cfg config.Con
 		return Result{}, false, ""
 	}
 	if options.scopeRecovery {
+		options.stats.setFallback("previous ordinary attempt failed or was interrupted; full verification required before scoped selection")
 		return Result{}, false, "previous ordinary attempt failed or was interrupted; full verification required before scoped selection"
 	}
 	if options.Fresh {
+		options.stats.setFallback("fresh run bypasses scoped selection")
 		return Result{}, false, "fresh run bypasses scoped selection"
 	}
 	if reuse.DisabledByCI(os.Environ()) {
+		options.stats.setFallback("CI environment disables scoped selection")
 		return Result{}, false, "CI environment disables scoped selection"
 	}
 	gitDir, ok := git.Dir(root)
@@ -64,16 +67,19 @@ func runScoped(ctx context.Context, options Options, root string, cfg config.Con
 		return Result{}, false, "cannot resolve the git directory for the scoped baseline"
 	}
 	if storage.ScopeBaselineInvalidated(gitDir) {
+		options.stats.setFallback("previous ordinary attempt failed or was interrupted; full verification required before scoped selection")
 		return Result{}, false, "previous ordinary attempt failed or was interrupted; full verification required before scoped selection"
 	}
 	previous := storage.Load(storage.StatePath(gitDir))
 	if reason := scopeBaselineReason(previous); reason != "" {
+		options.stats.setFallback(reason)
 		return Result{}, false, reason
 	}
 	paths, ok := git.DiffTreePaths(root, previous.TreeHash, initialTree)
 	if !ok {
 		return Result{}, false, "cannot diff the previous receipt tree against the worktree"
 	}
+	selectStart := time.Now()
 	decision := testplan.SelectScopes(testplan.ScopeInput{
 		Configured:   true,
 		AllowNoTests: cfg.Scopes.AllowNoTests,
@@ -83,12 +89,19 @@ func runScoped(ctx context.Context, options Options, root string, cfg config.Con
 		Changes:      paths,
 		ChangeOK:     true,
 	})
+	options.stats.addSelect(selectStart)
 	if !decision.Active || decision.Fallback {
 		reason := decision.FallbackReason
 		if reason == "" {
 			reason = "scoped selection is inactive"
 		}
+		options.stats.setFallback(reason)
 		return Result{}, false, reason
+	}
+	if decision.NoTestsAllowed || len(decision.Required) == 0 {
+		options.stats.setStrategy(storage.RunStrategyScopedNoTests)
+	} else {
+		options.stats.setStrategy(storage.RunStrategyScopedExecuted)
 	}
 
 	invocations := make([]invocation, 0, len(decision.Required))
@@ -127,7 +140,7 @@ func runScoped(ctx context.Context, options Options, root string, cfg config.Con
 		}
 	}
 
-	finalTree, ok := git.WorktreeTreeHash(root)
+	finalTree, ok := timedWorktreeTreeHash(options.stats, root)
 	if !ok {
 		return blockedWithTail(
 			combined,
@@ -151,6 +164,8 @@ func runScoped(ctx context.Context, options Options, root string, cfg config.Con
 			runner = runnerNameFor(engine.For(invocations[0].Argv))
 			cmd = invocations[0].Argv
 		}
+		options.stats.setRunner(runner)
+		options.stats.setUnits(len(invocations), len(invocations), 0, len(cfg.Scopes.Rules))
 		if _, failure := recordPassEvidence(root, combined, receipt.PassEvidence{
 			TreeHash:   initialTree,
 			Target:     target,

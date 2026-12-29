@@ -43,6 +43,7 @@ func saveNodeImpactBaselineAfterFull(ctx context.Context, root, gitDir, tree, fi
 
 func runNodeFullWithBaseline(ctx context.Context, root, gitDir string, cfg config.Config, plan testplan.Plan, initialTree, fingerprint string, fpParts reuse.FingerprintParts, adapter string, runner []string, fallbackReason string, saveBaseline bool, timeout time.Duration, deadline time.Time, invocations []invocation, options Options) Result {
 	if (cfg.Impact.IsReviewed() || options.autoMode()) && fallbackReason != "" {
+		options.stats.setFallback(fallbackReason)
 		recordRunEvent(gitDir, storage.CLIEventImpactFallback, options.Version, fallbackReason)
 	}
 	results, failure := executeInvocations(ctx, root, invocations, timeout, deadline, options)
@@ -67,7 +68,7 @@ func runNodeFullWithBaseline(ctx context.Context, root, gitDir string, cfg confi
 		res.ImpactFallback = fallbackReason != ""
 		return appendCacheInvalidationErr(res, err)
 	}
-	finalTree, ok := git.WorktreeTreeHash(root)
+	finalTree, ok := timedWorktreeTreeHash(options.stats, root)
 	if !ok {
 		return blockedWithTail(combined, "run: cannot compute the worktree tree hash.", "check that `git add -A` / `git write-tree` work in this repo.")
 	}
@@ -147,7 +148,9 @@ func runNodeImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 		}
 		return Result{}, false
 	}
+	probeStart := time.Now()
 	fingerprint, fpParts, fpOK := nodeImpactFingerprint(ctx, root, initialTree, adapter, runnerVersion, cfg, plan.Argv, deadline)
+	options.stats.addProbe(probeStart)
 	if ctx.Err() != nil {
 		return contextInterruptedResult(ctx, timeout), true
 	}
@@ -164,7 +167,7 @@ func runNodeImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 	// Same-tree full LRU requires no pending failed units and no active always_run targets (#116).
 	if !options.Fresh && !isCI && len(cacheState.LastFailedUnits) == 0 && (!impactActive || len(cfg.Impact.AlwaysRun) == 0) {
 		if ts, hit := reuse.LookupFullPass(cacheState, initialTree, fingerprint); hit {
-			currentTree, treeOK := git.WorktreeTreeHash(root)
+			currentTree, treeOK := timedWorktreeTreeHash(options.stats, root)
 			if !treeOK {
 				return blockedWithTail("", "run: cannot compute the worktree tree hash.", "check that `git add -A` / `git write-tree` work in this repo."), true
 			}
@@ -253,10 +256,14 @@ func runNodeImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 		}
 		changedFiles = append(changedFiles, c.Path)
 	}
+	listStart := time.Now()
 	related, relatedOK, relatedErr, canceled := runNodeListProbe(ctx, root, gitDir, runner, adapter, changedFiles, deadline)
+	options.stats.addProbe(listStart)
 	if canceled {
+		options.stats.setOutcome(storage.RunOutcomeCanceled)
 		return blocked("run: canceled; no new receipt was issued.", "re-run `dfs-cli run` when ready."), true
 	}
+	selectStart := time.Now()
 	decision := testplan.SelectNodeImpact(testplan.NodeImpactInput{
 		Adapter:          adapter,
 		Changes:          changes,
@@ -273,6 +280,7 @@ func runNodeImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 		MaxAffectedRatio: cfg.Impact.MaxAffectedRatio,
 		AutoMode:         options.autoMode(),
 	})
+	options.stats.addSelect(selectStart)
 	if decision.Fallback {
 		return runNodeFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, fingerprint, fpParts, adapter, runner, decision.FallbackReason, true, timeout, deadline, invocations, options), true
 	}
@@ -315,9 +323,11 @@ func runNodeImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 		}
 		reqTimeout = rem
 	}
-	proc, startErr := process.Run(ctx, withHeartbeat(process.Request{
+	options.stats.setStrategy(storage.RunStrategyImpactExecuted)
+	options.stats.setUnits(len(toRunIDs), len(toRunIDs), 0, decision.TotalTestable)
+	proc, startErr := timedProcessRun(ctx, options.stats, withHeartbeat(process.Request{
 		Argv: argv, Dir: root, Env: engine.SpawnEnv(root, argv, os.Environ()), Timeout: reqTimeout,
-	}, options, argv))
+	}, options, argv), false)
 	if startErr != nil {
 		invErr := persistFailureCache(gitDir, initialTree, toRunIDs)
 		return appendCacheInvalidationErr(blocked("run: could not start "+adapter+" — "+startErr.Error(), "check your local Node test runner and re-run `dfs-cli run`."), invErr), true
@@ -372,7 +382,7 @@ func runNodeImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 		passedSet[id] = true
 	}
 
-	finalTree, treeOK := git.WorktreeTreeHash(root)
+	finalTree, treeOK := timedWorktreeTreeHash(options.stats, root)
 	if !treeOK {
 		return blockedWithTail(tail, "run: cannot compute the worktree tree hash.", "check that `git add -A` / `git write-tree` work in this repo."), true
 	}

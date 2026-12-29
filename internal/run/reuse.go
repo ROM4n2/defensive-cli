@@ -46,7 +46,9 @@ func runWithLocalReuse(ctx context.Context, root string, cfg config.Config, plan
 	if !deadline.IsZero() && deadline.Before(probeEnd) {
 		probeEnd = deadline
 	}
+	probeStart := time.Now()
 	tools, ok := probeGoInputs(root, freshInvocations, probeEnd)
+	options.stats.addProbe(probeStart)
 	if !ok {
 		return Result{}, false
 	}
@@ -64,7 +66,7 @@ func runWithLocalReuse(ctx context.Context, root string, cfg config.Config, plan
 			Schema: stored.Schema, Tree: stored.Tree, Fingerprint: stored.Fingerprint, VerifiedAt: stored.VerifiedAt,
 		}
 		if timestamp, valid := reuse.LastPassTimestamp(candidate, initialTree, fingerprint); valid {
-			currentTree, treeOK := git.WorktreeTreeHash(root)
+			currentTree, treeOK := timedWorktreeTreeHash(options.stats, root)
 			if !treeOK {
 				result := blockedWithTail(
 					"", "run: cannot compute the worktree tree hash.",
@@ -113,7 +115,7 @@ func runWithLocalReuse(ctx context.Context, root string, cfg config.Config, plan
 		result := blockedWithTail(combined, reason, "fix the failure above, then re-run `dfs-cli run`.")
 		return result, true
 	}
-	finalTree, treeOK := git.WorktreeTreeHash(root)
+	finalTree, treeOK := timedWorktreeTreeHash(options.stats, root)
 	if !treeOK {
 		result := blockedWithTail(
 			combined,
@@ -146,7 +148,9 @@ func runWithLocalReuse(ctx context.Context, root string, cfg config.Config, plan
 		if !deadline.IsZero() && deadline.Before(postEnd) {
 			postEnd = deadline
 		}
+		postStart := time.Now()
 		postTools, postOK := probeGoInputs(root, freshInvocations, postEnd)
+		options.stats.addProbe(postStart)
 		if postOK && reuse.Fingerprint(candidates, postTools, os.Environ()) == fingerprint {
 			_ = storage.SaveLastPass(cachePath, storage.LastPassRecord{
 				Schema: reuse.LastPassSchema, Tree: initialTree, Fingerprint: fingerprint, VerifiedAt: record.VerifiedAt,
