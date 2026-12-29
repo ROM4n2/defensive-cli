@@ -59,7 +59,7 @@ func runFullWithImpactBaseline(ctx context.Context, root, gitDir string, cfg con
 		res.ImpactFallback = fallbackReason != ""
 		return appendCacheInvalidationErr(res, err)
 	}
-	finalTree, ok := timedWorktreeTreeHash(options.stats, root)
+	finalTree, ok := timedWorktreeTreeHashWithSession(options.stats, root, options.snapshot)
 	if !ok {
 		return blockedWithTail(combined, "run: cannot compute the worktree tree hash.",
 			"check that `git add -A` / `git write-tree` work in this repo.")
@@ -68,7 +68,7 @@ func runFullWithImpactBaseline(ctx context.Context, root, gitDir string, cfg con
 		return changedTreeResult(combined, "run: worktree changed while tests were running; no new receipt was issued.",
 			"stop concurrent edits or tracked output writes, then re-run `dfs-cli run`.")
 	}
-	record, recFail := recordPassEvidence(root, combined, receipt.PassEvidence{
+	record, recFail := recordPassEvidenceWithGitDir(gitDir, root, combined, receipt.PassEvidence{
 		TreeHash:     initialTree,
 		Target:       "all",
 		VerifiedAt:   nowUTC(),
@@ -122,7 +122,7 @@ func runWithImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 	case "go":
 		if !isRegularFile(root, "go.mod") || !engine.IsGoTest(plan.Argv) {
 			if cfg.Impact.Enabled {
-				if gitDir, ok := git.Dir(root); ok {
+				if gitDir, ok := options.resolvedGitDir(root); ok {
 					return runFullWithImpactBaseline(ctx, root, gitDir, cfg, plan, initialTree, "", reuse.FingerprintParts{}, `configured adapter "go" requires go.mod and a go test command`, false, timeout, deadline, invocations, options), true
 				}
 			}
@@ -132,7 +132,7 @@ func runWithImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 		// "", "auto": require an unambiguous single-project root (ADR-0007).
 		if facts, err := config.InspectRoot(root); err == nil && len(facts.Projects) > 1 {
 			if cfg.Impact.Enabled {
-				if gitDir, ok := git.Dir(root); ok {
+				if gitDir, ok := options.resolvedGitDir(root); ok {
 					return runFullWithImpactBaseline(ctx, root, gitDir, cfg, plan, initialTree, "", reuse.FingerprintParts{}, "mixed repository requires full suite", false, timeout, deadline, invocations, options), true
 				}
 			}
@@ -148,7 +148,7 @@ func runWithImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 	if !isRegularFile(root, "go.mod") || !engine.IsGoTest(plan.Argv) {
 		return Result{}, false
 	}
-	gitDir, ok := git.Dir(root)
+	gitDir, ok := options.resolvedGitDir(root)
 	if !ok {
 		return Result{}, false
 	}
@@ -167,7 +167,7 @@ func runWithImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 	}
 	freshInvocations := uncachedImpactInvocations(invocations)
 	probeStart := time.Now()
-	fingerprint, fpParts, fpOK := impactFingerprint(root, cfg, freshInvocations, deadline)
+	fingerprint, fpParts, fpOK := impactFingerprintWithSession(root, cfg, freshInvocations, deadline, options.snapshot)
 	options.stats.addProbe(probeStart)
 	if !fpOK {
 		if options.autoMode() && !cfg.Cache.Configured {
@@ -186,7 +186,7 @@ func runWithImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 	if !options.Fresh && !isCI && len(cacheState.LastFailedUnits) == 0 &&
 		(!impactActive || len(cfg.Impact.AlwaysRun) == 0) {
 		if ts, hit := reuse.LookupFullPass(cacheState, initialTree, fingerprint); hit {
-			currentTree, treeOK := timedWorktreeTreeHash(options.stats, root)
+			currentTree, treeOK := timedWorktreeTreeHashWithSession(options.stats, root, options.snapshot)
 			if !treeOK {
 				return blockedWithTail("", "run: cannot compute the worktree tree hash.",
 					"check that `git add -A` / `git write-tree` work in this repo."), true
@@ -194,7 +194,7 @@ func runWithImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 			if currentTree == initialTree {
 				reuse.UpsertFullPass(&cacheState, initialTree, fingerprint, ts, maxFullEntriesForConfig(cfg))
 				_ = storage.SaveUnitCache(storage.UnitCachePath(gitDir), reuseToStorageUnitCache(cacheState))
-				if _, failure := recordPassEvidence(root, "", receipt.PassEvidence{
+				if _, failure := recordPassEvidenceWithGitDir(gitDir, root, "", receipt.PassEvidence{
 					TreeHash:     initialTree,
 					Target:       "all",
 					VerifiedAt:   ts,
@@ -340,12 +340,12 @@ func runWithImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 	}
 
 	if len(toRun) == 0 {
-		finalTree, treeOK := timedWorktreeTreeHash(options.stats, root)
+		finalTree, treeOK := timedWorktreeTreeHashWithSession(options.stats, root, options.snapshot)
 		if !treeOK || finalTree != initialTree {
 			return changedTreeResult("", "run: worktree changed during cache check; no new receipt was issued.",
 				"stop concurrent edits, then re-run `dfs-cli run`."), true
 		}
-		if _, failure := recordPassEvidence(root, "", receipt.PassEvidence{
+		if _, failure := recordPassEvidenceWithGitDir(gitDir, root, "", receipt.PassEvidence{
 			TreeHash:      initialTree,
 			Target:        scopeLabel,
 			VerifiedAt:    nowUTC(),
@@ -447,7 +447,7 @@ func runWithImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 			}
 		}
 	}
-	finalTree, treeOK := timedWorktreeTreeHash(options.stats, root)
+	finalTree, treeOK := timedWorktreeTreeHashWithSession(options.stats, root, options.snapshot)
 	if !treeOK {
 		return blockedWithTail(tail, "run: cannot compute the worktree tree hash.",
 			"check that `git add -A` / `git write-tree` work in this repo."), true
@@ -461,7 +461,7 @@ func runWithImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 	if len(reusedIDs) > 0 {
 		source = receipt.ProvenanceMixed
 	}
-	if _, failure := recordPassEvidence(root, tail, receipt.PassEvidence{
+	if _, failure := recordPassEvidenceWithGitDir(gitDir, root, tail, receipt.PassEvidence{
 		TreeHash:      initialTree,
 		Target:        scopeLabel,
 		VerifiedAt:    verifiedAt,

@@ -40,6 +40,8 @@ type Options struct {
 	scopeRecovery        bool
 	scopeRecoveryGoFlags *string
 	stats                *runStatsCollector
+	repoCtx              git.RepoContext
+	snapshot             *git.WorktreeSnapshotSession
 }
 
 type Kind int
@@ -141,8 +143,11 @@ type invocation struct {
 }
 
 func Run(options Options) (out Result) {
-	root := resolveRoot(options.ExplicitCwd)
+	repoCtx := git.ResolveRepoContext(options.ExplicitCwd)
+	root := repoCtx.Root
+	options.repoCtx = repoCtx
 	stats := newRunStatsCollector()
+	stats.setGitDir(repoCtx.GitDir)
 	options.stats = stats
 	defer func() { stats.finish(root, &out) }()
 	cfg, err := config.Load(root)
@@ -295,15 +300,19 @@ func Run(options Options) (out Result) {
 		invocations = []invocation{{Argv: plan.Argv}}
 	}
 
-	gitDir, lock, failure := lockRunReceipt(root, targeted)
+	gitDir, lock, failure := lockRunReceiptWithGitDir(root, repoCtx.GitDir, targeted)
 	if failure != nil {
 		return *failure
 	}
 	defer lock.Close()
+	options.repoCtx.GitDir = gitDir
+	snapshot := git.NewWorktreeSnapshotSessionWithGitDir(root, gitDir)
+	defer snapshot.Close()
+	options.snapshot = snapshot
 	stats.setGitDir(gitDir)
 	stats.setRunner(runnerNameFor(engineName))
 	defer func() { stats.finish(root, &out) }()
-	initialTree, ok := timedWorktreeTreeHash(stats, root)
+	initialTree, ok := timedWorktreeTreeHashWithSession(stats, root, snapshot)
 	if !ok {
 		return blocked(
 			"run: cannot compute the worktree tree hash.",
@@ -386,7 +395,7 @@ func Run(options Options) (out Result) {
 		)
 	}
 
-	finalTree, ok := timedWorktreeTreeHash(stats, root)
+	finalTree, ok := timedWorktreeTreeHashWithSession(stats, root, snapshot)
 	if !ok {
 		return blockedWithTail(
 			combined,
@@ -415,7 +424,7 @@ func Run(options Options) (out Result) {
 			accepted = receipt.AcceptanceKey(initialTree, plan.Argv)
 		}
 		runner := runnerNameFor(engineName)
-		if _, failure := recordPassEvidence(root, combined, receipt.PassEvidence{
+		if _, failure := recordPassEvidenceWithGitDir(gitDir, root, combined, receipt.PassEvidence{
 			TreeHash:    initialTree,
 			Target:      target,
 			VerifiedAt:  nowUTC(),

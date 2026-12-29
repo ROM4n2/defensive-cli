@@ -69,7 +69,7 @@ func runPythonFullWithBaseline(ctx context.Context, root, gitDir string, cfg con
 		res.ImpactFallback = fallbackReason != ""
 		return appendCacheInvalidationErr(res, err)
 	}
-	finalTree, ok := timedWorktreeTreeHash(options.stats, root)
+	finalTree, ok := timedWorktreeTreeHashWithSession(options.stats, root, options.snapshot)
 	if !ok {
 		return blockedWithTail(combined, "run: cannot compute the worktree tree hash.", "check that `git add -A` / `git write-tree` work in this repo.")
 	}
@@ -77,7 +77,7 @@ func runPythonFullWithBaseline(ctx context.Context, root, gitDir string, cfg con
 		return changedTreeResult(combined, "run: worktree changed while tests were running; no new receipt was issued.",
 			"stop concurrent edits or tracked output writes, then re-run `dfs-cli run`.")
 	}
-	record, recFail := recordPassEvidence(root, combined, receipt.PassEvidence{
+	record, recFail := recordPassEvidenceWithGitDir(gitDir, root, combined, receipt.PassEvidence{
 		TreeHash:     initialTree,
 		Target:       "all",
 		VerifiedAt:   nowUTC(),
@@ -118,7 +118,7 @@ func runPythonImpactAndCache(ctx context.Context, root string, cfg config.Config
 	if ctx.Err() != nil {
 		return contextInterruptedResult(ctx, timeout), true
 	}
-	gitDir, ok := git.Dir(root)
+	gitDir, ok := options.resolvedGitDir(root)
 	if !ok {
 		return Result{}, false
 	}
@@ -161,14 +161,14 @@ func runPythonImpactAndCache(ctx context.Context, root string, cfg config.Config
 	// 1. Multi-entry full-suite LRU hit (requires no pending failures or always_run, #116).
 	if !options.Fresh && !isCI && len(cacheState.LastFailedUnits) == 0 && (!impactActive || len(cfg.Impact.AlwaysRun) == 0) {
 		if ts, hit := reuse.LookupFullPass(cacheState, initialTree, fingerprint); hit {
-			currentTree, treeOK := timedWorktreeTreeHash(options.stats, root)
+			currentTree, treeOK := timedWorktreeTreeHashWithSession(options.stats, root, options.snapshot)
 			if !treeOK {
 				return blockedWithTail("", "run: cannot compute the worktree tree hash.", "check that `git add -A` / `git write-tree` work in this repo."), true
 			}
 			if currentTree == initialTree {
 				reuse.UpsertFullPass(&cacheState, initialTree, fingerprint, ts, maxFullEntriesForConfig(cfg))
 				_ = storage.SaveUnitCache(storage.UnitCachePath(gitDir), reuseToStorageUnitCache(cacheState))
-				if _, failure := recordPassEvidence(root, "", receipt.PassEvidence{
+				if _, failure := recordPassEvidenceWithGitDir(gitDir, root, "", receipt.PassEvidence{
 					TreeHash:     initialTree,
 					Target:       "all",
 					VerifiedAt:   ts,
@@ -298,7 +298,7 @@ func runPythonImpactAndCache(ctx context.Context, root string, cfg config.Config
 	scopeLabel := fmt.Sprintf("impact:%d/%d", len(decision.Units), decision.TotalTestable)
 	if len(toRunUnits) == 0 {
 		options.stats.setStrategy(storage.RunStrategyImpactReused)
-		finalTree, treeOK := timedWorktreeTreeHash(options.stats, root)
+		finalTree, treeOK := timedWorktreeTreeHashWithSession(options.stats, root, options.snapshot)
 		if !treeOK {
 			return blockedWithTail("", "run: cannot compute the worktree tree hash.", "check that `git add -A` / `git write-tree` work in this repo."), true
 		}
@@ -313,7 +313,7 @@ func runPythonImpactAndCache(ctx context.Context, root string, cfg config.Config
 			Units:    reusedIDs,
 			Triggers: decision.MatchedTriggers,
 		}
-		if _, failure := recordPassEvidence(root, "", receipt.PassEvidence{
+		if _, failure := recordPassEvidenceWithGitDir(gitDir, root, "", receipt.PassEvidence{
 			TreeHash:      initialTree,
 			Target:        scopeLabel,
 			VerifiedAt:    nowUTC(),
@@ -427,7 +427,7 @@ func runPythonImpactAndCache(ctx context.Context, root string, cfg config.Config
 		passedSet[id] = true
 	}
 
-	finalTree, treeOK := timedWorktreeTreeHash(options.stats, root)
+	finalTree, treeOK := timedWorktreeTreeHashWithSession(options.stats, root, options.snapshot)
 	if !treeOK {
 		return blockedWithTail(tail, "run: cannot compute the worktree tree hash.", "check that `git add -A` / `git write-tree` work in this repo."), true
 	}
@@ -449,7 +449,7 @@ func runPythonImpactAndCache(ctx context.Context, root string, cfg config.Config
 		Triggers: decision.MatchedTriggers,
 	}
 	verifiedAt := nowUTC()
-	if _, failure := recordPassEvidence(root, tail, receipt.PassEvidence{
+	if _, failure := recordPassEvidenceWithGitDir(gitDir, root, tail, receipt.PassEvidence{
 		TreeHash:      initialTree,
 		Target:        scopeLabel,
 		VerifiedAt:    verifiedAt,
