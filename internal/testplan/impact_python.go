@@ -41,6 +41,7 @@ type PythonImpactInput struct {
 	AlwaysRun        []string
 	LastFailedUnits  []string
 	MaxAffectedRatio float64
+	AutoMode         bool
 	Matcher          PathMatcher
 }
 
@@ -148,6 +149,7 @@ func SelectPythonImpact(input PythonImpactInput) ImpactDecision {
 	addGraph(input.NewGraph)
 
 	seedModules := make([]string, 0)
+	hasProdChange := false
 	selected := make(map[string]*SelectedUnit)
 	matchedTriggers := make(map[string]bool)
 
@@ -212,6 +214,8 @@ func SelectPythonImpact(input PythonImpactInput) ImpactDecision {
 
 		if knownTests[norm] {
 			upsertPythonUnit(selected, norm, "changed", true, false)
+		} else if !isPythonTestFile(norm) && !isPythonConftest(norm) {
+			hasProdChange = true
 		}
 		newNode, inNew := input.NewGraph.Nodes[norm]
 		oldNode, inOld := input.OldGraph.Nodes[norm]
@@ -276,6 +280,10 @@ func SelectPythonImpact(input PythonImpactInput) ImpactDecision {
 			return impactFallback(fmt.Sprintf("last failed unit %q no longer exists", raw))
 		}
 		upsertPythonUnit(selected, norm, "last_failed", false, false)
+	}
+
+	if input.AutoMode && hasProdChange {
+		addPythonAutoSuspectUnits(selected, input.OldGraph, input.NewGraph)
 	}
 
 	if len(selected) == 0 {

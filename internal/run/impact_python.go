@@ -39,7 +39,7 @@ func savePythonImpactBaselineAfterFull(ctx context.Context, root, gitDir, tree, 
 }
 
 func runPythonFullWithBaseline(ctx context.Context, root, gitDir string, cfg config.Config, plan testplan.Plan, initialTree, fingerprint string, fpParts reuse.FingerprintParts, fallbackReason string, saveBaseline bool, timeout time.Duration, deadline time.Time, invocations []invocation, options Options) Result {
-	if cfg.Impact.Enabled && fallbackReason != "" {
+	if (cfg.Impact.IsReviewed() || options.autoMode()) && fallbackReason != "" {
 		recordRunEvent(gitDir, storage.CLIEventImpactFallback, options.Version, fallbackReason)
 	}
 	results, failure := executeInvocations(ctx, root, invocations, timeout, deadline, options)
@@ -88,9 +88,16 @@ func runPythonFullWithBaseline(ctx context.Context, root, gitDir string, cfg con
 	if recFail != nil {
 		return *recFail
 	}
+	if fingerprint == "" && saveBaseline && options.autoMode() {
+		if fp, parts, fpOK := pythonImpactFingerprint(ctx, root, initialTree, cfg, plan.Argv, deadline); fpOK {
+			fingerprint, fpParts = fp, parts
+		}
+	}
 	if fingerprint != "" {
 		savePythonImpactBaselineAfterFull(ctx, root, gitDir, initialTree, fingerprint, fpParts, record.VerifiedAt, options.Version, maxFullEntriesForConfig(cfg), saveBaseline)
 	}
+	recordOutputSNRFallback(root, options.Version, "pytest", combined)
+	diagNote := checkUnmatchedDiffRunner(root, options.Version, "pytest", options.worktreeChanges)
 	return Result{
 		ExitCode:       0,
 		Kind:           KindVerified,
@@ -98,6 +105,7 @@ func runPythonFullWithBaseline(ctx context.Context, root, gitDir string, cfg con
 		Scope:          "all",
 		TreeHash:       initialTree,
 		Notice:         fallbackReason,
+		DiagNote:       diagNote,
 		ImpactFallback: fallbackReason != "",
 		Source:         receipt.ProvenanceExecuted,
 		Runner:         "pytest",
@@ -107,7 +115,7 @@ func runPythonFullWithBaseline(ctx context.Context, root, gitDir string, cfg con
 
 func runPythonImpactAndCache(ctx context.Context, root string, cfg config.Config, plan testplan.Plan, initialTree string, timeout time.Duration, deadline time.Time, invocations []invocation, options Options) (Result, bool) {
 	if ctx.Err() != nil {
-		return blocked("run: canceled; no new receipt was issued.", "re-run `dfs-cli run` when ready."), true
+		return contextInterruptedResult(ctx, timeout), true
 	}
 	gitDir, ok := git.Dir(root)
 	if !ok {
@@ -125,23 +133,30 @@ func runPythonImpactAndCache(ctx context.Context, root string, cfg config.Config
 	}
 	// Check canonical command eligibility BEFORE cache lookup or writing FullEntries.
 	if eligible, reason := engine.PythonCommandAllowlisted(plan.Argv); !eligible {
+		if options.autoMode() && !cfg.Cache.Configured {
+			return Result{}, false
+		}
 		return runPythonFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, "", reuse.FingerprintParts{}, reason, false, timeout, deadline, invocations, options), true
+	}
+	if isColdAutoState(gitDir, options) && !options.Fresh {
+		return runPythonFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, "", reuse.FingerprintParts{}, "", true, timeout, deadline, invocations, options), true
 	}
 	fingerprint, fpParts, fpOK := pythonImpactFingerprint(ctx, root, initialTree, cfg, plan.Argv, deadline)
 	if ctx.Err() != nil {
-		return blocked("run: canceled; no new receipt was issued.", "re-run `dfs-cli run` when ready."), true
+		return contextInterruptedResult(ctx, timeout), true
 	}
 	if !fpOK {
-		if cfg.Impact.Enabled {
+		if cfg.Impact.IsReviewed() {
 			return runPythonFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, "", reuse.FingerprintParts{}, "cannot probe Python/pytest toolchain inputs", false, timeout, deadline, invocations, options), true
 		}
 		return Result{}, false
 	}
 	isCI := reuse.DisabledByCI(os.Environ())
+	impactActive := cfg.Impact.IsReviewed() || options.autoMode()
 	cacheState := loadUnitCacheStateWithTelemetry(gitDir, options.Version)
 
 	// 1. Multi-entry full-suite LRU hit (requires no pending failures or always_run, #116).
-	if !options.Fresh && !isCI && len(cacheState.LastFailedUnits) == 0 && (!cfg.Impact.Enabled || len(cfg.Impact.AlwaysRun) == 0) {
+	if !options.Fresh && !isCI && len(cacheState.LastFailedUnits) == 0 && (!impactActive || len(cfg.Impact.AlwaysRun) == 0) {
 		if ts, hit := reuse.LookupFullPass(cacheState, initialTree, fingerprint); hit {
 			currentTree, treeOK := git.WorktreeTreeHash(root)
 			if !treeOK {
@@ -174,7 +189,7 @@ func runPythonImpactAndCache(ctx context.Context, root string, cfg config.Config
 		}
 	}
 
-	if !cfg.Impact.Enabled {
+	if !impactActive {
 		reason := ""
 		if options.Fresh {
 			reason = "fresh run bypasses cache"
@@ -187,16 +202,23 @@ func runPythonImpactAndCache(ctx context.Context, root string, cfg config.Config
 		return runPythonFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, fingerprint, fpParts, "fresh run bypasses impact selection", true, timeout, deadline, invocations, options), true
 	}
 	if isCI {
-		return runPythonFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, fingerprint, fpParts, "CI environment disables impact selection", true, timeout, deadline, invocations, options), true
+		reason := "CI environment disables impact selection"
+		if options.autoMode() {
+			reason = ""
+		}
+		return runPythonFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, fingerprint, fpParts, reason, true, timeout, deadline, invocations, options), true
 	}
 
 	baselinePath := storage.ImpactBaselinePath(gitDir)
 	baseline, baseOK := storage.LoadImpactBaseline(baselinePath)
 	if !baseOK {
+		reason := "missing or unreadable impact baseline"
 		if isExistingRegularFile(baselinePath) {
 			recordRunEvent(gitDir, storage.CLIEventCorruptStateDiscarded, options.Version, storage.ImpactBaselineFileName+" unreadable or schema mismatch")
+		} else if options.autoMode() {
+			reason = ""
 		}
-		return runPythonFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, fingerprint, fpParts, "missing or unreadable impact baseline", true, timeout, deadline, invocations, options), true
+		return runPythonFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, fingerprint, fpParts, reason, true, timeout, deadline, invocations, options), true
 	}
 	if baseline.Adapter != "pytest" {
 		return runPythonFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, fingerprint, fpParts, "impact baseline adapter changed", true, timeout, deadline, invocations, options), true
@@ -239,6 +261,7 @@ func runPythonImpactAndCache(ctx context.Context, root string, cfg config.Config
 		AlwaysRun:        append([]string(nil), cfg.Impact.AlwaysRun...),
 		LastFailedUnits:  append([]string(nil), cacheState.LastFailedUnits...),
 		MaxAffectedRatio: cfg.Impact.MaxAffectedRatio,
+		AutoMode:         options.autoMode(),
 	})
 	if decision.Fallback {
 		return runPythonFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, fingerprint, fpParts, decision.FallbackReason, true, timeout, deadline, invocations, options), true

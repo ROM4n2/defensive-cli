@@ -40,6 +40,7 @@ env_keys = ["MY_FLAG"]
 	wantImpact := ImpactConfig{
 		Configured:       true,
 		Enabled:          true,
+		EnabledSet:       true,
 		MaxAffectedRatio: 0.6,
 		AlwaysRun:        []string{"./tests/e2e"},
 		Triggers: []ImpactTrigger{
@@ -117,8 +118,43 @@ func TestLoadRejectsInvalidImpactAndCache(t *testing.T) {
 		},
 		{
 			name:   "unknown-impact-key",
+			body:   "[tests.impact]\nbogus = \"fast\"\n",
+			needle: "unknown key(s) in [tests.impact]: bogus",
+		},
+		{
+			name:   "invalid-impact-mode",
 			body:   "[tests.impact]\nmode = \"fast\"\n",
-			needle: "unknown key(s) in [tests.impact]: mode",
+			needle: "tests.impact.mode must be one of auto, on, off",
+		},
+		{
+			name:   "empty-impact-mode",
+			body:   "[tests.impact]\nmode = \"\"\n",
+			needle: "tests.impact.mode must be one of auto, on, off",
+		},
+		{
+			name:   "impact-mode-type",
+			body:   "[tests.impact]\nmode = 123\n",
+			needle: "tests.impact.mode must be a string",
+		},
+		{
+			name:   "impact-conflict-false-on",
+			body:   "[tests.impact]\nenabled = false\nmode = \"on\"\n",
+			needle: "conflicts with",
+		},
+		{
+			name:   "impact-conflict-true-off",
+			body:   "[tests.impact]\nenabled = true\nmode = \"off\"\n",
+			needle: "conflicts with",
+		},
+		{
+			name:   "impact-conflict-true-auto",
+			body:   "[tests.impact]\nenabled = true\nmode = \"auto\"\n",
+			needle: "conflicts with",
+		},
+		{
+			name:   "impact-conflict-false-auto",
+			body:   "[tests.impact]\nenabled = false\nmode = \"auto\"\n",
+			needle: "conflicts with",
 		},
 		{
 			name:   "impact-ratio-zero",
@@ -311,5 +347,55 @@ targets = ["tests/schema.test.ts"]
 				t.Fatalf("triggers = %+v", cfg.Impact.Triggers)
 			}
 		})
+	}
+}
+
+func TestLoadImpactModesAndForeignMarkers(t *testing.T) {
+	cases := []struct {
+		name         string
+		body         string
+		wantAuto     bool
+		wantReviewed bool
+		wantDisabled bool
+	}{
+		{"omitted-both", "[tests.impact]\nmax_affected_ratio = 0.5\n", true, false, false},
+		{"explicit-auto", "[tests.impact]\nmode = \"auto\"\n", true, false, false},
+		{"explicit-on", "[tests.impact]\nmode = \"on\"\n", false, true, false},
+		{"explicit-off", "[tests.impact]\nmode = \"off\"\n", false, false, true},
+		{"legacy-enabled-true", "[tests.impact]\nenabled = true\n", false, true, false},
+		{"legacy-enabled-false", "[tests.impact]\nenabled = false\n", false, false, true},
+		{"agreeing-true-on", "[tests.impact]\nenabled = true\nmode = \"on\"\n", false, true, false},
+		{"agreeing-false-off", "[tests.impact]\nenabled = false\nmode = \"off\"\n", false, false, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			writeFile(t, filepath.Join(root, "go.mod"), "module example.com/m\n")
+			writeFile(t, filepath.Join(root, ".dfs.toml"), tc.body)
+			cfg, err := Load(root)
+			if err != nil {
+				t.Fatalf("load: %v", err)
+			}
+			if cfg.Impact.IsAuto() != tc.wantAuto || cfg.Impact.IsReviewed() != tc.wantReviewed || cfg.Impact.IsDisabled() != tc.wantDisabled {
+				t.Fatalf("impact=%+v auto=%v reviewed=%v disabled=%v, want %v/%v/%v",
+					cfg.Impact, cfg.Impact.IsAuto(), cfg.Impact.IsReviewed(), cfg.Impact.IsDisabled(),
+					tc.wantAuto, tc.wantReviewed, tc.wantDisabled)
+			}
+		})
+	}
+
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "go.mod"), "module example.com/mixed\n")
+	writeFile(t, filepath.Join(root, "Cargo.toml"), "[package]\nname = \"x\"\n")
+	writeFile(t, filepath.Join(root, "build.gradle.kts"), "")
+	writeFile(t, filepath.Join(root, "app.sln"), "")
+	writeFile(t, filepath.Join(root, "lib.csproj"), "")
+	facts, err := InspectRoot(root)
+	if err != nil {
+		t.Fatalf("InspectRoot: %v", err)
+	}
+	want := []string{"Cargo.toml", "app.sln", "build.gradle.kts", "lib.csproj"}
+	if !reflect.DeepEqual(facts.ForeignMarkers, want) {
+		t.Fatalf("ForeignMarkers = %v, want %v", facts.ForeignMarkers, want)
 	}
 }

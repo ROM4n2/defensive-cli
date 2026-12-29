@@ -42,7 +42,7 @@ func saveNodeImpactBaselineAfterFull(ctx context.Context, root, gitDir, tree, fi
 }
 
 func runNodeFullWithBaseline(ctx context.Context, root, gitDir string, cfg config.Config, plan testplan.Plan, initialTree, fingerprint string, fpParts reuse.FingerprintParts, adapter string, runner []string, fallbackReason string, saveBaseline bool, timeout time.Duration, deadline time.Time, invocations []invocation, options Options) Result {
-	if cfg.Impact.Enabled && fallbackReason != "" {
+	if (cfg.Impact.IsReviewed() || options.autoMode()) && fallbackReason != "" {
 		recordRunEvent(gitDir, storage.CLIEventImpactFallback, options.Version, fallbackReason)
 	}
 	results, failure := executeInvocations(ctx, root, invocations, timeout, deadline, options)
@@ -94,6 +94,8 @@ func runNodeFullWithBaseline(ctx context.Context, root, gitDir string, cfg confi
 	if fingerprint != "" {
 		saveNodeImpactBaselineAfterFull(ctx, root, gitDir, initialTree, fingerprint, fpParts, record.VerifiedAt, adapter, runner, maxFullEntriesForConfig(cfg), saveBaseline, deadline)
 	}
+	recordOutputSNRFallback(root, options.Version, "node", combined)
+	diagNote := checkUnmatchedDiffRunner(root, options.Version, "node", options.worktreeChanges)
 	return Result{
 		ExitCode:       0,
 		Kind:           KindVerified,
@@ -101,6 +103,7 @@ func runNodeFullWithBaseline(ctx context.Context, root, gitDir string, cfg confi
 		Scope:          "all",
 		TreeHash:       initialTree,
 		Notice:         fallbackReason,
+		DiagNote:       diagNote,
 		ImpactFallback: fallbackReason != "",
 		Source:         receipt.ProvenanceExecuted,
 		Runner:         nodeRunner,
@@ -110,7 +113,7 @@ func runNodeFullWithBaseline(ctx context.Context, root, gitDir string, cfg confi
 
 func runNodeImpactAndCache(ctx context.Context, root string, cfg config.Config, plan testplan.Plan, initialTree string, timeout time.Duration, deadline time.Time, invocations []invocation, options Options) (Result, bool) {
 	if ctx.Err() != nil {
-		return blocked("run: canceled; no new receipt was issued.", "re-run `dfs-cli run` when ready."), true
+		return contextInterruptedResult(ctx, timeout), true
 	}
 	gitDir, ok := git.Dir(root)
 	if !ok {
@@ -129,30 +132,37 @@ func runNodeImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 	// Check canonical command eligibility BEFORE cache lookup or writing FullEntries
 	// so partial/custom/lifecycle-bypassing commands can never be cached as full passes.
 	if eligible, reason := engine.NodeCommandAllowlisted(plan.Argv, adapter, scriptMatched); !eligible {
+		if options.autoMode() && !cfg.Cache.Configured {
+			return Result{}, false
+		}
 		return runNodeFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, "", reuse.FingerprintParts{}, adapter, nil, reason, false, timeout, deadline, invocations, options), true
+	}
+	if options.autoMode() && !autoNodeAdapterReady(root, adapter) {
+		return Result{}, false
 	}
 	runner, runnerVersion, runnerOK, runnerReason := resolveLocalNodeRunner(root, adapter)
 	if !runnerOK {
-		if cfg.Impact.Enabled {
+		if cfg.Impact.IsReviewed() {
 			return runNodeFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, "", reuse.FingerprintParts{}, adapter, nil, runnerReason, false, timeout, deadline, invocations, options), true
 		}
 		return Result{}, false
 	}
 	fingerprint, fpParts, fpOK := nodeImpactFingerprint(ctx, root, initialTree, adapter, runnerVersion, cfg, plan.Argv, deadline)
 	if ctx.Err() != nil {
-		return blocked("run: canceled; no new receipt was issued.", "re-run `dfs-cli run` when ready."), true
+		return contextInterruptedResult(ctx, timeout), true
 	}
 	if !fpOK {
-		if cfg.Impact.Enabled {
+		if cfg.Impact.IsReviewed() {
 			return runNodeFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, "", reuse.FingerprintParts{}, adapter, runner, "cannot probe Node toolchain inputs", false, timeout, deadline, invocations, options), true
 		}
 		return Result{}, false
 	}
 	isCI := reuse.DisabledByCI(os.Environ())
+	impactActive := cfg.Impact.IsReviewed() || options.autoMode()
 	cacheState := loadUnitCacheState(gitDir)
 
 	// Same-tree full LRU requires no pending failed units and no active always_run targets (#116).
-	if !options.Fresh && !isCI && len(cacheState.LastFailedUnits) == 0 && (!cfg.Impact.Enabled || len(cfg.Impact.AlwaysRun) == 0) {
+	if !options.Fresh && !isCI && len(cacheState.LastFailedUnits) == 0 && (!impactActive || len(cfg.Impact.AlwaysRun) == 0) {
 		if ts, hit := reuse.LookupFullPass(cacheState, initialTree, fingerprint); hit {
 			currentTree, treeOK := git.WorktreeTreeHash(root)
 			if !treeOK {
@@ -186,7 +196,7 @@ func runNodeImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 		}
 	}
 
-	if !cfg.Impact.Enabled {
+	if !impactActive {
 		reason := ""
 		if options.Fresh {
 			reason = "fresh run bypasses cache"
@@ -199,11 +209,22 @@ func runNodeImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 		return runNodeFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, fingerprint, fpParts, adapter, runner, "fresh run bypasses impact selection", true, timeout, deadline, invocations, options), true
 	}
 	if isCI {
-		return runNodeFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, fingerprint, fpParts, adapter, runner, "CI environment disables impact selection", true, timeout, deadline, invocations, options), true
+		reason := "CI environment disables impact selection"
+		if options.autoMode() {
+			reason = ""
+		}
+		return runNodeFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, fingerprint, fpParts, adapter, runner, reason, true, timeout, deadline, invocations, options), true
 	}
-	baseline, baseOK := storage.LoadImpactBaseline(storage.ImpactBaselinePath(gitDir))
+	baselinePath := storage.ImpactBaselinePath(gitDir)
+	baseline, baseOK := storage.LoadImpactBaseline(baselinePath)
 	if !baseOK {
-		return runNodeFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, fingerprint, fpParts, adapter, runner, "missing or unreadable impact baseline", true, timeout, deadline, invocations, options), true
+		reason := "missing or unreadable impact baseline"
+		if isExistingRegularFile(baselinePath) {
+			recordRunEvent(gitDir, storage.CLIEventCorruptStateDiscarded, options.Version, storage.ImpactBaselineFileName+" unreadable or schema mismatch")
+		} else if options.autoMode() {
+			reason = ""
+		}
+		return runNodeFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, fingerprint, fpParts, adapter, runner, reason, true, timeout, deadline, invocations, options), true
 	}
 	if baseline.Adapter != adapter {
 		return runNodeFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, fingerprint, fpParts, adapter, runner, "impact baseline adapter changed", true, timeout, deadline, invocations, options), true
@@ -250,6 +271,7 @@ func runNodeImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 		AlwaysRun:        append([]string(nil), cfg.Impact.AlwaysRun...),
 		LastFailedUnits:  append([]string(nil), cacheState.LastFailedUnits...),
 		MaxAffectedRatio: cfg.Impact.MaxAffectedRatio,
+		AutoMode:         options.autoMode(),
 	})
 	if decision.Fallback {
 		return runNodeFullWithBaseline(ctx, root, gitDir, cfg, plan, initialTree, fingerprint, fpParts, adapter, runner, decision.FallbackReason, true, timeout, deadline, invocations, options), true

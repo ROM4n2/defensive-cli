@@ -29,13 +29,30 @@ var discoverIgnoredParts = map[string]struct{}{
 }
 
 var discoverManifestEngines = map[string]string{
-	"go.mod":         "go",
-	"package.json":   "node",
-	"pyproject.toml": "python",
-	"setup.py":       "python",
-	"setup.cfg":      "python",
-	"pytest.ini":     "python",
-	"tox.ini":        "python",
+	"go.mod":              "go",
+	"package.json":        "node",
+	"pyproject.toml":      "python",
+	"setup.py":            "python",
+	"setup.cfg":           "python",
+	"pytest.ini":          "python",
+	"tox.ini":             "python",
+	"Cargo.toml":          "rust",
+	"build.gradle":        "gradle",
+	"build.gradle.kts":    "gradle",
+	"settings.gradle":     "gradle",
+	"settings.gradle.kts": "gradle",
+	"pom.xml":             "maven",
+}
+
+func discoverManifestEngine(name string) (string, bool) {
+	if engine, ok := discoverManifestEngines[name]; ok {
+		return engine, true
+	}
+	lower := strings.ToLower(name)
+	if strings.HasSuffix(lower, ".sln") || strings.HasSuffix(lower, ".csproj") {
+		return "dotnet", true
+	}
+	return "", false
 }
 
 type DiscoveryCandidate struct {
@@ -80,16 +97,20 @@ func Discover(root string) ([]DiscoveryCandidate, error) {
 			return fmt.Errorf("subproject discovery exceeded depth %d.", discoverMaxDepth)
 		}
 		if current != rootResolved {
-			for name, engine := range discoverManifestEngines {
-				if !files[name] {
+			relPath := relPosix(rootResolved, current)
+			seenEngines := make(map[string]bool)
+			for name := range files {
+				engine, ok := discoverManifestEngine(name)
+				if !ok || seenEngines[engine] {
 					continue
 				}
 				info, statErr := os.Lstat(filepath.Join(current, name))
 				if statErr != nil || !info.Mode().IsRegular() {
 					continue
 				}
+				seenEngines[engine] = true
 				candidates = append(candidates, DiscoveryCandidate{
-					Path:   relPosix(rootResolved, current),
+					Path:   relPath,
 					Engine: engine,
 				})
 			}

@@ -139,6 +139,7 @@ func baselineToSnapshot(rec storage.ImpactBaselineRecord) testplan.GoGraphSnapsh
 			CgoFiles:       append([]string(nil), n.CgoFiles...),
 			IgnoredGoFiles: append([]string(nil), n.IgnoredGoFiles...),
 			InvalidGoFiles: append([]string(nil), n.InvalidGoFiles...),
+			DirectTestExec: n.DirectTestExec,
 		}
 	}
 	return testplan.GoGraphSnapshot{Nodes: nodes}
@@ -186,6 +187,7 @@ func snapshotToBaseline(tree, fingerprint string, fpParts reuse.FingerprintParts
 			CgoFiles:       append([]string(nil), n.CgoFiles...),
 			IgnoredGoFiles: append([]string(nil), n.IgnoredGoFiles...),
 			InvalidGoFiles: append([]string(nil), n.InvalidGoFiles...),
+			DirectTestExec: n.DirectTestExec,
 		}
 	}
 	return storage.ImpactBaselineRecord{

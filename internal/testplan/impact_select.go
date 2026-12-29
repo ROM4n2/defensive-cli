@@ -54,6 +54,7 @@ type GoImpactInput struct {
 	AlwaysRun        []string
 	LastFailedUnits  []string
 	MaxAffectedRatio float64
+	AutoMode         bool
 	Matcher          PathMatcher
 }
 
@@ -397,6 +398,9 @@ func SelectGoImpact(input GoImpactInput) ImpactDecision {
 		upsertUnit(units, id, "last_failed", false)
 	}
 
+	if input.AutoMode && len(codeSeeds) > 0 {
+		addGoAutoSuspectUnits(units, input.NewGraph)
+	}
 	markTreeBoundTriggerUnits(units, input.Triggers, input.NewGraph)
 
 	totalTestable := 0

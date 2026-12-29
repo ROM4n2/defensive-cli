@@ -34,6 +34,7 @@ type GoGraphNode struct {
 	CgoFiles       []string
 	IgnoredGoFiles []string
 	InvalidGoFiles []string
+	DirectTestExec bool
 }
 
 // GoGraphSnapshot holds the normalized dependency graph keyed by ImportPath.
@@ -171,10 +172,27 @@ func BuildGoGraphSnapshot(root string, packages []GoImpactPackage) (GoGraphSnaps
 		if len(pkg.TestGoFiles) > 0 || len(pkg.XTestGoFiles) > 0 {
 			node.HasTests = true
 		}
-		codeFiles := append(relFiles(localSlash, pkg.GoFiles), relEmbedFiles(localSlash, pkg.EmbedFiles)...)
 		testFiles := append(relFiles(localSlash, pkg.TestGoFiles), relFiles(localSlash, pkg.XTestGoFiles)...)
 		testFiles = append(testFiles, relEmbedFiles(localSlash, pkg.TestEmbedFiles)...)
 		testFiles = append(testFiles, relEmbedFiles(localSlash, pkg.XTestEmbedFiles)...)
+		var codeFiles []string
+		if !isXTest {
+			rawCode := append(relFiles(localSlash, pkg.GoFiles), relEmbedFiles(localSlash, pkg.EmbedFiles)...)
+			if pkg.ForTest != "" && len(testFiles) > 0 {
+				testSet := make(map[string]bool, len(testFiles))
+				for _, tf := range testFiles {
+					testSet[tf] = true
+				}
+				codeFiles = make([]string, 0, len(rawCode))
+				for _, cf := range rawCode {
+					if !testSet[cf] {
+						codeFiles = append(codeFiles, cf)
+					}
+				}
+			} else {
+				codeFiles = rawCode
+			}
+		}
 		cgoFiles := relFiles(localSlash, pkg.CgoFiles)
 		ignoredFiles := relFiles(localSlash, pkg.IgnoredGoFiles)
 		invalidFiles := relFiles(localSlash, pkg.InvalidGoFiles)
@@ -192,7 +210,11 @@ func BuildGoGraphSnapshot(root string, packages []GoImpactPackage) (GoGraphSnaps
 
 		if isXTest {
 			for _, imp := range pkg.Imports {
-				node.XTestImports = append(node.XTestImports, graphPackage(imp))
+				g := graphPackage(imp)
+				node.XTestImports = append(node.XTestImports, g)
+				if g == "os/exec" {
+					node.DirectTestExec = true
+				}
 			}
 			for _, dep := range pkg.Deps {
 				node.TestImports = append(node.TestImports, graphPackage(dep))
@@ -206,10 +228,18 @@ func BuildGoGraphSnapshot(root string, packages []GoImpactPackage) (GoGraphSnaps
 			}
 		}
 		for _, imp := range pkg.TestImports {
-			node.TestImports = append(node.TestImports, graphPackage(imp))
+			g := graphPackage(imp)
+			node.TestImports = append(node.TestImports, g)
+			if g == "os/exec" {
+				node.DirectTestExec = true
+			}
 		}
 		for _, imp := range pkg.XTestImports {
-			node.XTestImports = append(node.XTestImports, graphPackage(imp))
+			g := graphPackage(imp)
+			node.XTestImports = append(node.XTestImports, g)
+			if g == "os/exec" {
+				node.DirectTestExec = true
+			}
 		}
 	}
 

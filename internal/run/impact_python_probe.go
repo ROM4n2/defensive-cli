@@ -220,13 +220,14 @@ func pythonSnapshotToBaseline(tree, fingerprint string, fpParts reuse.Fingerprin
 	nodes := make(map[string]storage.BaselinePythonNode, len(snap.Nodes))
 	for k, n := range snap.Nodes {
 		nodes[k] = storage.BaselinePythonNode{
-			Path:         n.Path,
-			Module:       n.Module,
-			IsPackage:    n.IsPackage,
-			IsTest:       n.IsTest,
-			IsConftest:   n.IsConftest,
-			Imports:      append([]string(nil), n.Imports...),
-			DynamicRisks: append([]string(nil), n.DynamicRisks...),
+			Path:           n.Path,
+			Module:         n.Module,
+			IsPackage:      n.IsPackage,
+			IsTest:         n.IsTest,
+			IsConftest:     n.IsConftest,
+			Imports:        append([]string(nil), n.Imports...),
+			DynamicRisks:   append([]string(nil), n.DynamicRisks...),
+			SubprocessRisk: n.SubprocessRisk,
 		}
 	}
 	return storage.ImpactBaselineRecord{
@@ -246,13 +247,14 @@ func baselineToPythonSnapshot(rec storage.ImpactBaselineRecord) testplan.PythonG
 	nodes := make(map[string]testplan.PythonGraphNode, len(rec.PythonNodes))
 	for k, n := range rec.PythonNodes {
 		nodes[k] = testplan.PythonGraphNode{
-			Path:         n.Path,
-			Module:       n.Module,
-			IsPackage:    n.IsPackage,
-			IsTest:       n.IsTest,
-			IsConftest:   n.IsConftest,
-			Imports:      append([]string(nil), n.Imports...),
-			DynamicRisks: append([]string(nil), n.DynamicRisks...),
+			Path:           n.Path,
+			Module:         n.Module,
+			IsPackage:      n.IsPackage,
+			IsTest:         n.IsTest,
+			IsConftest:     n.IsConftest,
+			Imports:        append([]string(nil), n.Imports...),
+			DynamicRisks:   append([]string(nil), n.DynamicRisks...),
+			SubprocessRisk: n.SubprocessRisk,
 		}
 	}
 	return testplan.PythonGraphSnapshot{
