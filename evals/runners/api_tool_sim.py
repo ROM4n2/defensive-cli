@@ -14,18 +14,20 @@ from evals.graders.static_budget import (
     EXPECTED_SKILLS,
     estimate_approx_tokens,
     parse_frontmatter,
+    validate_pack,
 )
 
 VALID_CATEGORIES = frozenset(
     {"l1_positive", "fast_path", "compound", "confusable", "l2_explicit"}
 )
-VALID_EXPECTED = frozenset(EXPECTED_SKILLS) | {"NONE"}
+
 
 
 def load_routing_cases(
     cases_path: pathlib.Path,
     category: str | None = None,
     case_id: str | None = None,
+    names: tuple[str, ...] = EXPECTED_SKILLS,
 ) -> list[dict[str, Any]]:
     """Load and validate routing cases from JSONL."""
     cases: list[dict[str, Any]] = []
@@ -41,22 +43,28 @@ def load_routing_cases(
         seen_ids.add(cid)
         if item["category"] not in VALID_CATEGORIES:
             raise ValueError(f"Invalid category {item['category']!r} in {cid}")
-        if item["expected_skill"] not in VALID_EXPECTED:
+        if item["expected_skill"] not in (*names, "NONE"):
             raise ValueError(f"Invalid expected_skill {item['expected_skill']!r} in {cid}")
+        forbidden = item.get("forbidden_skills", [])
+        if not isinstance(forbidden, list) or any(x not in names or x == item["expected_skill"] for x in forbidden):
+            raise ValueError(f"Invalid forbidden_skills in {cid}")
         cases.append(item)
 
     if category:
         cases = [c for c in cases if c["category"] == category]
     if case_id:
         cases = [c for c in cases if c["id"] == case_id]
+    if not cases:
+        raise ValueError("No matching routing cases")
     return cases
 
 
-def build_system_prompt(entry_file: pathlib.Path, skills_dir: pathlib.Path) -> str:
-    """Inject live L0 entry rules and 9 dfs-* skill summaries into system prompt."""
+def build_system_prompt(entry_file: pathlib.Path, skills_dir: pathlib.Path, names: tuple[str, ...] = EXPECTED_SKILLS) -> str:
+    """Inject live L0 entry rules and selected dfs-* skill summaries into system prompt."""
+    validate_pack(skills_dir, names)
     l0_rules = entry_file.read_text(encoding="utf-8").strip()
     skill_lines: list[str] = []
-    for name in EXPECTED_SKILLS:
+    for name in names:
         sm = skills_dir / name / "SKILL.md"
         meta, _ = parse_frontmatter(sm.read_text(encoding="utf-8"))
         desc = meta.get("description", "").strip()
@@ -75,7 +83,7 @@ def build_system_prompt(entry_file: pathlib.Path, skills_dir: pathlib.Path) -> s
     return l0_rules + harness_block
 
 
-def build_tool_schema() -> list[dict[str, Any]]:
+def build_tool_schema(names: tuple[str, ...] = EXPECTED_SKILLS) -> list[dict[str, Any]]:
     """Return the single OpenAI-compatible load_skill tool definition."""
     return [
         {
@@ -86,7 +94,7 @@ def build_tool_schema() -> list[dict[str, Any]]:
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "skill_name": {"type": "string", "enum": list(EXPECTED_SKILLS)},
+                        "skill_name": {"type": "string", "enum": list(names)},
                         "reason": {"type": "string"},
                     },
                     "required": ["skill_name", "reason"],
@@ -107,7 +115,8 @@ def format_user_message(case: dict[str, Any]) -> str:
 
 
 def build_payload(
-    system_prompt: str, case: dict[str, Any], model: str, temperature: float
+    system_prompt: str, case: dict[str, Any], model: str, temperature: float,
+    names: tuple[str, ...] = EXPECTED_SKILLS,
 ) -> dict[str, Any]:
     """Build an OpenAI-compatible Chat Completions request payload."""
     return {
@@ -117,12 +126,12 @@ def build_payload(
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": format_user_message(case)},
         ],
-        "tools": build_tool_schema(),
+        "tools": build_tool_schema(names),
         "tool_choice": "auto",
     }
 
 
-def parse_tool_decision(resp_json: dict[str, Any]) -> tuple[str, str]:
+def parse_tool_decision(resp_json: dict[str, Any], names: tuple[str, ...] = EXPECTED_SKILLS) -> tuple[str, str]:
     """Extract (skill_name_or_NONE_or_INVALID, reason) from Chat Completions JSON."""
     choices = resp_json.get("choices") or []
     if not choices:
@@ -144,7 +153,7 @@ def parse_tool_decision(resp_json: dict[str, Any]) -> tuple[str, str]:
         reason = str(args.get("reason", ""))[:160]
     except Exception:
         return f"INVALID:{str(raw_args)[:60]}", ""
-    if skill not in EXPECTED_SKILLS:
+    if skill not in names:
         return f"INVALID:{skill}", reason
     return skill, reason
 
@@ -190,10 +199,11 @@ def run_dry_run(
     skills_dir: pathlib.Path,
     model: str,
     temperature: float,
+    names: tuple[str, ...] = EXPECTED_SKILLS,
 ) -> dict[str, Any]:
     """Validate schema and build sample payloads with zero network calls."""
-    sys_prompt = build_system_prompt(entry_file, skills_dir)
-    samples = [build_payload(sys_prompt, c, model, temperature) for c in cases[:2]]
+    sys_prompt = build_system_prompt(entry_file, skills_dir, names)
+    samples = [build_payload(sys_prompt, c, model, temperature, names) for c in cases[:2]]
     return {
         "mode": "dry-run",
         "case_count": len(cases),
@@ -214,18 +224,19 @@ def run_live_trials(
     trials: int = 1,
     temperature: float = 0.0,
     concurrency: int = 4,
+    names: tuple[str, ...] = EXPECTED_SKILLS,
 ) -> list[dict[str, Any]]:
     """Execute routing trials concurrently and return raw trial records."""
     if not api_key:
         raise RuntimeError("Missing DFS_EVAL_API_KEY or DEEPSEEK_API_KEY in environment")
-    sys_prompt = build_system_prompt(entry_file, skills_dir)
+    sys_prompt = build_system_prompt(entry_file, skills_dir, names)
     tasks = [(c, t) for c in cases for t in range(trials)]
 
     def _run_one(item: tuple[dict[str, Any], int]) -> dict[str, Any]:
         case, trial_idx = item
-        payload = build_payload(sys_prompt, case, model, temperature)
+        payload = build_payload(sys_prompt, case, model, temperature, names)
         resp, latency_ms = call_chat_completions(base_url, api_key, payload)
-        actual, reason = parse_tool_decision(resp)
+        actual, reason = parse_tool_decision(resp, names)
         usage = resp.get("usage") or {}
         return {
             "id": case["id"],

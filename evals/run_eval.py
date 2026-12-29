@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import hashlib
 import json
 import os
 import pathlib
@@ -21,6 +22,7 @@ from evals.graders.routing_grader import (  # noqa: E402
     save_baseline,
 )
 from evals.graders.static_budget import (  # noqa: E402
+    SKILLS_BY_VERSION,
     default_paths,
     format_l1_markdown,
     run_static_budget,
@@ -41,7 +43,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--entry-file", type=pathlib.Path, default=entry_def)
     p.add_argument("--skills-dir", type=pathlib.Path, default=skills_def)
     p.add_argument("--contract-file", type=pathlib.Path, default=contract_def)
-    p.add_argument("--cases-file", type=pathlib.Path, default=REPO_ROOT / "evals" / "cases" / "routing_cases.jsonl")
+    p.add_argument("--skills-version", type=int, choices=SKILLS_BY_VERSION, default=5)
+    p.add_argument("--cases-file", type=pathlib.Path)
     p.add_argument("--model", default=None)
     p.add_argument("--base-url", default=None)
     p.add_argument("--trials", type=int, default=1)
@@ -52,7 +55,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--dry-run", action="store_true")
     p.add_argument("--save-baseline", action="store_true")
     p.add_argument("--compare-baseline", action="store_true")
-    p.add_argument("--baseline-file", type=pathlib.Path, default=REPO_ROOT / "evals" / "baseline.json")
+    p.add_argument("--baseline-file", type=pathlib.Path)
     p.add_argument("--keep", type=int, default=5, help="Max report pairs to retain per level (default: 5)")
     return p
 
@@ -104,25 +107,51 @@ def _write_reports(
     return json_path, md_path
 
 
+def baseline_identity(args: argparse.Namespace, cases: list[dict[str, Any]]) -> dict[str, Any]:
+    data = json.dumps(cases, sort_keys=True).encode()
+    identity = {"skills_version": args.skills_version, "cases_sha256": hashlib.sha256(data).hexdigest()}
+    path = args.baseline_file
+    if path.exists():
+        old = json.loads(path.read_text(encoding="utf-8"))
+        if "skills_version" not in old:
+            # Historical scores predate version tags and belong to the original v5 suite.
+            original = load_routing_cases(REPO_ROOT / "evals/cases/routing_cases.jsonl")
+            matches = args.skills_version == 5 and cases == original
+        else:
+            matches = all(old.get(k) == v for k, v in identity.items())
+        if not matches:
+            raise ValueError("Baseline belongs to another skills version or case set")
+    elif args.compare_baseline:
+        raise ValueError("No matching baseline exists")
+    return identity
+
+
 def _run_l2(args: argparse.Namespace) -> tuple[bool, dict[str, Any], str]:
     api_key, base_url, model = resolve_api_config(args.model, args.base_url)
     temp = args.temperature if args.temperature is not None else (0.2 if args.trials > 1 else 0.0)
-    cases = load_routing_cases(args.cases_file, args.category, args.case_id)
+    version = args.skills_version
+    names = SKILLS_BY_VERSION[version]
+    root = REPO_ROOT / "evals"
+    args.cases_file = args.cases_file or root / "cases" / ("routing_cases.jsonl" if version == 5 else "routing_v6.jsonl")
+    args.baseline_file = args.baseline_file or root / ("baseline.json" if version == 5 else "baseline_v6.json")
+    cases = load_routing_cases(args.cases_file, args.category, args.case_id, names)
+    identity = baseline_identity(args, cases) if args.compare_baseline or args.save_baseline else {}
     if args.dry_run:
-        dry = run_dry_run(cases, args.entry_file, args.skills_dir, model, temp)
+        dry = run_dry_run(cases, args.entry_file, args.skills_dir, model, temp, names)
+        dry["skills_version"] = version
         print(json.dumps(dry, indent=2, ensure_ascii=False))
         return True, dry, ""
 
     records = run_live_trials(
         cases, args.entry_file, args.skills_dir, base_url, api_key, model,
-        trials=args.trials, temperature=temp, concurrency=args.concurrency,
+        trials=args.trials, temperature=temp, concurrency=args.concurrency, names=names,
     )
     summary = grade_routing_results(cases, records)
     diff = None
     if args.compare_baseline:
         diff = compare_baseline(summary, args.baseline_file)
     if args.save_baseline:
-        save_baseline(summary, args.baseline_file)
+        save_baseline(summary, args.baseline_file, identity)
     md = format_l2_markdown(summary, diff)
     passed = summary["passed"] and not (diff and diff["regression_failed"])
     return passed, {"summary": summary, "diff": diff, "records": records}, md
@@ -153,11 +182,11 @@ def main(argv: list[str] | None = None) -> int:
     _load_dotenv(REPO_ROOT / ".env")
     args = build_parser().parse_args(argv)
     all_passed = True
-    report_data: dict[str, Any] = {}
+    report_data: dict[str, Any] = {"skills_version": args.skills_version}
     md_sections: list[str] = []
 
     if args.level in ("l1", "all"):
-        l1_res = run_static_budget(args.entry_file, args.skills_dir, args.contract_file)
+        l1_res = run_static_budget(args.entry_file, args.skills_dir, args.contract_file, SKILLS_BY_VERSION[args.skills_version])
         l1_md = format_l1_markdown(l1_res)
         print(l1_md)
         report_data["l1"] = l1_res
@@ -165,7 +194,11 @@ def main(argv: list[str] | None = None) -> int:
         all_passed = all_passed and l1_res["passed"]
 
     if args.level in ("l2", "all"):
-        l2_ok, l2_data, l2_md = _run_l2(args)
+        try:
+            l2_ok, l2_data, l2_md = _run_l2(args)
+        except (OSError, ValueError) as exc:
+            print(f"L2: {exc}", file=sys.stderr)
+            return 1
         if l2_md:
             print(l2_md)
             md_sections.append(l2_md)

@@ -97,9 +97,10 @@ def grade_routing_results(
     }
 
 
-def save_baseline(summary: dict[str, Any], path: pathlib.Path) -> None:
+def save_baseline(summary: dict[str, Any], path: pathlib.Path, identity: dict[str, Any]) -> None:
     """Write compact baseline metrics and per-case pass rates to JSON."""
     payload = {
+        **identity,
         "pass_at_1": summary["pass_at_1"],
         "pass_pow_k": summary["pass_pow_k"],
         "fast_path_fpr": summary["fast_path_fpr"],
