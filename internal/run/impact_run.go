@@ -67,7 +67,15 @@ func runFullWithImpactBaseline(ctx context.Context, root, gitDir string, cfg con
 		return changedTreeResult(combined, "run: worktree changed while tests were running; no new receipt was issued.",
 			"stop concurrent edits or tracked output writes, then re-run `dfs-cli run`.")
 	}
-	record, recFail := recordPassWithProvenance(root, initialTree, "all", "", combined, nowUTC(), receipt.ProvenanceExecuted, initialTree, nil)
+	record, recFail := recordPassEvidence(root, combined, receipt.PassEvidence{
+		TreeHash:     initialTree,
+		Target:       "all",
+		VerifiedAt:   nowUTC(),
+		Source:       receipt.ProvenanceExecuted,
+		Runner:       "go",
+		Command:      plan.Argv,
+		BaselineTree: initialTree,
+	})
 	if recFail != nil {
 		return *recFail
 	}
@@ -83,6 +91,7 @@ func runFullWithImpactBaseline(ctx context.Context, root, gitDir string, cfg con
 		Notice:         fallbackReason,
 		ImpactFallback: fallbackReason != "",
 		Source:         receipt.ProvenanceExecuted,
+		Runner:         "go",
 		BaselineTree:   initialTree,
 	}
 }
@@ -172,7 +181,15 @@ func runWithImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 			if currentTree == initialTree {
 				reuse.UpsertFullPass(&cacheState, initialTree, fingerprint, ts, maxFullEntriesForConfig(cfg))
 				_ = storage.SaveUnitCache(storage.UnitCachePath(gitDir), reuseToStorageUnitCache(cacheState))
-				if _, failure := recordPassWithProvenance(root, initialTree, "all", "", "", ts, receipt.ProvenanceReused, initialTree, nil); failure != nil {
+				if _, failure := recordPassEvidence(root, "", receipt.PassEvidence{
+					TreeHash:     initialTree,
+					Target:       "all",
+					VerifiedAt:   ts,
+					Source:       receipt.ProvenanceReused,
+					Runner:       "go",
+					Command:      plan.Argv,
+					BaselineTree: initialTree,
+				}); failure != nil {
 					return *failure, true
 				}
 				return Result{
@@ -181,6 +198,7 @@ func runWithImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 					Scope:        "all",
 					TreeHash:     initialTree,
 					Source:       receipt.ProvenanceReused,
+					Runner:       "go",
 					BaselineTree: initialTree,
 				}, true
 			}
@@ -293,7 +311,16 @@ func runWithImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 			return changedTreeResult("", "run: worktree changed during cache check; no new receipt was issued.",
 				"stop concurrent edits, then re-run `dfs-cli run`."), true
 		}
-		if _, failure := recordPassWithProvenance(root, initialTree, scopeLabel, "", "", nowUTC(), receipt.ProvenanceReused, baseline.Tree, summary); failure != nil {
+		if _, failure := recordPassEvidence(root, "", receipt.PassEvidence{
+			TreeHash:      initialTree,
+			Target:        scopeLabel,
+			VerifiedAt:    nowUTC(),
+			Source:        receipt.ProvenanceReused,
+			Runner:        "go",
+			Command:       plan.Argv,
+			BaselineTree:  baseline.Tree,
+			ImpactSummary: summary,
+		}); failure != nil {
 			return *failure, true
 		}
 		return Result{
@@ -302,6 +329,7 @@ func runWithImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 			Scope:         scopeLabel,
 			TreeHash:      initialTree,
 			Source:        receipt.ProvenanceReused,
+			Runner:        "go",
 			BaselineTree:  baseline.Tree,
 			ImpactSummary: summary,
 		}, true
@@ -399,7 +427,16 @@ func runWithImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 	if len(reusedIDs) > 0 {
 		source = receipt.ProvenanceMixed
 	}
-	if _, failure := recordPassWithProvenance(root, initialTree, scopeLabel, "", tail, verifiedAt, source, baseline.Tree, summary); failure != nil {
+	if _, failure := recordPassEvidence(root, tail, receipt.PassEvidence{
+		TreeHash:      initialTree,
+		Target:        scopeLabel,
+		VerifiedAt:    verifiedAt,
+		Source:        source,
+		Runner:        "go",
+		Command:       plan.Argv,
+		BaselineTree:  baseline.Tree,
+		ImpactSummary: summary,
+	}); failure != nil {
 		return *failure, true
 	}
 	reuse.RecordUnitPasses(&cacheState, newProofs)
@@ -413,6 +450,7 @@ func runWithImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 		Scope:         scopeLabel,
 		TreeHash:      initialTree,
 		Source:        source,
+		Runner:        "go",
 		BaselineTree:  baseline.Tree,
 		ImpactSummary: summary,
 	}, true

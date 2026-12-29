@@ -2,8 +2,10 @@ package run
 
 import (
 	"os"
+	"strings"
 	"testing"
 
+	"github.com/ROM4n2/defensive-cli/internal/receipt"
 	"github.com/ROM4n2/defensive-cli/internal/storage"
 )
 
@@ -82,5 +84,24 @@ func TestAttemptRecoveryRetiresMatchingFullEntryInUnitCache(t *testing.T) {
 	uc, ok := storage.LoadUnitCache(ucPath)
 	if !ok || len(uc.FullEntries) != 1 || uc.FullEntries[0].Tree != "other" {
 		t.Fatalf("expected only 'other' full entry retained, got ok=%v uc=%+v", ok, uc)
+	}
+}
+
+func TestRecordPassEvidenceRejectsIncompleteProvenance(t *testing.T) {
+	cases := []struct {
+		name string
+		ev   receipt.PassEvidence
+	}{
+		{"missing source", receipt.PassEvidence{TreeHash: "t", Target: "all", Runner: "go", Command: []string{"go", "test"}}},
+		{"missing runner", receipt.PassEvidence{TreeHash: "t", Target: "all", Source: receipt.ProvenanceExecuted, Command: []string{"go", "test"}}},
+		{"missing command", receipt.PassEvidence{TreeHash: "t", Target: "all", Source: receipt.ProvenanceExecuted, Runner: "go"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, fail := recordPassEvidence(t.TempDir(), "", tc.ev)
+			if fail == nil || fail.ExitCode != 1 || !strings.Contains(fail.Reason, "provenance incomplete") {
+				t.Fatalf("expected incomplete provenance block, got %+v", fail)
+			}
+		})
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/ROM4n2/defensive-cli/internal/config"
+	"github.com/ROM4n2/defensive-cli/internal/engine"
 	"github.com/ROM4n2/defensive-cli/internal/git"
 	"github.com/ROM4n2/defensive-cli/internal/process"
 	"github.com/ROM4n2/defensive-cli/internal/receipt"
@@ -144,11 +145,25 @@ func runScoped(ctx context.Context, options Options, root string, cfg config.Con
 		), true, ""
 	case receipt.VerdictRecordPass:
 		target := decision.Label
-		if _, failure := recordPass(root, initialTree, target, "", combined, nowUTC()); failure != nil {
+		runner := "scoped"
+		cmd := []string{target}
+		if len(invocations) > 0 {
+			runner = runnerNameFor(engine.For(invocations[0].Argv))
+			cmd = invocations[0].Argv
+		}
+		if _, failure := recordPassEvidence(root, combined, receipt.PassEvidence{
+			TreeHash:   initialTree,
+			Target:     target,
+			VerifiedAt: nowUTC(),
+			Source:     receipt.ProvenanceExecuted,
+			Runner:     runner,
+			Command:    cmd,
+		}); failure != nil {
 			return *failure, true, ""
 		}
 		return Result{
 			ExitCode: 0, Kind: KindVerified, Tail: combined, Scope: target, TreeHash: initialTree,
+			Source: receipt.ProvenanceExecuted, Runner: runner,
 		}, true, ""
 	default:
 		return blockedWithTail(combined, "run: unexpected receipt verdict.", "re-run `dfs-cli run`."), true, ""

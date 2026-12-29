@@ -34,7 +34,7 @@ func TestSaveLoadRoundTripExactWireFormat(t *testing.T) {
 		t.Fatalf("wire format mismatch:\n got: %q\nwant: %q", string(body), want)
 	}
 	loaded := Load(path)
-	if loaded != record {
+	if !reflect.DeepEqual(loaded, record) {
 		t.Fatalf("round trip mismatch: got %+v want %+v", loaded, record)
 	}
 	entries, err := os.ReadDir(dir)
@@ -48,7 +48,7 @@ func TestSaveLoadRoundTripExactWireFormat(t *testing.T) {
 
 func TestLoadCorruptAndHistoricalStates(t *testing.T) {
 	dir := t.TempDir()
-	if got := Load(filepath.Join(dir, "missing.json")); got != (Record{}) {
+	if got := Load(filepath.Join(dir, "missing.json")); !reflect.DeepEqual(got, Record{}) {
 		t.Fatalf("missing file should read as zero record: %+v", got)
 	}
 	cases := []struct {
@@ -72,7 +72,7 @@ func TestLoadCorruptAndHistoricalStates(t *testing.T) {
 		if err := os.WriteFile(path, []byte(item.body), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if got := Load(path); got != item.want {
+		if got := Load(path); !reflect.DeepEqual(got, item.want) {
 			t.Errorf("%s: got %+v want %+v", item.name, got, item.want)
 		}
 	}
@@ -106,6 +106,8 @@ func TestSaveLoadProvenanceRoundTripAndMalformedSummary(t *testing.T) {
 		Target:       "impact:3/21",
 		VerifiedAt:   "2026-12-24T12:00:00+00:00",
 		Source:       "mixed",
+		Runner:       "go",
+		Command:      []string{"go", "test", "./..."},
 		BaselineTree: base,
 		ImpactSummary: &ImpactSummary{
 			Ran:      3,
@@ -123,7 +125,7 @@ func TestSaveLoadProvenanceRoundTripAndMalformedSummary(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := string(body)
-	for _, want := range []string{`"schema_version": "1"`, `"source": "mixed"`, `"baseline_tree": "` + base + `"`, `"impact_summary"`} {
+	for _, want := range []string{`"schema_version": "1"`, `"source": "mixed"`, `"runner": "go"`, `"command": [`, `"baseline_tree": "` + base + `"`, `"impact_summary"`} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("wire format missing %s:\n%s", want, text)
 		}

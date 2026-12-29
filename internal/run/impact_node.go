@@ -75,7 +75,19 @@ func runNodeFullWithBaseline(ctx context.Context, root, gitDir string, cfg confi
 		return changedTreeResult(combined, "run: worktree changed while tests were running; no new receipt was issued.",
 			"stop concurrent edits or tracked output writes, then re-run `dfs-cli run`.")
 	}
-	record, recFail := recordPassWithProvenance(root, initialTree, "all", "", combined, nowUTC(), receipt.ProvenanceExecuted, initialTree, nil)
+	nodeRunner := adapter
+	if nodeRunner == "" {
+		nodeRunner = runnerNameFor(engine.For(plan.Argv))
+	}
+	record, recFail := recordPassEvidence(root, combined, receipt.PassEvidence{
+		TreeHash:     initialTree,
+		Target:       "all",
+		VerifiedAt:   nowUTC(),
+		Source:       receipt.ProvenanceExecuted,
+		Runner:       nodeRunner,
+		Command:      plan.Argv,
+		BaselineTree: initialTree,
+	})
 	if recFail != nil {
 		return *recFail
 	}
@@ -91,6 +103,7 @@ func runNodeFullWithBaseline(ctx context.Context, root, gitDir string, cfg confi
 		Notice:         fallbackReason,
 		ImpactFallback: fallbackReason != "",
 		Source:         receipt.ProvenanceExecuted,
+		Runner:         nodeRunner,
 		BaselineTree:   initialTree,
 	}
 }
@@ -148,7 +161,16 @@ func runNodeImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 			if currentTree == initialTree {
 				reuse.UpsertFullPass(&cacheState, initialTree, fingerprint, ts, maxFullEntriesForConfig(cfg))
 				_ = storage.SaveUnitCache(storage.UnitCachePath(gitDir), reuseToStorageUnitCache(cacheState))
-				if _, failure := recordPassWithProvenance(root, initialTree, "all", "", "", ts, receipt.ProvenanceReused, initialTree, nil); failure != nil {
+				nodeRunner := runnerNameFor(adapter)
+				if _, failure := recordPassEvidence(root, "", receipt.PassEvidence{
+					TreeHash:     initialTree,
+					Target:       "all",
+					VerifiedAt:   ts,
+					Source:       receipt.ProvenanceReused,
+					Runner:       nodeRunner,
+					Command:      plan.Argv,
+					BaselineTree: initialTree,
+				}); failure != nil {
 					return *failure, true
 				}
 				return Result{
@@ -157,6 +179,7 @@ func runNodeImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 					Scope:        "all",
 					TreeHash:     initialTree,
 					Source:       receipt.ProvenanceReused,
+					Runner:       nodeRunner,
 					BaselineTree: initialTree,
 				}, true
 			}
@@ -345,7 +368,17 @@ func runNodeImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 		Triggers: decision.MatchedTriggers,
 	}
 	verifiedAt := nowUTC()
-	if _, failure := recordPassWithProvenance(root, initialTree, scopeLabel, "", tail, verifiedAt, receipt.ProvenanceExecuted, baseline.Tree, summary); failure != nil {
+	nodeRunner := runnerNameFor(adapter)
+	if _, failure := recordPassEvidence(root, tail, receipt.PassEvidence{
+		TreeHash:      initialTree,
+		Target:        scopeLabel,
+		VerifiedAt:    verifiedAt,
+		Source:        receipt.ProvenanceExecuted,
+		Runner:        nodeRunner,
+		Command:       plan.Argv,
+		BaselineTree:  baseline.Tree,
+		ImpactSummary: summary,
+	}); failure != nil {
 		return *failure, true
 	}
 	clearPassedFromLastFailed(&cacheState, passedSet)
@@ -358,6 +391,7 @@ func runNodeImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 		Scope:         scopeLabel,
 		TreeHash:      initialTree,
 		Source:        receipt.ProvenanceExecuted,
+		Runner:        nodeRunner,
 		BaselineTree:  baseline.Tree,
 		ImpactSummary: summary,
 	}, true
