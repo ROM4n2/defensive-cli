@@ -312,6 +312,93 @@ func TestShowJSONRedactionAndZeroObjectWrites(t *testing.T) {
 	})
 }
 
+func TestShowNoTreeSkipsWorktreeHashing(t *testing.T) {
+	listObjects := func(t *testing.T, gd string) string {
+		t.Helper()
+		var names []string
+		err := filepath.WalkDir(filepath.Join(gd, "objects"), func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if !d.IsDir() {
+				rel, relErr := filepath.Rel(gd, path)
+				if relErr != nil {
+					return relErr
+				}
+				names = append(names, filepath.ToSlash(rel))
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sort.Strings(names)
+		return strings.Join(names, "\n")
+	}
+
+	repo := receiptRepo(t)
+	tree := receiptTree(t, repo)
+	receiptSave(t, repo, storage.Record{
+		TreeHash:   tree,
+		Target:     "all",
+		VerifiedAt: "2026-12-24T00:00:00+00:00",
+		Runner:     "go",
+		Source:     "executed",
+		Command:    []string{"go", "test", "./..."},
+	})
+	gd, ok := git.Dir(repo)
+	if !ok {
+		t.Fatal("cannot resolve git dir")
+	}
+	if err := os.WriteFile(filepath.Join(gd, "index"), []byte("corrupt-index"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Normal mode tries to hash the worktree, fails on corrupt index, and fails closed.
+	normalRes := Show(Options{ExplicitCwd: repo, Format: FormatJSON})
+	if normalRes.ExitCode != 0 {
+		t.Fatalf("normal exit=%d reason=%q", normalRes.ExitCode, normalRes.Reason)
+	}
+	var normalJSON receipt.JSONView
+	if err := json.Unmarshal([]byte(normalRes.Text), &normalJSON); err != nil {
+		t.Fatalf("invalid normal JSON: %v\n%s", err, normalRes.Text)
+	}
+	if normalJSON.Status != "unknown" || normalJSON.TreeChecked || normalJSON.CommandStatus != "unknown" {
+		t.Fatalf("unexpected normal JSON with corrupt index: %+v", normalJSON)
+	}
+
+	// --no-tree skips live worktree tree hashing and returns stored metadata with zero object writes.
+	beforeObjs := listObjects(t, gd)
+	noTreeRes := Show(Options{ExplicitCwd: repo, Format: FormatJSON, NoTree: true})
+	afterObjs := listObjects(t, gd)
+	if beforeObjs != afterObjs {
+		t.Fatalf("receipt --no-tree wrote to .git/objects/!\nbefore: %s\nafter:  %s", beforeObjs, afterObjs)
+	}
+	if noTreeRes.ExitCode != 0 {
+		t.Fatalf("no-tree exit=%d reason=%q", noTreeRes.ExitCode, noTreeRes.Reason)
+	}
+	var noTreeJSON receipt.JSONView
+	if err := json.Unmarshal([]byte(noTreeRes.Text), &noTreeJSON); err != nil {
+		t.Fatalf("invalid no-tree JSON: %v\n%s", err, noTreeRes.Text)
+	}
+	if noTreeJSON.Status != "unknown" || noTreeJSON.TreeChecked || noTreeJSON.Tree != "" || noTreeJSON.ReceiptTree == "" {
+		t.Fatalf("unexpected no-tree JSON header: %+v", noTreeJSON)
+	}
+	if noTreeJSON.Scope != "full" || noTreeJSON.CommandStatus != "recorded" {
+		t.Fatalf("unexpected no-tree JSON metadata: %+v", noTreeJSON)
+	}
+	if noTreeJSON.StopEvidence.MatchesCurrentTree || noTreeJSON.StopEvidence.IsStopPass || !strings.Contains(noTreeJSON.StopEvidence.Note, "--no-tree") {
+		t.Fatalf("unexpected no-tree JSON stop_evidence: %+v", noTreeJSON.StopEvidence)
+	}
+
+	for _, f := range []OutputFormat{FormatText, FormatMarkdown} {
+		res := Show(Options{ExplicitCwd: repo, Format: f, NoTree: true})
+		if res.ExitCode != 0 || !strings.Contains(res.Text, "not checked (--no-tree)") {
+			t.Fatalf("format=%v exit=%d missing --no-tree marker:\n%s", f, res.ExitCode, res.Text)
+		}
+	}
+}
+
 func TestShowDoesNotModifyReceiptCacheOrIndex(t *testing.T) {
 	repo := receiptRepo(t)
 	tree := receiptTree(t, repo)

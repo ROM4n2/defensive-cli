@@ -36,6 +36,7 @@ type Options struct {
 	ExplicitCwd string
 	Format      OutputFormat
 	Markdown    bool
+	NoTree      bool
 	Version     string
 	Now         func() time.Time
 }
@@ -102,7 +103,11 @@ func Show(options Options) Result {
 		record = storage.Load(statePath)
 		hasReceipt = record.TreeHash != ""
 	}
-	currentTree, treeKnown := git.WorktreeTreeHashReadOnlyForRoot(root)
+	var currentTree string
+	var treeKnown bool
+	if !options.NoTree {
+		currentTree, treeKnown = git.WorktreeTreeHashReadOnlyForRoot(root)
+	}
 	head, _ := git.HeadFullSHA(root)
 
 	format := options.Format
@@ -157,6 +162,7 @@ func Show(options Options) Result {
 		AcceptanceKey:        record.AcceptanceKey,
 		CurrentTree:          currentTree,
 		CurrentTreeKnown:     treeKnown,
+		TreeSkipped:          options.NoTree,
 		Worktree:             worktreeID(root, gitDir),
 		Head:                 head,
 		ConfigCommand:        cfg.TestCommand,

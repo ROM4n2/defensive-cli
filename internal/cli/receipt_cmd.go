@@ -14,6 +14,7 @@ import (
 func receiptCommand(explicitCwd string, args []string, stdout, stderr io.Writer) int {
 	markdown := false
 	jsonFlag := false
+	noTree := false
 	format := ""
 	hasFormat := false
 	for index := 0; index < len(args); index++ {
@@ -29,6 +30,11 @@ func receiptCommand(explicitCwd string, args []string, stdout, stderr io.Writer)
 				return usage(stderr, "duplicate --json")
 			}
 			jsonFlag = true
+		case arg == "--no-tree":
+			if noTree {
+				return usage(stderr, "duplicate --no-tree")
+			}
+			noTree = true
 		case arg == "--format" || strings.HasPrefix(arg, "--format="):
 			value, ok := splitFlagValue(arg, "--format", args, &index)
 			if !ok {
@@ -62,7 +68,7 @@ func receiptCommand(explicitCwd string, args []string, stdout, stderr io.Writer)
 	} else if markdown {
 		resolvedFormat = receiptview.FormatMarkdown
 	}
-	result := receiptview.Show(receiptview.Options{ExplicitCwd: explicitCwd, Format: resolvedFormat, Version: version})
+	result := receiptview.Show(receiptview.Options{ExplicitCwd: explicitCwd, Format: resolvedFormat, NoTree: noTree, Version: version})
 	if result.ExitCode != 0 {
 		output.Block(stderr, result.Reason, result.Action)
 		return 1

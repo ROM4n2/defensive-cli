@@ -176,6 +176,40 @@ func TestReadOnlyJSONContracts(t *testing.T) {
 			t.Fatalf("unexpected expired receipt JSON: %+v", exp)
 		}
 
+		// 3b. --no-tree skips live tree hashing, leaves .git/objects/ untouched, and returns stored metadata.
+		ntObjsBefore := listObjectFiles(t, repo)
+		ntRes := runCLI(t, repo, 0, []string{"receipt", "--json", "--no-tree"}, opts...)
+		ntObjsAfter := listObjectFiles(t, repo)
+		if ntRes.Stderr != "" {
+			t.Fatalf("receipt --json --no-tree unexpected stderr: %q", ntRes.Stderr)
+		}
+		if strings.Join(ntObjsBefore, "\n") != strings.Join(ntObjsAfter, "\n") {
+			t.Fatalf("receipt --json --no-tree wrote to .git/objects/\nbefore: %v\nafter:  %v", ntObjsBefore, ntObjsAfter)
+		}
+		if strings.Contains(ntRes.Stdout, "go test") || strings.Contains(ntRes.Stdout, repo) {
+			t.Fatalf("receipt --json --no-tree leaked raw command or repo path:\n%s", ntRes.Stdout)
+		}
+		var nt struct {
+			SchemaVersion int    `json:"schema_version"`
+			ReadOnly      bool   `json:"read_only"`
+			Tree          string `json:"tree"`
+			TreeChecked   bool   `json:"tree_checked"`
+			ReceiptTree   string `json:"receipt_tree"`
+			Status        string `json:"status"`
+			Scope         string `json:"scope"`
+			CommandStatus string `json:"command_status"`
+			StopEvidence  struct {
+				MatchesCurrentTree bool `json:"matches_current_tree"`
+				IsStopPass         bool `json:"is_stop_pass"`
+			} `json:"stop_evidence"`
+		}
+		if err := json.Unmarshal([]byte(ntRes.Stdout), &nt); err != nil {
+			t.Fatalf("invalid --no-tree receipt JSON: %v\n%s", err, ntRes.Stdout)
+		}
+		if nt.SchemaVersion != 1 || !nt.ReadOnly || nt.TreeChecked || nt.Tree != "" || nt.ReceiptTree == "" || nt.Status != "unknown" || nt.Scope != "full" || nt.CommandStatus != "recorded" || nt.StopEvidence.MatchesCurrentTree || nt.StopEvidence.IsStopPass {
+			t.Fatalf("unexpected --no-tree receipt JSON: %+v", nt)
+		}
+
 		// 4. Linked worktree -> clean worktree ID (no host path), zero object writes.
 		linked := filepath.Join(t.TempDir(), "wt-json")
 		runGit(t, repo, "worktree", "add", "-q", "-b", "feat/wt-json", linked)

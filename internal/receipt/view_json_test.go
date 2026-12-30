@@ -16,7 +16,7 @@ func TestViewToJSONStatusesAndScopes(t *testing.T) {
 	t.Run("no_evidence", func(t *testing.T) {
 		v := Describe(ViewInput{Worktree: "repo", Head: head, CurrentTree: tree, CurrentTreeKnown: true})
 		j := v.ToJSON()
-		if j.SchemaVersion != 1 || !j.ReadOnly || j.HasReceipt {
+		if j.SchemaVersion != 1 || !j.ReadOnly || j.HasReceipt || !j.TreeChecked {
 			t.Fatalf("unexpected header: %+v", j)
 		}
 		if j.Status != "no_evidence" || j.Scope != "unknown" || j.Source != "unknown" {
@@ -64,7 +64,7 @@ func TestViewToJSONStatusesAndScopes(t *testing.T) {
 		if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
 			t.Fatalf("invalid JSON: %v\n%s", err, raw)
 		}
-		if parsed.Status != "current" || parsed.Scope != "full" || parsed.ScopeLabel != "all" {
+		if !parsed.TreeChecked || parsed.Status != "current" || parsed.Scope != "full" || parsed.ScopeLabel != "all" {
 			t.Fatalf("unexpected standing: %+v", parsed)
 		}
 		if parsed.CommandStatus != "recorded" || !parsed.ConfigCommandConfigured {
@@ -112,7 +112,7 @@ func TestViewToJSONStatusesAndScopes(t *testing.T) {
 			}
 		}
 		j := v.ToJSON()
-		if j.Status != "expired" || j.Scope != "impact" || j.ScopeLabel != "impact:2/10" || j.Source != "mixed" {
+		if !j.TreeChecked || j.Status != "expired" || j.Scope != "impact" || j.ScopeLabel != "impact:2/10" || j.Source != "mixed" {
 			t.Fatalf("unexpected impact view: %+v", j)
 		}
 		if j.StopEvidence.Status != "expired" || j.StopEvidence.MatchesCurrentTree || j.StopEvidence.IsStopPass {
@@ -132,8 +132,73 @@ func TestViewToJSONStatusesAndScopes(t *testing.T) {
 			CurrentTreeKnown: false,
 		})
 		j := v.ToJSON()
-		if j.Status != "unknown" || j.StopEvidence.Status != "unknown" || j.StopEvidence.MatchesCurrentTree || j.Acceptance.Status != "unknown" {
+		if j.TreeChecked || j.Status != "unknown" || j.StopEvidence.Status != "unknown" || j.StopEvidence.MatchesCurrentTree || j.Acceptance.Status != "unknown" {
 			t.Fatalf("unexpected unknown view: %+v", j)
+		}
+	})
+
+	t.Run("no_tree preserves metadata and stays fail-closed", func(t *testing.T) {
+		noEv := Describe(ViewInput{Worktree: "repo", Head: head, TreeSkipped: true})
+		noEvJSON := noEv.ToJSON()
+		if noEvJSON.Status != "no_evidence" || noEvJSON.Tree != "" || noEvJSON.TreeChecked {
+			t.Fatalf("unexpected no_evidence --no-tree JSON: %+v", noEvJSON)
+		}
+
+		full := Describe(ViewInput{
+			HasReceipt:      true,
+			TreeHash:        tree,
+			Target:          "all",
+			VerifiedAt:      ts,
+			TreeSkipped:     true,
+			Worktree:        "repo",
+			Head:            head,
+			RecordedCommand: []string{"go", "test", "./..."},
+			Runner:          "go",
+			Source:          ProvenanceExecuted,
+		})
+		fullJSON := full.ToJSON()
+		if fullJSON.Status != "unknown" || fullJSON.Tree != "" || fullJSON.TreeChecked || fullJSON.ReceiptTree != tree[:10] {
+			t.Fatalf("unexpected full --no-tree JSON header: %+v", fullJSON)
+		}
+		if fullJSON.Scope != "full" || fullJSON.CommandStatus != "recorded" {
+			t.Fatalf("unexpected full --no-tree metadata: %+v", fullJSON)
+		}
+		if fullJSON.StopEvidence.Status != "unknown" || fullJSON.StopEvidence.MatchesCurrentTree || fullJSON.StopEvidence.IsStopPass || !strings.Contains(fullJSON.StopEvidence.Note, "--no-tree") {
+			t.Fatalf("unexpected full --no-tree stop_evidence: %+v", fullJSON.StopEvidence)
+		}
+		if fullJSON.Acceptance.Status != "none" || fullJSON.Acceptance.Verified {
+			t.Fatalf("unexpected full --no-tree acceptance: %+v", fullJSON.Acceptance)
+		}
+		if got := full.RenderText(); !strings.Contains(got, "not checked (--no-tree)") {
+			t.Fatalf("RenderText missing --no-tree marker:\n%s", got)
+		}
+		if got := full.RenderMarkdown(); !strings.Contains(got, "not checked (--no-tree)") {
+			t.Fatalf("RenderMarkdown missing --no-tree marker:\n%s", got)
+		}
+
+		acc := Describe(ViewInput{
+			HasReceipt:           true,
+			TreeHash:             tree,
+			Target:               "acceptance",
+			VerifiedAt:           ts,
+			TreeSkipped:          true,
+			AcceptanceCommand:    []string{"go", "test", "-tags=acc", "./..."},
+			AcceptanceKeyMatches: true,
+		}).ToJSON()
+		if acc.Status != "unknown" || acc.TreeChecked || acc.CommandStatus != "verified_by_acceptance_key" || acc.Acceptance.Status != "verified" || !acc.Acceptance.Verified || acc.StopEvidence.MatchesCurrentTree {
+			t.Fatalf("unexpected acceptance --no-tree JSON: %+v", acc)
+		}
+
+		badHash := Describe(ViewInput{
+			HasReceipt:      true,
+			TreeHash:        "not-a-sha",
+			Target:          "all",
+			VerifiedAt:      ts,
+			TreeSkipped:     true,
+			RecordedCommand: []string{"go", "test", "./..."},
+		}).ToJSON()
+		if badHash.Status != "unknown" || badHash.TreeChecked || badHash.CommandStatus != "unknown" || badHash.Acceptance.Status != "unknown" {
+			t.Fatalf("unexpected corrupt hash --no-tree JSON: %+v", badHash)
 		}
 	})
 

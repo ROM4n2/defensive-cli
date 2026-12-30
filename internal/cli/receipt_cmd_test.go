@@ -8,13 +8,14 @@ import (
 
 func TestReceiptCommandFlagsAndErrors(t *testing.T) {
 	code, out, errOut := execCLI("receipt", "--help")
-	if code != 0 || !strings.Contains(out, "receipt") || !strings.Contains(out, "--json") || errOut != "" {
+	if code != 0 || !strings.Contains(out, "receipt") || !strings.Contains(out, "--json") || !strings.Contains(out, "--no-tree") || errOut != "" {
 		t.Fatalf("receipt --help exit=%d stdout=%q stderr=%q", code, out, errOut)
 	}
 	for _, argv := range [][]string{
 		{"receipt", "--format", "yaml"},
 		{"receipt", "--format=yaml"},
 		{"receipt", "--json", "--json"},
+		{"receipt", "--no-tree", "--no-tree"},
 		{"receipt", "--json", "--markdown"},
 		{"receipt", "--json", "--format", "text"},
 		{"receipt", "--json", "--format", "markdown"},
@@ -46,6 +47,27 @@ func TestReceiptCommandFlagsAndErrors(t *testing.T) {
 		}
 		if parsed["schema_version"] != float64(1) || parsed["read_only"] != true || parsed["status"] != "no_evidence" {
 			t.Fatalf("%v unexpected JSON: %v", argv, parsed)
+		}
+	}
+
+	rc, got, gotErr := execCLI("-C", repo, "receipt", "--json", "--no-tree")
+	if rc != 0 || gotErr != "" {
+		t.Fatalf("receipt --json --no-tree exit=%d stderr=%q", rc, gotErr)
+	}
+	var noTreeParsed map[string]any
+	if err := json.Unmarshal([]byte(got), &noTreeParsed); err != nil {
+		t.Fatalf("receipt --json --no-tree invalid JSON: %v\n%s", err, got)
+	}
+	if noTreeParsed["tree_checked"] != false || noTreeParsed["tree"] != "" || noTreeParsed["status"] != "no_evidence" {
+		t.Fatalf("receipt --json --no-tree unexpected JSON: %v", noTreeParsed)
+	}
+	for _, argv := range [][]string{
+		{"-C", repo, "receipt", "--no-tree"},
+		{"-C", repo, "receipt", "--markdown", "--no-tree"},
+	} {
+		rc, got, gotErr := execCLI(argv...)
+		if rc != 0 || gotErr != "" || !strings.Contains(got, "not checked (--no-tree)") {
+			t.Fatalf("%v exit=%d stdout=%q stderr=%q", argv, rc, got, gotErr)
 		}
 	}
 }
