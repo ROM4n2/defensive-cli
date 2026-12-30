@@ -3,7 +3,6 @@ package run
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -13,83 +12,30 @@ import (
 	"github.com/ROM4n2/defensive-cli/internal/config"
 	"github.com/ROM4n2/defensive-cli/internal/git"
 	"github.com/ROM4n2/defensive-cli/internal/process"
-	"github.com/ROM4n2/defensive-cli/internal/storage"
 	"github.com/ROM4n2/defensive-cli/internal/testplan"
 )
 
 const impactProbeTimeout = 15 * time.Second
 const impactProbeLimit = 8 * 1024 * 1024
 
-// InspectImpact computes current-only candidates. It intentionally cannot
-// authorize a reduced run: the verified old graph and runtime identity have
-// not been persisted. Runtime file access and cross-process tests remain opaque.
-func InspectImpact(options Options) InspectResult {
-	result := InspectResult{Lines: []string{"Go impact plan: FULL (advisory only; no tests or receipt)."}, Action: "use the full test entry; candidates are research evidence, not coverage."}
-	root := resolveRoot(options.ExplicitCwd)
-	if root == "" {
-		result.Reason = "inspect requires a Git worktree"
-		result.ExitCode = 1
-		return result
+func goModuleInvocations(root string, argv []string) []invocation {
+	modules := testplan.GoModuleDirs(root)
+	if len(modules) <= 1 {
+		return []invocation{{Argv: argv}}
 	}
-	dir, ok := git.Dir(root)
-	if !ok || !git.IsInsideWorkTree(root) {
-		result.Reason = "inspect requires a Git worktree"
-		result.ExitCode = 1
-		return result
-	}
-	baseline := storage.Load(storage.StatePath(dir))
-	if _, err := time.Parse(time.RFC3339, baseline.VerifiedAt); err != nil || baseline.Target != "all" || baseline.TreeHash == "" || baseline.FailCount != 0 {
-		return impactNote(result, "no trusted full receipt tree; graph probe skipped")
-	}
-	changes, ok := git.ImpactChangedPaths(root, baseline.TreeHash)
-	if !ok {
-		return impactNote(result, "baseline diff has unknown/add/delete/rename inputs; graph probe skipped")
-	}
-	if len(changes) == 0 {
-		return impactNote(result, "no tracked changes visible from receipt; full remains required")
-	}
-	for _, path := range changes {
-		if !strings.HasSuffix(path, ".go") {
-			return impactNote(result, "shared configuration or non-Go resource changed; graph probe skipped")
+	resolvedRoot := git.ResolveAbs(root)
+	invocations := make([]invocation, 0, len(modules))
+	for _, module := range modules {
+		label := ""
+		if rel, relErr := filepath.Rel(resolvedRoot, module); relErr == nil && rel != "." {
+			label = filepath.ToSlash(rel)
 		}
+		invocations = append(invocations, invocation{
+			Argv:  testplan.WithGoDir(argv, module, resolvedRoot),
+			Label: label,
+		})
 	}
-	if strings.TrimSpace(os.Getenv("GOFLAGS")) != "" {
-		return impactNote(result, "custom GOFLAGS requires manual review; graph probe skipped")
-	}
-	facts, err := config.InspectRoot(root)
-	if err != nil || len(facts.Projects) != 1 || facts.Projects[0].Engine != "Go" {
-		return impactNote(result, "mixed or unknown project; graph probe skipped")
-	}
-	nested, nestedErr := testplan.Discover(root)
-	if nestedErr != nil || len(nested) != 0 {
-		return impactNote(result, "mixed, unknown or nested project; graph probe skipped")
-	}
-	packages, reason := probeImpactPackages(root)
-	if reason != "" {
-		return impactNote(result, reason)
-	}
-	candidates, ok := testplan.GoImpactCandidates(root, packages, changes)
-	if !ok {
-		return impactNote(result, "unknown file/build variant or incomplete package graph")
-	}
-	result.Lines = append(result.Lines, fmt.Sprintf("Current reverse-import candidates: %d (from %d changed files).", len(candidates), len(changes)))
-	for i, name := range candidates {
-		if i == 20 {
-			result.Lines = append(result.Lines, fmt.Sprintf("... %d more candidates", len(candidates)-i))
-			break
-		}
-		if len(name) <= 128 {
-			result.Lines = append(result.Lines, fmt.Sprintf("  %q", name))
-		} else {
-			result.Lines = append(result.Lines, "  (long package name omitted)")
-		}
-	}
-	return impactNote(result, "verified previous graph/toolchain identity unavailable; runtime dependencies and cross-process E2E are not represented")
-}
-
-func impactNote(result InspectResult, reason string) InspectResult {
-	result.Lines = append(result.Lines, "Fallback: "+reason+".")
-	return result
+	return invocations
 }
 
 func probeImpactPackages(root string) ([]testplan.GoImpactPackage, string) {

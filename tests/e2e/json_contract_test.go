@@ -274,6 +274,7 @@ func TestReadOnlyJSONContracts(t *testing.T) {
 		plain := t.TempDir()
 		for _, argv := range [][]string{
 			{"receipt", "--json"},
+			{"inspect", "--impact", "--json"},
 			{"inspect", "--stats", "--json"},
 			{"inspect", "--events", "--json"},
 		} {

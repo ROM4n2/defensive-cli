@@ -57,18 +57,7 @@ func ImpactChangedPaths(root, tree string) ([]string, bool) {
 	return paths, true
 }
 
-// DiffTreeStatus returns sorted (status, path) entries between two tree hashes
-// with --no-renames so renames surface explicitly as D + A.
-func DiffTreeStatus(root, fromTree, toTree string) ([]TreeChange, bool) {
-	if !isHexTreeHash(fromTree) || !isHexTreeHash(toTree) {
-		return nil, false
-	}
-	env := append(withoutEnv(os.Environ(), "GIT_OPTIONAL_LOCKS"), "GIT_OPTIONAL_LOCKS=0")
-	raw, _, err := run(root, env, "-c", "core.fsmonitor=false", "-c", "core.quotePath=false",
-		"diff", "--no-ext-diff", "--no-textconv", "--name-status", "-z", "--no-renames", fromTree, toTree, "--")
-	if err != nil {
-		return nil, false
-	}
+func parseDiffTreeStatus(raw []byte) ([]TreeChange, bool) {
 	if len(raw) == 0 {
 		return []TreeChange{}, true
 	}
@@ -94,16 +83,22 @@ func DiffTreeStatus(root, fromTree, toTree string) ([]TreeChange, bool) {
 	return changes, true
 }
 
-// TreeBlobHashes maps every blob path in tree to its Git object SHA via ls-tree -r -z.
-func TreeBlobHashes(root, tree string) (map[string]string, bool) {
-	if !isHexTreeHash(tree) {
+// DiffTreeStatus returns sorted (status, path) entries between two tree hashes
+// with --no-renames so renames surface explicitly as D + A.
+func DiffTreeStatus(root, fromTree, toTree string) ([]TreeChange, bool) {
+	if !isHexTreeHash(fromTree) || !isHexTreeHash(toTree) {
 		return nil, false
 	}
 	env := append(withoutEnv(os.Environ(), "GIT_OPTIONAL_LOCKS"), "GIT_OPTIONAL_LOCKS=0")
-	raw, _, err := run(root, env, "-c", "core.fsmonitor=false", "-c", "core.quotePath=false", "ls-tree", "-r", "-z", tree)
+	raw, _, err := run(root, env, "-c", "core.fsmonitor=false", "-c", "core.quotePath=false",
+		"diff", "--no-ext-diff", "--no-textconv", "--name-status", "-z", "--no-renames", fromTree, toTree, "--")
 	if err != nil {
 		return nil, false
 	}
+	return parseDiffTreeStatus(raw)
+}
+
+func parseTreeBlobHashes(raw []byte) (map[string]string, bool) {
 	hashes := make(map[string]string)
 	for _, entry := range strings.Split(string(raw), "\x00") {
 		if entry == "" {
@@ -123,4 +118,17 @@ func TreeBlobHashes(root, tree string) (map[string]string, bool) {
 		hashes[path] = parts[2]
 	}
 	return hashes, true
+}
+
+// TreeBlobHashes maps every blob path in tree to its Git object SHA via ls-tree -r -z.
+func TreeBlobHashes(root, tree string) (map[string]string, bool) {
+	if !isHexTreeHash(tree) {
+		return nil, false
+	}
+	env := append(withoutEnv(os.Environ(), "GIT_OPTIONAL_LOCKS"), "GIT_OPTIONAL_LOCKS=0")
+	raw, _, err := run(root, env, "-c", "core.fsmonitor=false", "-c", "core.quotePath=false", "ls-tree", "-r", "-z", tree)
+	if err != nil {
+		return nil, false
+	}
+	return parseTreeBlobHashes(raw)
 }

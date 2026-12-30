@@ -21,10 +21,10 @@ func inspectCommand(explicitCwd string, args []string, stdout, stderr io.Writer)
 			fmt.Fprintln(stdout, "usage: dfs-cli [-C DIR] inspect [--toml|--schema|--impact|--events|--stats] [--json]")
 			fmt.Fprintln(stdout, "  --toml    propose repo .dfs.toml (or commented template if declined)")
 			fmt.Fprintln(stdout, "  --schema  print full commented .dfs.toml schema reference (works anywhere)")
-			fmt.Fprintln(stdout, "  --impact  offline Go import graph candidates; advisory only")
+			fmt.Fprintln(stdout, "  --impact  offline Go impact plan (single/multi-module; advisory only)")
 			fmt.Fprintln(stdout, "  --events  read-only local CLI friction events (works if .dfs.toml fails)")
 			fmt.Fprintln(stdout, "  --stats   read-only bounded run observability stats (not acceptance evidence)")
-			fmt.Fprintln(stdout, "  --json    machine-readable JSON output (valid only with --stats or --events)")
+			fmt.Fprintln(stdout, "  --json    machine-readable JSON output (valid with --impact, --stats, or --events)")
 			return 0
 		case "--json":
 			if jsonOutput {
@@ -60,8 +60,8 @@ func inspectCommand(explicitCwd string, args []string, stdout, stderr io.Writer)
 			return usage(stderr, "unrecognized arguments: "+arg)
 		}
 	}
-	if jsonOutput && !stats && !events {
-		return usage(stderr, "--json is supported only with --stats or --events")
+	if jsonOutput && !stats && !events && !impact {
+		return usage(stderr, "--json is supported only with --impact, --stats, or --events")
 	}
 	var result run.InspectResult
 	switch {
@@ -85,7 +85,11 @@ func inspectCommand(explicitCwd string, args []string, stdout, stderr io.Writer)
 			result = run.InspectEvents(run.Options{ExplicitCwd: explicitCwd})
 		}
 	case impact:
-		result = run.InspectImpact(run.Options{ExplicitCwd: explicitCwd})
+		if jsonOutput {
+			result = run.InspectImpactJSON(run.Options{ExplicitCwd: explicitCwd})
+		} else {
+			result = run.InspectImpact(run.Options{ExplicitCwd: explicitCwd})
+		}
 	default:
 		result = run.Inspect(run.Options{ExplicitCwd: explicitCwd})
 	}
