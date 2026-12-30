@@ -6,13 +6,16 @@ import (
 	"strings"
 )
 
-// WorktreeTreeHashReadOnlyForRoot computes the exact same worktree tree hash
-// as WorktreeTreeHashForRoot without writing to the real index or the
-// repository's object database (using a throwaway GIT_OBJECT_DIRECTORY backed
-// by GIT_ALTERNATE_OBJECT_DIRECTORIES and GIT_OPTIONAL_LOCKS=0). This keeps
-// read-only viewers like `dfs-cli receipt` free of `.git/objects/` writes and
-// prevents filesystem watcher feedback loops.
-func WorktreeTreeHashReadOnlyForRoot(root string) (string, bool) {
+// ReadOnlyWorktreeDiff holds the current worktree tree hash, status delta from
+// a baseline tree, and optional blob hashes computed strictly without writing
+// to the real index or `.git/objects/`.
+type ReadOnlyWorktreeDiff struct {
+	CurrentTree string
+	Changes     []TreeChange
+	Blobs       map[string]string
+}
+
+func withReadOnlySnapshot(root string, allowFallback bool, fn func(tree string, env []string) bool) (string, bool) {
 	if root == "" {
 		return "", false
 	}
@@ -35,7 +38,10 @@ func WorktreeTreeHashReadOnlyForRoot(root string) (string, bool) {
 		return "", false
 	}
 	if strings.ContainsRune(objDir, os.PathListSeparator) || strings.ContainsAny(objDir, "\"\r\n") {
-		return WorktreeTreeHashForRoot(root)
+		if allowFallback && fn == nil {
+			return WorktreeTreeHashForRoot(root)
+		}
+		return "", false
 	}
 
 	alternates := objDir
@@ -76,5 +82,59 @@ func WorktreeTreeHashReadOnlyForRoot(root string) (string, bool) {
 	if !ok || tree == "" {
 		return "", false
 	}
+	if fn != nil && !fn(tree, env) {
+		return "", false
+	}
 	return tree, true
+}
+
+// WorktreeTreeHashReadOnlyForRoot computes the exact same worktree tree hash
+// as WorktreeTreeHashForRoot without writing to the real index or the
+// repository's object database (using a throwaway GIT_OBJECT_DIRECTORY backed
+// by GIT_ALTERNATE_OBJECT_DIRECTORIES and GIT_OPTIONAL_LOCKS=0). This keeps
+// read-only viewers like `dfs-cli receipt` free of `.git/objects/` writes and
+// prevents filesystem watcher feedback loops.
+func WorktreeTreeHashReadOnlyForRoot(root string) (string, bool) {
+	return withReadOnlySnapshot(root, true, nil)
+}
+
+// DiffWorktreeFromTreeReadOnly computes the current worktree tree hash, the
+// `--no-renames` status delta from fromTree, and optionally all blob SHAs in
+// the current worktree — strictly without modifying the real index or writing
+// any loose object to `.git/objects/`.
+func DiffWorktreeFromTreeReadOnly(root, fromTree string, includeBlobs bool) (ReadOnlyWorktreeDiff, bool) {
+	if !isHexTreeHash(fromTree) {
+		return ReadOnlyWorktreeDiff{}, false
+	}
+	var result ReadOnlyWorktreeDiff
+	tree, ok := withReadOnlySnapshot(root, false, func(toTree string, env []string) bool {
+		rawDiff, _, err := run(root, env, "-c", "core.fsmonitor=false", "-c", "core.quotePath=false",
+			"diff", "--no-ext-diff", "--no-textconv", "--name-status", "-z", "--no-renames", fromTree, toTree, "--")
+		if err != nil {
+			return false
+		}
+		changes, parsed := parseDiffTreeStatus(rawDiff)
+		if !parsed {
+			return false
+		}
+		result.Changes = changes
+		if includeBlobs {
+			rawTree, _, err := run(root, env, "-c", "core.fsmonitor=false", "-c", "core.quotePath=false",
+				"ls-tree", "-r", "-z", toTree)
+			if err != nil {
+				return false
+			}
+			blobs, parsed := parseTreeBlobHashes(rawTree)
+			if !parsed {
+				return false
+			}
+			result.Blobs = blobs
+		}
+		return true
+	})
+	if !ok {
+		return ReadOnlyWorktreeDiff{}, false
+	}
+	result.CurrentTree = tree
+	return result, true
 }

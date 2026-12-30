@@ -268,7 +268,7 @@ func TestInspectJSONFlagsAndOutputs(t *testing.T) {
 		{"inspect", "--toml", "--json"},
 		{"inspect", "--json", "--toml"},
 		{"inspect", "--schema", "--json"},
-		{"inspect", "--impact", "--json"},
+		{"inspect", "--impact", "--json", "--json"},
 		{"inspect", "--stats", "--json", "--json"},
 		{"inspect", "--events", "--json", "--json"},
 	} {
@@ -313,6 +313,32 @@ func TestInspectJSONFlagsAndOutputs(t *testing.T) {
 		}
 		if parsed["schema_version"] != float64(1) || parsed["read_only"] != true || parsed["count"] != float64(0) {
 			t.Fatalf("%v unexpected JSON: %v", argv, parsed)
+		}
+	}
+
+	impactRepo := initCLIRepo(t)
+	if err := os.WriteFile(filepath.Join(impactRepo, "go.mod"), []byte("module example.com/imp\n\ngo 1.24.0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, argv := range [][]string{
+		{"-C", impactRepo, "inspect", "--impact", "--json"},
+		{"-C", impactRepo, "inspect", "--json", "--impact"},
+	} {
+		rc, out, errOut := execCLI(argv...)
+		if rc != 0 || errOut != "" || strings.Contains(out, "[NEXT]") {
+			t.Fatalf("%v exit=%d stdout=%q stderr=%q", argv, rc, out, errOut)
+		}
+		var parsed map[string]any
+		if err := json.Unmarshal([]byte(out), &parsed); err != nil {
+			t.Fatalf("%v invalid JSON: %v\n%s", argv, err, out)
+		}
+		if parsed["schema_version"] != float64(1) || parsed["read_only"] != true || parsed["advisory"] != true || parsed["decision"] != "fallback" {
+			t.Fatalf("%v unexpected JSON: %v", argv, parsed)
+		}
+		for _, arrKey := range []string{"modules", "matched_triggers", "units"} {
+			if _, ok := parsed[arrKey].([]any); !ok {
+				t.Fatalf("%v expected non-nil array %q, got %T (%v)", argv, arrKey, parsed[arrKey], parsed[arrKey])
+			}
 		}
 	}
 }

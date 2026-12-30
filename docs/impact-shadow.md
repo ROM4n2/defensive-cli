@@ -1,36 +1,56 @@
-# Go import-impact shadow plan
+# Go impact preview (`dfs-cli inspect --impact`)
 
-`dfs-cli inspect --impact` is explicit and advisory. It does not change plain
-`inspect`, `inspect --toml`, `run --discover`, or scoped-run semantics.
-It issues no receipt, executes no test, installs no dependency, and never
-authorizes a smaller test suite.
+`dfs-cli inspect --impact [--json]` is explicit, read-only, and advisory. It
+executes no tests, issues no receipt, writes no telemetry events, installs no
+dependencies, and never modifies `.git/index` or `.git/objects/`.
 
-The starting point is the last full `all` receipt tree, not HEAD, including
-committed but unverified modifications. Missing/invalid receipt, an
-unavailable delta, added/deleted/renamed files, untracked files, non-Go
-resources or shared configuration changes, mixed/nested modules, custom test
-entrypoints, workspace or replacement declarations all produce a full-suite
-fallback. No graph probe runs for an unsupported or empty delta.
+## Two read-only modes
 
-For a candidate Go-only repository, the command invokes the native
-`go list -deps -test -json=...` projection once, using a scratch copy of
-the root module/sum files, readonly module mode, local toolchain, workspace
-and user Go configuration disabled, cgo disabled to avoid compiler/pkg-config calls, and network dependency fetching disabled.
-It may populate the normal Go metadata/build cache. The project checkout,
-index and receipts are not changed. The probe is limited to 15 seconds,
-8 MiB per stream and 20,000 package records, and errors do not expose raw
-tool or environment diagnostics. A cold/missing dependency cache falls back.
-It estimates affected packages through transitive reverse import edges
-including internal/external test imports; unmapped files and incomplete
-graphs fall back. Only a bounded package summary is printed.
+1. **Unified baseline preview (`baseline_source: "impact_baseline"`)**:
+   When `<git-dir>/dfs-impact-baseline.json` holds a valid Go baseline (single-
+   or multi-module Go repository), `inspect --impact` runs the same decision
+   pipeline as `dfs-cli run`:
+   - Computes the current worktree hash, `--no-renames` status delta, and blob
+     SHAs through an isolated throwaway `GIT_INDEX_FILE` +
+     `GIT_OBJECT_DIRECTORY` backed by `GIT_ALTERNATE_OBJECT_DIRECTORIES` and
+     `GIT_OPTIONAL_LOCKS=0` (`git.DiffWorktreeFromTreeReadOnly`).
+   - Checks full-suite LRU cache (`decision: "reuse_full"`) and verifies the
+     Go toolchain/environment fingerprint.
+   - Probes the live Go package graph across all discovered in-repo Go modules
+     (including validated in-repo relative `replace` directives) and calls
+     `testplan.SelectGoImpact` with `AutoMode` / triggers / `always_run` /
+     `last_failed_units` / `max_affected_ratio`.
+   - Classifies each selected package as `"execute"` or `"reuse"` using the
+     existing `<git-dir>/dfs-unit-cache.json` proofs (`decision: "impact"`).
+2. **Legacy shadow fallback (`baseline_source: "receipt_only"` or `"none"`)**:
+   When no `dfs-impact-baseline.json` exists yet, `inspect --impact` inspects
+   the last verified `target=all` receipt tree with `git.ImpactChangedPaths`
+   and reports current reverse-import candidates (`action: "candidate"`) while
+   keeping `decision: "fallback"` because the verified previous graph and
+   toolchain identity are not recorded.
 
-**The full suite remains mandatory even when candidates are found.** The
-current graph does not attest to the previous graph, Go toolchain or environment
-identity, cgo/build tags, ignored/generated files, dynamic resources or filesystem
-dependencies; cross-process tests may execute a package without importing it.
-Git's read-only delta is advisory, not the signed worktree snapshot used by
-run. A future execution adapter needs versioned graph/provenance from verified
-full runs, explicit dynamic dependency coverage (including E2E), oracle
-comparisons, and full fallback on uncertainty. Python and Node are not yet
-supported by this graph adapter. Do not turn this report into an automatic
-`tests.scopes` generator.
+Python (`pytest`), Node (`Vitest`/`Jest`), mixed repositories, disabled impact
+modes (`mode = "off"`), corrupt baselines, custom `GOFLAGS`/flags, and CI
+environments return `exit 0` with `decision: "fallback"` and a descriptive
+`fallback_reason`. Malformed `.dfs.toml` or invocations outside a Git worktree
+fail closed with `exit 1` (`[BLOCK]` / `[NEXT]` on `stderr`, empty `stdout`).
+
+## Machine-readable output (`--json`)
+
+`dfs-cli inspect --impact --json` emits `schema_version: 1` with:
+`read_only: true`, `advisory: true`, `adapter`, `mode`
+(`auto | reviewed | off | full_only | unknown`), `decision`
+(`impact | reuse_full | fallback`), `baseline_source`
+(`impact_baseline | receipt_only | none`), `baseline_tree`, `current_tree`,
+`modules[]`, `changed_files_count`, `total_testable`, `selected_count`,
+`run_count`, `reuse_count`, `matched_triggers[]`, `units[]` (each with `id`,
+`module_dir`, `action`, `cacheable`, `reason`; capped at 200 with
+`units_truncated`), and `fallback_reason`.
+
+## Probe limits
+
+Each Go graph probe runs offline (`GOTOOLCHAIN=local`, `GOPROXY=off`,
+`GOSUMDB=off`, `GOVCS=*:off`, `GONOPROXY=none`, `GOENV=off`, `GOWORK=off`,
+`GOFLAGS=""`) using scratch copies of module files, bounded to 15 seconds,
+8 MiB per stream, and 20,000 package records. Errors never expose raw tool or
+environment diagnostics.
