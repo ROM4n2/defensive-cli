@@ -55,7 +55,7 @@ func spawnDiscovery(ctx context.Context, root string, argv []string, timeout tim
 		}
 		requestTimeout = remaining
 	}
-	env := engine.SpawnEnv(root, argv, os.Environ())
+	env := engine.SpawnEnv(root, argv, options.baseEnv())
 	proc, startErr := process.Run(ctx, withHeartbeat(process.Request{Argv: argv, Dir: root, Env: env, Timeout: requestTimeout}, options, argv))
 	if startErr != nil {
 		result := startFailure(startErr)
@@ -315,7 +315,7 @@ func runWithResume(ctx context.Context, root string, plan testplan.Plan, initial
 			requestTimeout = remaining
 		}
 		argv := scopeRecoveryTestCommand(options, item.Argv)
-		env := engine.SpawnEnv(root, argv, os.Environ())
+		env := engine.SpawnEnv(root, argv, options.baseEnv())
 		proc, startErr := process.Run(ctx, withHeartbeat(process.Request{Argv: argv, Dir: root, Env: env, Timeout: requestTimeout}, options, argv))
 		if startErr != nil {
 			result := startFailure(startErr)

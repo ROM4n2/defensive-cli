@@ -54,6 +54,7 @@ type CacheConfig struct {
 	Configured     bool
 	EnvKeys        []string
 	EnvKeysSet     bool
+	StrictEnv      bool
 	MaxFullEntries int
 }
 
@@ -65,7 +66,7 @@ var allowedImpactAdapters = []string{"auto", "go", "vitest", "jest", "pytest"}
 
 var allowedImpactTriggerKeys = []string{"all", "cacheable", "name", "packages", "paths", "targets"}
 
-var allowedCacheKeys = []string{"env_keys", "max_full_entries"}
+var allowedCacheKeys = []string{"env_keys", "max_full_entries", "strict_env"}
 
 func decodeImpact(tests map[string]any) (ImpactConfig, error) {
 	value, ok := tests["impact"]
@@ -271,6 +272,10 @@ func decodeCache(tests map[string]any) (CacheConfig, error) {
 			return CacheConfig{}, configError("tests.cache.env_keys[%d] must be a valid environment variable name", index)
 		}
 	}
+	strictEnv, _, err := asBool(table, "strict_env", "tests.cache.strict_env")
+	if err != nil {
+		return CacheConfig{}, err
+	}
 	maxEntries, present, err := asBoundedInt(table, "max_full_entries", "tests.cache.max_full_entries", 1, MaxFullEntriesLimit)
 	if err != nil {
 		return CacheConfig{}, err
@@ -282,6 +287,7 @@ func decodeCache(tests map[string]any) (CacheConfig, error) {
 		Configured:     true,
 		EnvKeys:        envKeys,
 		EnvKeysSet:     envKeysSet,
+		StrictEnv:      strictEnv,
 		MaxFullEntries: maxEntries,
 	}, nil
 }

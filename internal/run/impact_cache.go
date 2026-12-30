@@ -245,7 +245,7 @@ func impactFingerprint(root string, cfg config.Config, invocations []invocation,
 	if !ok {
 		return "", reuse.FingerprintParts{}, false
 	}
-	fp, parts := reuse.GoFingerprintWithParts(candidates, tools, os.Environ(), cfg.Cache.EnvKeys, cfg.Cache.EnvKeysSet)
+	fp, parts := reuse.GoFingerprintWithOptions(candidates, tools, os.Environ(), envPolicyOptions(cfg))
 	return fp, parts, fp != ""
 }
 

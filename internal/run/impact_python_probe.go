@@ -132,7 +132,7 @@ func pythonVersionArgv(command []string) ([]string, []string) {
 	return nil, []string{command[0], "--version"}
 }
 
-func probePythonAndPytestVersions(ctx context.Context, root string, command []string, deadline time.Time) (string, string, bool) {
+func probePythonAndPytestVersions(ctx context.Context, root string, command []string, baseEnv []string, deadline time.Time) (string, string, bool) {
 	pyArgv, ptArgv := pythonVersionArgv(command)
 	if len(ptArgv) == 0 {
 		return "", "", false
@@ -149,7 +149,7 @@ func probePythonAndPytestVersions(ctx context.Context, root string, command []st
 			}
 		}
 		proc, err := process.Run(ctx, process.Request{
-			Argv: argv, Dir: root, Env: engine.SpawnEnv(root, command, os.Environ()), Timeout: timeout,
+			Argv: argv, Dir: root, Env: engine.SpawnEnv(root, command, baseEnv), Timeout: timeout,
 		})
 		if err != nil || proc.Outcome != process.OutcomeCompleted || proc.ExitCode != 0 || proc.CleanupError != nil {
 			return "", false
@@ -170,7 +170,7 @@ func probePythonAndPytestVersions(ctx context.Context, root string, command []st
 }
 
 func pythonImpactFingerprint(ctx context.Context, root, initialTree string, cfg config.Config, command []string, deadline time.Time) (string, reuse.FingerprintParts, bool) {
-	pyVer, ptVer, ok := probePythonAndPytestVersions(ctx, root, command, deadline)
+	pyVer, ptVer, ok := probePythonAndPytestVersions(ctx, root, command, effectiveTestBaseEnv(cfg, os.Environ()), deadline)
 	if !ok {
 		return "", reuse.FingerprintParts{}, false
 	}
@@ -212,7 +212,7 @@ func pythonImpactFingerprint(ctx context.Context, root, initialTree string, cfg 
 			}
 		}
 	}
-	fp, parts := reuse.PythonFingerprintWithParts(command, tools, os.Environ(), cfg.Cache.EnvKeys, cfg.Cache.EnvKeysSet)
+	fp, parts := reuse.PythonFingerprintWithOptions(command, tools, os.Environ(), envPolicyOptions(cfg))
 	return fp, parts, fp != ""
 }
 

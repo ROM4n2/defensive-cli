@@ -366,7 +366,7 @@ func runPythonImpactAndCache(ctx context.Context, root string, cfg config.Config
 		options.stats.setStrategy(storage.RunStrategyImpactExecuted)
 	}
 	proc, startErr := timedProcessRun(ctx, options.stats, withHeartbeat(process.Request{
-		Argv: argv, Dir: root, Env: engine.SpawnEnv(root, argv, os.Environ()), Timeout: reqTimeout,
+		Argv: argv, Dir: root, Env: engine.SpawnEnv(root, argv, options.baseEnv()), Timeout: reqTimeout,
 	}, options, argv), false)
 	if startErr != nil {
 		invErr := persistFailureCache(gitDir, initialTree, toRunIDs)

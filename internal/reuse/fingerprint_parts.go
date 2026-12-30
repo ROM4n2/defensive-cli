@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"runtime"
 	"sort"
 	"strings"
 )
@@ -24,6 +23,8 @@ const (
 	envChangedFullPolicyShort  = "env changed under full-env policy"
 	envChangedAllowlistMsg     = "env changed under [tests.cache].env_keys allowlist"
 	envChangedAllowlistShort   = "env changed under env_keys allowlist"
+	envChangedStrictMsg        = "env changed under [tests.cache].strict_env"
+	envChangedStrictShort      = "env changed under strict_env"
 )
 
 // FingerprintParts holds leak-free diagnostic component hashes. It is never
@@ -74,80 +75,28 @@ func sortedConfigPairs(blobs map[string]string) [][2]string {
 // GoFingerprintWithParts computes the exact same full Go fingerprint as
 // FingerprintWithAllowlist alongside leak-free diagnostic component hashes.
 func GoFingerprintWithParts(candidates []Candidate, tools any, env, allowlist []string, allowlistSet bool) (string, FingerprintParts) {
-	normEnv := NormalizeEnvWithMode(env, allowlist, allowlistSet)
-	policyMode, policy := policySpec(GoEnvPolicyDomain, allowlist, allowlistSet)
-	fp := Fingerprint(candidates, []any{policy, tools}, normEnv)
-	if fp == "" {
-		return "", FingerprintParts{}
-	}
-	pairs := make([]any, len(candidates))
-	for i, c := range candidates {
-		pairs[i] = []any{c.Argv, c.Label}
-	}
-	return fp, FingerprintParts{
-		Policy:            policyMode,
-		PolicyHash:        hashJSON(policy),
-		CommandHash:       hashJSON(pairs),
-		ToolsHash:         hashJSON([]any{runtime.GOOS, runtime.GOARCH, tools}),
-		EnvHash:           hashJSON(normEnv),
-		EnvCategoryHashes: ComputeEnvCategoryHashes(normEnv),
-	}
+	return GoFingerprintWithOptions(candidates, tools, env, EnvPolicyOptions{
+		Allowlist:    allowlist,
+		AllowlistSet: allowlistSet,
+	})
 }
 
 // NodeFingerprintWithParts computes the exact same full Node fingerprint as
 // NodeFingerprintWithAllowlist alongside leak-free diagnostic component hashes.
 func NodeFingerprintWithParts(command []string, tools NodeToolInputs, env, allowlist []string, allowlistSet bool) (string, FingerprintParts) {
-	fp := NodeFingerprintWithAllowlist(command, tools, env, allowlist, allowlistSet)
-	if fp == "" {
-		return "", FingerprintParts{}
-	}
-	normEnv := NormalizeEnvWithMode(env, allowlist, allowlistSet)
-	policyMode, policy := policySpec(NodeEnvPolicyDomain, allowlist, allowlistSet)
-	return fp, FingerprintParts{
-		Policy:      policyMode,
-		PolicyHash:  hashJSON(policy),
-		CommandHash: hashJSON(command),
-		ToolsHash: hashJSON([]any{
-			runtime.GOOS,
-			runtime.GOARCH,
-			tools.Adapter,
-			tools.NodeVersion,
-			tools.RunnerVersion,
-			tools.PackageJSON,
-			tools.LockfileName,
-			tools.LockfileHash,
-			sortedConfigPairs(tools.ConfigBlobs),
-		}),
-		EnvHash:           hashJSON(normEnv),
-		EnvCategoryHashes: ComputeEnvCategoryHashes(normEnv),
-	}
+	return NodeFingerprintWithOptions(command, tools, env, EnvPolicyOptions{
+		Allowlist:    allowlist,
+		AllowlistSet: allowlistSet,
+	})
 }
 
 // PythonFingerprintWithParts computes the exact same full Python fingerprint as
 // PythonFingerprintWithAllowlist alongside leak-free diagnostic component hashes.
 func PythonFingerprintWithParts(command []string, tools PythonToolInputs, env, allowlist []string, allowlistSet bool) (string, FingerprintParts) {
-	fp := PythonFingerprintWithAllowlist(command, tools, env, allowlist, allowlistSet)
-	if fp == "" {
-		return "", FingerprintParts{}
-	}
-	normEnv := NormalizeEnvWithMode(env, allowlist, allowlistSet)
-	policyMode, policy := policySpec(PythonEnvPolicyDomain, allowlist, allowlistSet)
-	return fp, FingerprintParts{
-		Policy:      policyMode,
-		PolicyHash:  hashJSON(policy),
-		CommandHash: hashJSON(command),
-		ToolsHash: hashJSON([]any{
-			runtime.GOOS,
-			runtime.GOARCH,
-			tools.PythonVersion,
-			tools.PytestVersion,
-			tools.LockfileName,
-			tools.LockfileHash,
-			sortedConfigPairs(tools.ConfigBlobs),
-		}),
-		EnvHash:           hashJSON(normEnv),
-		EnvCategoryHashes: ComputeEnvCategoryHashes(normEnv),
-	}
+	return PythonFingerprintWithOptions(command, tools, env, EnvPolicyOptions{
+		Allowlist:    allowlist,
+		AllowlistSet: allowlistSet,
+	})
 }
 
 // DescribeFingerprintChange returns a concise, leak-free fallback reason when
@@ -179,7 +128,10 @@ func DescribeFingerprintChange(old, cur FingerprintParts, envKeysSet bool) strin
 	}
 	envMsg := envChangedFullPolicyMsg
 	envShort := envChangedFullPolicyShort
-	if envKeysSet {
+	if cur.Policy == EnvPolicyStrict {
+		envMsg = envChangedStrictMsg
+		envShort = envChangedStrictShort
+	} else if envKeysSet {
 		envMsg = envChangedAllowlistMsg
 		envShort = envChangedAllowlistShort
 	}

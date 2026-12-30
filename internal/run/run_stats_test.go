@@ -25,6 +25,7 @@ func TestClassifyFallbackReasonWhitelist(t *testing.T) {
 		{"CI environment disables impact selection", storage.FallbackCIEnv},
 		{"env_keys policy changed", storage.FallbackPolicyChanged},
 		{"env changed under [tests.cache].env_keys allowlist", storage.FallbackEnvChanged},
+		{"env changed under [tests.cache].strict_env", storage.FallbackEnvChanged},
 		{"env changed under full-env policy; review and set [tests.cache].env_keys", storage.FallbackEnvChanged},
 		{"test command changed", storage.FallbackCommandChanged},
 		{"custom go test flags require full run", storage.FallbackCommandChanged},

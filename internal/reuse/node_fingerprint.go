@@ -27,6 +27,10 @@ type NodeToolInputs struct {
 func NodeFingerprintWithAllowlist(command []string, tools NodeToolInputs, env, allowlist []string, allowlistSet bool) string {
 	normEnv := NormalizeEnvWithMode(env, allowlist, allowlistSet)
 	_, policy := policySpec(NodeEnvPolicyDomain, allowlist, allowlistSet)
+	return nodeFingerprintFor(command, tools, normEnv, policy)
+}
+
+func nodeFingerprintFor(command []string, tools NodeToolInputs, normEnv []string, policy []any) string {
 	configPairs := make([][2]string, 0, len(tools.ConfigBlobs))
 	for k, v := range tools.ConfigBlobs {
 		configPairs = append(configPairs, [2]string{k, v})

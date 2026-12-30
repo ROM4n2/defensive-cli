@@ -25,6 +25,10 @@ type PythonToolInputs struct {
 func PythonFingerprintWithAllowlist(command []string, tools PythonToolInputs, env, allowlist []string, allowlistSet bool) string {
 	normEnv := NormalizeEnvWithMode(env, allowlist, allowlistSet)
 	_, policy := policySpec(PythonEnvPolicyDomain, allowlist, allowlistSet)
+	return pythonFingerprintFor(command, tools, normEnv, policy)
+}
+
+func pythonFingerprintFor(command []string, tools PythonToolInputs, normEnv []string, policy []any) string {
 	configPairs := make([][2]string, 0, len(tools.ConfigBlobs))
 	for k, v := range tools.ConfigBlobs {
 		configPairs = append(configPairs, [2]string{k, v})
