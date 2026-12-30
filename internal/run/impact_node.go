@@ -17,9 +17,9 @@ import (
 	"github.com/ROM4n2/defensive-cli/internal/testplan"
 )
 
-func saveNodeImpactBaselineAfterFull(ctx context.Context, root, gitDir, tree, fingerprint string, fpParts reuse.FingerprintParts, verifiedAt, adapter string, runner []string, maxEntries int, saveBaseline bool, deadline time.Time) {
+func saveNodeImpactBaselineAfterFull(ctx context.Context, root, gitDir, tree, fingerprint string, fpParts reuse.FingerprintParts, verifiedAt, adapter string, runner []string, maxEntries int, saveBaseline bool, baseEnv []string, deadline time.Time) {
 	if saveBaseline && ctx.Err() == nil && adapter != "" && len(runner) > 0 {
-		if files, ok, _, canceled := runNodeListProbe(ctx, root, gitDir, runner, adapter, nil, deadline); ok && !canceled && len(files) > 0 {
+		if files, ok, _, canceled := runNodeListProbe(ctx, root, gitDir, runner, adapter, nil, baseEnv, deadline); ok && !canceled && len(files) > 0 {
 			_ = storage.SaveImpactBaseline(
 				storage.ImpactBaselinePath(gitDir),
 				storage.ImpactBaselineRecord{
@@ -93,7 +93,7 @@ func runNodeFullWithBaseline(ctx context.Context, root, gitDir string, cfg confi
 		return *recFail
 	}
 	if fingerprint != "" {
-		saveNodeImpactBaselineAfterFull(ctx, root, gitDir, initialTree, fingerprint, fpParts, record.VerifiedAt, adapter, runner, maxFullEntriesForConfig(cfg), saveBaseline, deadline)
+		saveNodeImpactBaselineAfterFull(ctx, root, gitDir, initialTree, fingerprint, fpParts, record.VerifiedAt, adapter, runner, maxFullEntriesForConfig(cfg), saveBaseline, options.baseEnv(), deadline)
 	}
 	recordOutputSNRFallback(root, options.Version, "node", combined)
 	diagNote := checkUnmatchedDiffRunner(root, options.Version, "node", options.worktreeChanges)
@@ -257,7 +257,7 @@ func runNodeImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 		changedFiles = append(changedFiles, c.Path)
 	}
 	listStart := time.Now()
-	related, relatedOK, relatedErr, canceled := runNodeListProbe(ctx, root, gitDir, runner, adapter, changedFiles, deadline)
+	related, relatedOK, relatedErr, canceled := runNodeListProbe(ctx, root, gitDir, runner, adapter, changedFiles, options.baseEnv(), deadline)
 	options.stats.addProbe(listStart)
 	if canceled {
 		options.stats.setOutcome(storage.RunOutcomeCanceled)
@@ -326,7 +326,7 @@ func runNodeImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 	options.stats.setStrategy(storage.RunStrategyImpactExecuted)
 	options.stats.setUnits(len(toRunIDs), len(toRunIDs), 0, decision.TotalTestable)
 	proc, startErr := timedProcessRun(ctx, options.stats, withHeartbeat(process.Request{
-		Argv: argv, Dir: root, Env: engine.SpawnEnv(root, argv, os.Environ()), Timeout: reqTimeout,
+		Argv: argv, Dir: root, Env: engine.SpawnEnv(root, argv, options.baseEnv()), Timeout: reqTimeout,
 	}, options, argv), false)
 	if startErr != nil {
 		invErr := persistFailureCache(gitDir, initialTree, toRunIDs)

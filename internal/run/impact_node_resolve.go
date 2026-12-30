@@ -262,6 +262,6 @@ func nodeImpactFingerprint(ctx context.Context, root, initialTree, adapter, runn
 			}
 		}
 	}
-	fp, parts := reuse.NodeFingerprintWithParts(command, tools, os.Environ(), cfg.Cache.EnvKeys, cfg.Cache.EnvKeysSet)
+	fp, parts := reuse.NodeFingerprintWithOptions(command, tools, os.Environ(), envPolicyOptions(cfg))
 	return fp, parts, fp != ""
 }

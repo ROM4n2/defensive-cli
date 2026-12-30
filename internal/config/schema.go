@@ -42,6 +42,7 @@ func ConfigSchemaTOML() string {
 #
 # [tests.cache]
 # env_keys = []                               # omitted = full env hash (recommended default)
+# strict_env = false                          # true strips undeclared env from both hash and test subprocesses
 # max_full_entries = 8                        # full-tree LRU entries (1..32)
 #
 # [gate]

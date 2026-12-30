@@ -42,6 +42,7 @@ type Options struct {
 	stats                *runStatsCollector
 	repoCtx              git.RepoContext
 	snapshot             *git.WorktreeSnapshotSession
+	testEnv              []string
 }
 
 type Kind int
@@ -172,6 +173,9 @@ func Run(options Options) (out Result) {
 		return blocked("run: "+err.Error(), action)
 	}
 	options.previewPolicy = newOutputPolicy(cfg)
+	if !options.Acceptance && cfg.Cache.StrictEnv {
+		options.testEnv = effectiveTestBaseEnv(cfg, os.Environ())
+	}
 	defer func() { finishRunOutput(root, options.previewPolicy, &out) }()
 	if options.Acceptance && options.Target != nil {
 		return blocked(
@@ -468,7 +472,7 @@ func executeInvocations(ctx context.Context, root string, invocations []invocati
 			requestTimeout = remaining
 		}
 		argv := scopeRecoveryTestCommand(options, inv.Argv)
-		env := engine.SpawnEnv(root, argv, os.Environ())
+		env := engine.SpawnEnv(root, argv, options.baseEnv())
 		request := withHeartbeat(process.Request{
 			Argv: argv, Dir: root, Env: env, Timeout: requestTimeout,
 		}, options, argv)

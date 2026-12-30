@@ -411,7 +411,7 @@ func runWithImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 			}
 			reqTimeout = remaining
 		}
-		env := engine.SpawnEnv(root, ginv.Argv, os.Environ())
+		env := engine.SpawnEnv(root, ginv.Argv, options.baseEnv())
 		proc, startErr := timedProcessRun(ctx, options.stats, withHeartbeat(process.Request{
 			Argv: ginv.Argv, Dir: root, Env: env, Timeout: reqTimeout,
 		}, options, ginv.Argv), false)

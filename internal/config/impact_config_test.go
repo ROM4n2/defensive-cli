@@ -100,7 +100,32 @@ max_full_entries = 4
 	if err != nil {
 		t.Fatalf("load cache without env_keys: %v", err)
 	}
-	if cfg.Cache.EnvKeysSet || cfg.Cache.MaxFullEntries != 4 {
+	if cfg.Cache.EnvKeysSet || cfg.Cache.MaxFullEntries != 4 || cfg.Cache.StrictEnv {
+		t.Fatalf("cache = %+v", cfg.Cache)
+	}
+
+	writeFile(t, filepath.Join(root, ".dfs.toml"), `
+[tests.cache]
+strict_env = true
+`)
+	cfg, err = Load(root)
+	if err != nil {
+		t.Fatalf("load cache with strict_env: %v", err)
+	}
+	if !cfg.Cache.Configured || !cfg.Cache.StrictEnv || cfg.Cache.EnvKeysSet || cfg.Cache.MaxFullEntries != 8 {
+		t.Fatalf("cache = %+v", cfg.Cache)
+	}
+
+	writeFile(t, filepath.Join(root, ".dfs.toml"), `
+[tests.cache]
+strict_env = true
+env_keys = ["MY_FLAG"]
+`)
+	cfg, err = Load(root)
+	if err != nil {
+		t.Fatalf("load cache with strict_env + env_keys: %v", err)
+	}
+	if !cfg.Cache.StrictEnv || !cfg.Cache.EnvKeysSet || !reflect.DeepEqual(cfg.Cache.EnvKeys, []string{"MY_FLAG"}) {
 		t.Fatalf("cache = %+v", cfg.Cache)
 	}
 }
@@ -300,6 +325,11 @@ func TestLoadRejectsInvalidImpactAndCache(t *testing.T) {
 			name:   "cache-env-key-blank",
 			body:   "[tests.cache]\nenv_keys = [\"\"]\n",
 			needle: "tests.cache.env_keys[0] must be a valid environment variable name",
+		},
+		{
+			name:   "cache-strict-env-type",
+			body:   "[tests.cache]\nstrict_env = \"yes\"\n",
+			needle: "tests.cache.strict_env must be a boolean",
 		},
 	}
 	for _, item := range cases {

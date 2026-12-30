@@ -163,7 +163,7 @@ func parseNodeListOutput(root string, raw []byte) ([]string, bool) {
 	return out, true
 }
 
-func runVitestNodeListProbe(ctx context.Context, root, gitDir, nodeExe, vitestNodeEntry string, changedFiles []string, deadline time.Time) ([]string, bool, string, bool) {
+func runVitestNodeListProbe(ctx context.Context, root, gitDir, nodeExe, vitestNodeEntry string, changedFiles, baseEnv []string, deadline time.Time) ([]string, bool, string, bool) {
 	if ctx.Err() != nil {
 		return nil, false, "canceled", true
 	}
@@ -195,7 +195,7 @@ func runVitestNodeListProbe(ctx context.Context, root, gitDir, nodeExe, vitestNo
 			timeout = rem
 		}
 	}
-	env := withEnvOverrides(os.Environ(), map[string]string{
+	env := withEnvOverrides(baseEnv, map[string]string{
 		"DFS_VITEST_NODE_ENTRY":   vitestNodeEntry,
 		"DFS_VITEST_CHANGED_JSON": string(changedJSON),
 		"DFS_VITEST_LIST_OUT":     listOutPath,
@@ -224,7 +224,7 @@ func runVitestNodeListProbe(ctx context.Context, root, gitDir, nodeExe, vitestNo
 	return files, true, "", false
 }
 
-func runNodeListProbe(ctx context.Context, root, gitDir string, runner []string, adapter string, changedFiles []string, deadline time.Time) ([]string, bool, string, bool) {
+func runNodeListProbe(ctx context.Context, root, gitDir string, runner []string, adapter string, changedFiles, baseEnv []string, deadline time.Time) ([]string, bool, string, bool) {
 	if ctx.Err() != nil {
 		return nil, false, "canceled", true
 	}
@@ -233,7 +233,7 @@ func runNodeListProbe(ctx context.Context, root, gitDir string, runner []string,
 		if !ok {
 			return nil, false, reason, false
 		}
-		return runVitestNodeListProbe(ctx, root, gitDir, nodeExe, vitestNodeEntry, changedFiles, deadline)
+		return runVitestNodeListProbe(ctx, root, gitDir, nodeExe, vitestNodeEntry, changedFiles, baseEnv, deadline)
 	}
 	argv := append([]string(nil), runner...)
 	argv = append(argv, "--listTests", "--json")
@@ -255,7 +255,7 @@ func runNodeListProbe(ctx context.Context, root, gitDir string, runner []string,
 		}
 	}
 	proc, err := process.Run(ctx, process.Request{
-		Argv: argv, Dir: root, Env: engine.SpawnEnv(root, argv, os.Environ()), Timeout: timeout,
+		Argv: argv, Dir: root, Env: engine.SpawnEnv(root, argv, baseEnv), Timeout: timeout,
 	})
 	if err != nil {
 		return nil, false, "cannot run jest list probe: " + err.Error(), false
