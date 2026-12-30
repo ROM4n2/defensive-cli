@@ -14,6 +14,7 @@ import (
 type InspectResult struct {
 	Lines    []string
 	TOML     string
+	JSON     string
 	Template string
 	Reason   string
 	Action   string

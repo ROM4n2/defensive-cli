@@ -14,16 +14,23 @@ func inspectCommand(explicitCwd string, args []string, stdout, stderr io.Writer)
 	impact := false
 	events := false
 	stats := false
+	jsonOutput := false
 	for _, arg := range args {
 		switch arg {
 		case "-h", "--help":
-			fmt.Fprintln(stdout, "usage: dfs-cli [-C DIR] inspect [--toml|--schema|--impact|--events|--stats]")
+			fmt.Fprintln(stdout, "usage: dfs-cli [-C DIR] inspect [--toml|--schema|--impact|--events|--stats] [--json]")
 			fmt.Fprintln(stdout, "  --toml    propose repo .dfs.toml (or commented template if declined)")
 			fmt.Fprintln(stdout, "  --schema  print full commented .dfs.toml schema reference (works anywhere)")
 			fmt.Fprintln(stdout, "  --impact  offline Go import graph candidates; advisory only")
 			fmt.Fprintln(stdout, "  --events  read-only local CLI friction events (works if .dfs.toml fails)")
 			fmt.Fprintln(stdout, "  --stats   read-only bounded run observability stats (not acceptance evidence)")
+			fmt.Fprintln(stdout, "  --json    machine-readable JSON output (valid only with --stats or --events)")
 			return 0
+		case "--json":
+			if jsonOutput {
+				return usage(stderr, "duplicate --json")
+			}
+			jsonOutput = true
 		case "--schema":
 			if schema || toml || impact || events || stats {
 				return usage(stderr, "--schema cannot be combined or repeated")
@@ -53,6 +60,9 @@ func inspectCommand(explicitCwd string, args []string, stdout, stderr io.Writer)
 			return usage(stderr, "unrecognized arguments: "+arg)
 		}
 	}
+	if jsonOutput && !stats && !events {
+		return usage(stderr, "--json is supported only with --stats or --events")
+	}
 	var result run.InspectResult
 	switch {
 	case schema:
@@ -63,9 +73,17 @@ func inspectCommand(explicitCwd string, args []string, stdout, stderr io.Writer)
 		}
 		return 0
 	case stats:
-		result = run.InspectStats(run.Options{ExplicitCwd: explicitCwd})
+		if jsonOutput {
+			result = run.InspectStatsJSON(run.Options{ExplicitCwd: explicitCwd})
+		} else {
+			result = run.InspectStats(run.Options{ExplicitCwd: explicitCwd})
+		}
 	case events:
-		result = run.InspectEvents(run.Options{ExplicitCwd: explicitCwd})
+		if jsonOutput {
+			result = run.InspectEventsJSON(run.Options{ExplicitCwd: explicitCwd})
+		} else {
+			result = run.InspectEvents(run.Options{ExplicitCwd: explicitCwd})
+		}
 	case impact:
 		result = run.InspectImpact(run.Options{ExplicitCwd: explicitCwd})
 	default:
@@ -77,6 +95,13 @@ func inspectCommand(explicitCwd string, args []string, stdout, stderr io.Writer)
 		}
 		output.Block(stderr, result.Reason, result.Action)
 		return 1
+	}
+	if jsonOutput {
+		if _, err := io.WriteString(stdout, result.JSON); err != nil {
+			output.Block(stderr, "inspect could not write JSON output", "retry with a writable output stream.")
+			return 1
+		}
+		return 0
 	}
 	if toml {
 		if _, err := io.WriteString(stdout, result.TOML); err != nil {

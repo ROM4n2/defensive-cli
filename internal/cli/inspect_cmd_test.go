@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -257,6 +258,61 @@ func TestInspectSchemaWorksAnywhereAndMutuallyExclusive(t *testing.T) {
 		code, _, errOut := execCLI(argv...)
 		if code != 1 || !strings.HasPrefix(errOut, "[BLOCK] bad usage") {
 			t.Errorf("%v exit=%d, want 1 usage block, stderr=%q", argv, code, errOut)
+		}
+	}
+}
+
+func TestInspectJSONFlagsAndOutputs(t *testing.T) {
+	for _, argv := range [][]string{
+		{"inspect", "--json"},
+		{"inspect", "--toml", "--json"},
+		{"inspect", "--json", "--toml"},
+		{"inspect", "--schema", "--json"},
+		{"inspect", "--impact", "--json"},
+		{"inspect", "--stats", "--json", "--json"},
+		{"inspect", "--events", "--json", "--json"},
+	} {
+		code, out, errOut := execCLI(argv...)
+		if code != 1 || out != "" || !strings.HasPrefix(errOut, "[BLOCK] bad usage") {
+			t.Errorf("%v exit=%d stdout=%q stderr=%q", argv, code, out, errOut)
+		}
+	}
+
+	repo := initCLIRepo(t)
+	if err := os.WriteFile(filepath.Join(repo, ".dfs.toml"), []byte("[tests\nbroken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, argv := range [][]string{
+		{"-C", repo, "inspect", "--stats", "--json"},
+		{"-C", repo, "inspect", "--json", "--stats"},
+	} {
+		rc, out, errOut := execCLI(argv...)
+		if rc != 0 || errOut != "" || strings.Contains(out, "[NEXT]") {
+			t.Fatalf("%v exit=%d stdout=%q stderr=%q", argv, rc, out, errOut)
+		}
+		var parsed map[string]any
+		if err := json.Unmarshal([]byte(out), &parsed); err != nil {
+			t.Fatalf("%v invalid JSON: %v\n%s", argv, err, out)
+		}
+		if parsed["schema_version"] != float64(1) || parsed["read_only"] != true || parsed["status"] != "absent" {
+			t.Fatalf("%v unexpected JSON: %v", argv, parsed)
+		}
+	}
+
+	for _, argv := range [][]string{
+		{"-C", repo, "inspect", "--events", "--json"},
+		{"-C", repo, "inspect", "--json", "--events"},
+	} {
+		rc, out, errOut := execCLI(argv...)
+		if rc != 0 || errOut != "" || strings.Contains(out, "[NEXT]") {
+			t.Fatalf("%v exit=%d stdout=%q stderr=%q", argv, rc, out, errOut)
+		}
+		var parsed map[string]any
+		if err := json.Unmarshal([]byte(out), &parsed); err != nil {
+			t.Fatalf("%v invalid JSON: %v\n%s", argv, err, out)
+		}
+		if parsed["schema_version"] != float64(1) || parsed["read_only"] != true || parsed["count"] != float64(0) {
+			t.Fatalf("%v unexpected JSON: %v", argv, parsed)
 		}
 	}
 }
