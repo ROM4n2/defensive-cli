@@ -2,8 +2,9 @@
 // reads the stored receipt and the current worktree facts, classifies them
 // through internal/receipt, and renders the result. It never executes
 // tests, never refreshes timestamps, never issues a receipt and never
-// modifies a worktree, real index or receipt. The Git snapshot may write
-// a temporary index and Git objects.
+// modifies a worktree, real index, object database or receipt. Tree hashing
+// uses a throwaway index and object directory backed by alternates so even
+// `.git/objects/` remains untouched.
 package receiptview
 
 import (
@@ -22,8 +23,18 @@ import (
 
 const cliNoticeTTL = 7 * 24 * time.Hour
 
+// OutputFormat selects the rendering format for `dfs-cli receipt`.
+type OutputFormat int
+
+const (
+	FormatText OutputFormat = iota
+	FormatMarkdown
+	FormatJSON
+)
+
 type Options struct {
 	ExplicitCwd string
+	Format      OutputFormat
 	Markdown    bool
 	Version     string
 	Now         func() time.Time
@@ -91,8 +102,13 @@ func Show(options Options) Result {
 		record = storage.Load(statePath)
 		hasReceipt = record.TreeHash != ""
 	}
-	currentTree, treeKnown := git.WorktreeTreeHashForRoot(root)
+	currentTree, treeKnown := git.WorktreeTreeHashReadOnlyForRoot(root)
 	head, _ := git.HeadFullSHA(root)
+
+	format := options.Format
+	if format == FormatText && options.Markdown {
+		format = FormatMarkdown
+	}
 
 	acceptanceMatches := false
 	if record.AcceptanceKey != "" && len(cfg.AcceptanceCommand) > 0 {
@@ -114,7 +130,7 @@ func Show(options Options) Result {
 		}
 	}
 	var cliEvents []receipt.CLIEventSummary
-	if !options.Markdown {
+	if format != FormatMarkdown {
 		now := time.Now
 		if options.Now != nil {
 			now = options.Now
@@ -156,9 +172,19 @@ func Show(options Options) Result {
 		ImpactSummary:        summary,
 		CLIEvents:            cliEvents,
 	})
-	text := view.RenderText()
-	if options.Markdown {
+	var text string
+	switch format {
+	case FormatJSON:
+		rendered, renderErr := view.RenderJSON()
+		if renderErr != nil {
+			return blocked("receipt: cannot encode JSON output.",
+				"retry `dfs-cli receipt --json` after verifying repository state.")
+		}
+		text = rendered
+	case FormatMarkdown:
 		text = view.RenderMarkdown()
+	default:
+		text = view.RenderText()
 	}
 	return Result{ExitCode: 0, Text: strings.TrimSuffix(text, "\n") + "\n"}
 }
@@ -192,13 +218,15 @@ func filterActiveCLIEvents(events []storage.CLIEvent, currentVersion string, now
 }
 
 // FormatFlag parses the --format value for the receipt command.
-func FormatFlag(value string) (bool, error) {
+func FormatFlag(value string) (OutputFormat, error) {
 	switch strings.ToLower(strings.TrimSpace(value)) {
 	case "", "text":
-		return false, nil
+		return FormatText, nil
 	case "markdown", "md":
-		return true, nil
+		return FormatMarkdown, nil
+	case "json":
+		return FormatJSON, nil
 	default:
-		return false, fmt.Errorf("invalid choice: %s (choose from 'text', 'markdown')", value)
+		return FormatText, fmt.Errorf("invalid choice: %s (choose from 'text', 'markdown', 'json')", value)
 	}
 }

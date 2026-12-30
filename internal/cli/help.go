@@ -9,8 +9,8 @@ func printHelp(w io.Writer) {
 	fmt.Fprintln(w, "usage: dfs-cli [-C DIR] <run|check|handoff|receipt|install|inspect> ...")
 	fmt.Fprintln(w, "  run [TARGET] [--filter PATTERN] [--acceptance|--discover|--fresh]  run tests and issue a tree-hash receipt")
 	fmt.Fprintln(w, "  check --mode stop|pre-commit|ci|pre-push [--only STEP] [--emit-baseline] [--ratchet-guard] [--structure-base REV]  audit gate")
-	fmt.Fprintln(w, "  receipt [--format text|markdown] [--markdown]  read-only receipt summary")
-	fmt.Fprintln(w, "  inspect [--toml|--schema|--impact|--events|--stats]  read-only discovery and .dfs.toml schema")
+	fmt.Fprintln(w, "  receipt [--format text|markdown|json] [--markdown] [--json]  read-only receipt summary")
+	fmt.Fprintln(w, "  inspect [--toml|--schema|--impact|--events|--stats] [--json]  read-only discovery and .dfs.toml schema")
 	fmt.Fprintln(w, "  handoff rotate|verify [--target DIR] [--json]  session handoff rotation and verification")
 	fmt.Fprintln(w, "  install [--target DIR] [--agent none|claude|pi] [--dry-run] [--print]  mount overlay hooks")
 	fmt.Fprintln(w, "  tips: `dfs-cli <command> --help` for details; `dfs-cli inspect --schema` for all .dfs.toml options")
@@ -42,10 +42,11 @@ func printCheckHelp(w io.Writer) {
 }
 
 func printReceiptHelp(w io.Writer) {
-	fmt.Fprintln(w, "usage: dfs-cli [-C DIR] receipt [--format text|markdown] [--markdown]")
-	fmt.Fprintln(w, "  --format FMT   output format: text (default) or markdown")
+	fmt.Fprintln(w, "usage: dfs-cli [-C DIR] receipt [--format text|markdown|json] [--markdown] [--json]")
+	fmt.Fprintln(w, "  --format FMT   output format: text (default), markdown, or json")
 	fmt.Fprintln(w, "  --markdown     PR-pasteable Markdown summary (omits argv and CLI notices)")
-	fmt.Fprintln(w, "  notes: strictly read-only; never runs tests or issues a receipt")
+	fmt.Fprintln(w, "  --json         machine-readable redacted JSON (schema_version=1, read-only)")
+	fmt.Fprintln(w, "  notes: strictly read-only; never runs tests, writes git objects, or issues a receipt")
 	fmt.Fprintln(w, "  diagnostics: `dfs-cli inspect --events` (anomalies) | `dfs-cli inspect --stats` (timings)")
 }
 

@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"sort"
 
-	"github.com/ROM4n2/defensive-cli/internal/git"
 	"github.com/ROM4n2/defensive-cli/internal/storage"
 )
 
@@ -16,19 +15,9 @@ func InspectStats(options Options) InspectResult {
 	result := InspectResult{
 		Action: "stats are read-only local diagnostics under <git-dir>/dfs-run-stats.json (not acceptance evidence; omitted from receipt --markdown).",
 	}
-	root := resolveRoot(options.ExplicitCwd)
-	if root == "" || !git.IsInsideWorkTree(root) {
-		result.Reason = "inspect --stats requires a Git worktree"
-		result.Action = "run `dfs-cli inspect --stats` from inside a Git repository."
-		result.ExitCode = 1
-		return result
-	}
-	gitDir, ok := git.Dir(root)
+	gitDir, errRes, ok := resolveReadOnlyGitDir(options.ExplicitCwd, "--stats")
 	if !ok {
-		result.Reason = "inspect --stats cannot resolve the git directory"
-		result.Action = "run `dfs-cli inspect --stats` from inside a Git repository."
-		result.ExitCode = 1
-		return result
+		return errRes
 	}
 
 	rec, status := storage.LoadRunStatsStatus(storage.RunStatsPath(gitDir))

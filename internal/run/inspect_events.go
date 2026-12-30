@@ -3,7 +3,6 @@ package run
 import (
 	"fmt"
 
-	"github.com/ROM4n2/defensive-cli/internal/git"
 	"github.com/ROM4n2/defensive-cli/internal/storage"
 )
 
@@ -15,19 +14,9 @@ func InspectEvents(options Options) InspectResult {
 	result := InspectResult{
 		Action: "events are local redacted telemetry under <git-dir>/dfs-cli-events.jsonl (omitted from receipt --markdown).",
 	}
-	root := resolveRoot(options.ExplicitCwd)
-	if root == "" || !git.IsInsideWorkTree(root) {
-		result.Reason = "inspect --events requires a Git worktree"
-		result.Action = "run `dfs-cli inspect --events` from inside a Git repository."
-		result.ExitCode = 1
-		return result
-	}
-	gitDir, ok := git.Dir(root)
+	gitDir, errRes, ok := resolveReadOnlyGitDir(options.ExplicitCwd, "--events")
 	if !ok {
-		result.Reason = "inspect --events cannot resolve the git directory"
-		result.Action = "run `dfs-cli inspect --events` from inside a Git repository."
-		result.ExitCode = 1
-		return result
+		return errRes
 	}
 	events := storage.LoadCLIEvents(storage.CLIEventsPath(gitDir))
 	if len(events) == 0 {

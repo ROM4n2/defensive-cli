@@ -2,13 +2,17 @@ package receiptview
 
 import (
 	"bytes"
+	"encoding/json"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 
 	"github.com/ROM4n2/defensive-cli/internal/git"
+	"github.com/ROM4n2/defensive-cli/internal/receipt"
 	"github.com/ROM4n2/defensive-cli/internal/storage"
 )
 
@@ -175,18 +179,137 @@ func TestShowOutsideGitRepoIsBlocked(t *testing.T) {
 }
 
 func TestFormatFlag(t *testing.T) {
-	if markdown, err := FormatFlag("markdown"); err != nil || !markdown {
-		t.Errorf("markdown: %v, %v", markdown, err)
+	if fmtOut, err := FormatFlag("markdown"); err != nil || fmtOut != FormatMarkdown {
+		t.Errorf("markdown: %v, %v", fmtOut, err)
 	}
-	if markdown, err := FormatFlag("md"); err != nil || !markdown {
-		t.Errorf("md: %v, %v", markdown, err)
+	if fmtOut, err := FormatFlag("md"); err != nil || fmtOut != FormatMarkdown {
+		t.Errorf("md: %v, %v", fmtOut, err)
 	}
-	if markdown, err := FormatFlag("text"); err != nil || markdown {
-		t.Errorf("text: %v, %v", markdown, err)
+	if fmtOut, err := FormatFlag("text"); err != nil || fmtOut != FormatText {
+		t.Errorf("text: %v, %v", fmtOut, err)
 	}
-	if _, err := FormatFlag("json"); err == nil {
-		t.Error("json must be rejected")
+	if fmtOut, err := FormatFlag("json"); err != nil || fmtOut != FormatJSON {
+		t.Errorf("json: %v, %v", fmtOut, err)
 	}
+	if _, err := FormatFlag("yaml"); err == nil {
+		t.Error("yaml must be rejected")
+	}
+}
+
+func TestShowJSONRedactionAndZeroObjectWrites(t *testing.T) {
+	listObjects := func(t *testing.T, repo string) string {
+		t.Helper()
+		gd, ok := git.Dir(repo)
+		if !ok {
+			t.Fatal("missing git dir")
+		}
+		var names []string
+		err := filepath.WalkDir(filepath.Join(gd, "objects"), func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if !d.IsDir() {
+				rel, relErr := filepath.Rel(gd, path)
+				if relErr != nil {
+					return relErr
+				}
+				names = append(names, filepath.ToSlash(rel))
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sort.Strings(names)
+		return strings.Join(names, "\n")
+	}
+
+	t.Run("no evidence JSON", func(t *testing.T) {
+		repo := receiptRepo(t)
+		res := Show(Options{ExplicitCwd: repo, Format: FormatJSON})
+		if res.ExitCode != 0 {
+			t.Fatalf("exit=%d reason=%q", res.ExitCode, res.Reason)
+		}
+		var parsed receipt.JSONView
+		if err := json.Unmarshal([]byte(res.Text), &parsed); err != nil {
+			t.Fatalf("invalid JSON: %v\n%s", err, res.Text)
+		}
+		if parsed.SchemaVersion != 1 || !parsed.ReadOnly || parsed.Status != "no_evidence" || parsed.StopEvidence.IsStopPass {
+			t.Fatalf("unexpected JSON: %+v", parsed)
+		}
+		if strings.Contains(res.Text, repo) {
+			t.Fatalf("JSON leaked absolute worktree path:\n%s", res.Text)
+		}
+	})
+
+	t.Run("current full and expired impact JSON with zero object writes", func(t *testing.T) {
+		repo := receiptRepo(t)
+		tree := receiptTree(t, repo)
+		secretCmd := "synthetic-secret-flag"
+		receiptSave(t, repo, storage.Record{
+			TreeHash:   tree,
+			Target:     "all",
+			VerifiedAt: "2026-12-24T00:00:00+00:00",
+			Runner:     "go",
+			Source:     "executed",
+			Command:    []string{"go", "test", "./...", secretCmd},
+		})
+		cur := Show(Options{ExplicitCwd: repo, Format: FormatJSON})
+		if cur.ExitCode != 0 {
+			t.Fatalf("exit=%d reason=%q", cur.ExitCode, cur.Reason)
+		}
+		if strings.Contains(cur.Text, secretCmd) || strings.Contains(cur.Text, repo) {
+			t.Fatalf("JSON leaked sensitive text:\n%s", cur.Text)
+		}
+		var curView receipt.JSONView
+		if err := json.Unmarshal([]byte(cur.Text), &curView); err != nil {
+			t.Fatal(err)
+		}
+		if curView.Status != "current" || curView.Scope != "full" || curView.CommandStatus != "recorded" || curView.StopEvidence.IsStopPass {
+			t.Fatalf("unexpected current JSON: %+v", curView)
+		}
+
+		// Dirty repo + impact summary must NOT write any new objects to .git/objects/.
+		if err := os.WriteFile(filepath.Join(repo, "calc.go"), []byte("package calc\nvar X = 2\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(repo, "extra.go"), []byte("package calc\nvar Y = 3\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		receiptSave(t, repo, storage.Record{
+			TreeHash:     tree,
+			Target:       "impact:1/4",
+			VerifiedAt:   "2026-12-24T00:00:00+00:00",
+			Runner:       "go",
+			Source:       "mixed",
+			BaselineTree: strings.Repeat("b", 40),
+			ImpactSummary: &storage.ImpactSummary{
+				Ran: 1, Reused: 3, Total: 4,
+				Units: []string{"internal/private"}, Triggers: []string{"private-e2e"},
+			},
+		})
+		beforeObjs := listObjects(t, repo)
+		exp := Show(Options{ExplicitCwd: repo, Format: FormatJSON})
+		afterObjs := listObjects(t, repo)
+		if beforeObjs != afterObjs {
+			t.Fatalf("receipt --json wrote to .git/objects/!\nbefore: %s\nafter:  %s", beforeObjs, afterObjs)
+		}
+		if exp.ExitCode != 0 {
+			t.Fatalf("exit=%d reason=%q", exp.ExitCode, exp.Reason)
+		}
+		for _, forbidden := range []string{"internal/private", "private-e2e", repo} {
+			if strings.Contains(exp.Text, forbidden) {
+				t.Fatalf("impact JSON leaked %q:\n%s", forbidden, exp.Text)
+			}
+		}
+		var expView receipt.JSONView
+		if err := json.Unmarshal([]byte(exp.Text), &expView); err != nil {
+			t.Fatal(err)
+		}
+		if expView.Status != "expired" || expView.Scope != "impact" || expView.ImpactSummary == nil || expView.ImpactSummary.UnitsCount != 1 || expView.ImpactSummary.TriggersCount != 1 {
+			t.Fatalf("unexpected impact JSON: %+v", expView)
+		}
+	})
 }
 
 func TestShowDoesNotModifyReceiptCacheOrIndex(t *testing.T) {
