@@ -19,6 +19,7 @@ type JSONView struct {
 	Worktree                string             `json:"worktree"`
 	Head                    string             `json:"head"`
 	Tree                    string             `json:"tree"`
+	TreeChecked             bool               `json:"tree_checked"`
 	ReceiptTree             string             `json:"receipt_tree"`
 	BaselineTree            string             `json:"baseline_tree"`
 	Status                  string             `json:"status"`
@@ -80,6 +81,7 @@ func (v View) ToJSON() JSONView {
 		Worktree:                v.Worktree,
 		Head:                    v.Head,
 		Tree:                    v.CurrentTree,
+		TreeChecked:             v.TreeChecked,
 		ReceiptTree:             v.TreeHash,
 		BaselineTree:            v.BaselineTree,
 		Status:                  v.statusKey(),
@@ -172,7 +174,7 @@ func (v View) stopEvidenceKey() string {
 
 func (v View) acceptanceKey() string {
 	switch {
-	case v.Status == StatusUnknown:
+	case v.Status == StatusUnknown && (!v.TreeSkipped || v.TreeHash == "unknown"):
 		return "unknown"
 	case v.AcceptanceVerified:
 		return "verified"
