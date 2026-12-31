@@ -271,7 +271,14 @@ func collectUnitBlobs(unitID string, snap testplan.GoGraphSnapshot, blobs map[st
 			continue
 		}
 		visited[id] = true
-		for _, list := range [][]string{node.Imports, node.Deps, node.TestImports, node.XTestImports} {
+		edgeLists := [][]string{node.Imports, node.Deps}
+		if id == unitID {
+			// Only the tested unit itself compiles its own test files and test imports.
+			// Transitive dependencies contribute production code and embed files only,
+			// ensuring parity between single-package and full-repo `go list -deps -test`.
+			edgeLists = append(edgeLists, node.TestImports, node.XTestImports)
+		}
+		for _, list := range edgeLists {
 			for _, dep := range list {
 				if !visited[dep] {
 					if _, exists := snap.Nodes[dep]; exists {
@@ -284,12 +291,19 @@ func collectUnitBlobs(unitID string, snap testplan.GoGraphSnapshot, blobs map[st
 	files := make(map[string]string)
 	for id := range visited {
 		node := snap.Nodes[id]
-		for _, list := range [][]string{node.CodeFiles, node.TestFiles, node.CgoFiles} {
+		fileLists := [][]string{node.CodeFiles, node.CgoFiles}
+		if id == unitID {
+			fileLists = append(fileLists, node.TestFiles)
+		}
+		for _, list := range fileLists {
 			for _, f := range list {
 				if h, ok := blobs[f]; ok {
 					files[f] = h
 				}
 			}
+		}
+		if id != unitID {
+			continue
 		}
 		prefix := "testdata/"
 		if node.Dir != "." && node.Dir != "" {

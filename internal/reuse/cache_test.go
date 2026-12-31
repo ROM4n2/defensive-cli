@@ -86,3 +86,34 @@ func TestUnitCacheLookupValidationAndInvalidation(t *testing.T) {
 		t.Fatalf("x/a should clear from last failed, got %v", state.LastFailedUnits)
 	}
 }
+
+func TestRecordTargetedUnitPassesPreservesLastFailedUnitsAndFullEntries(t *testing.T) {
+	ts := "2027-01-01T00:00:00+00:00"
+	var state UnitCacheState
+	UpsertFullPass(&state, "base", "fp", ts, 8)
+	state.LastFailedUnits = []string{"x/failed"}
+
+	saved := RecordTargetedUnitPasses(&state, map[string]UnitProof{
+		"x/failed": {BaselineTree: "base", Fingerprint: "fp", UnitHash: "hf", PassedCount: 2, VerifiedAt: ts},
+		"x/zero":   {BaselineTree: "base", Fingerprint: "fp", UnitHash: "hz", PassedCount: 0, VerifiedAt: ts},
+		"x/ok":     {BaselineTree: "base", Fingerprint: "fp", UnitHash: "ho", PassedCount: 3, VerifiedAt: ts},
+	})
+	if saved != 1 {
+		t.Fatalf("saved = %d, want 1", saved)
+	}
+	if _, exists := state.UnitProofs["x/failed"]; exists {
+		t.Fatalf("targeted pass must not record proof for unit in LastFailedUnits")
+	}
+	if _, exists := state.UnitProofs["x/zero"]; exists {
+		t.Fatalf("targeted pass must not record zero-test proof")
+	}
+	if _, ok := LookupUnitPass(state, "x/ok", "base", "fp", "ho", true); !ok {
+		t.Fatalf("expected saved targeted proof for x/ok to hit LookupUnitPass")
+	}
+	if !reflect.DeepEqual(state.LastFailedUnits, []string{"x/failed"}) {
+		t.Fatalf("targeted pass must not alter LastFailedUnits: %v", state.LastFailedUnits)
+	}
+	if len(state.FullEntries) != 1 || state.FullEntries[0].Tree != "base" {
+		t.Fatalf("targeted pass must not alter FullEntries: %+v", state.FullEntries)
+	}
+}

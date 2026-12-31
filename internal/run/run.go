@@ -110,6 +110,7 @@ type Result struct {
 	Recovery           *Recovery
 	LogSpill           *LogSpill
 	ConfigUnknownKey   bool
+	ProofSaved         int
 	preservePriorProof bool
 }
 
@@ -369,6 +370,10 @@ func Run(options Options) (out Result) {
 		}
 		return runWithResume(ctx, root, plan, initialTree, timeout, deadline, engineName, effectiveCommand, changes, options)
 	}
+	var targetedProof targetedGoProofPlan
+	if targeted {
+		targetedProof, invocations = prepareTargetedGoProof(root, base, gitDir, cfg, engineName, acceptance, plan, options, deadline, invocations)
+	}
 	results, failure := executeInvocations(ctx, root, invocations, timeout, deadline, options)
 	if failure != nil {
 		return *failure
@@ -388,17 +393,26 @@ func Run(options Options) (out Result) {
 		)
 	}
 	if exitCode != 0 {
+		var cacheErr error
+		if targeted && engineName == "go" && len(results) > 0 {
+			cacheErr = persistFailureCache(gitDir, initialTree, failedPackagesFromStream(results[0].Stdout, nil))
+		}
 		reason := fmt.Sprintf("run: `%s` exited %d.", strings.Join(plan.Argv, " "), exitCode)
 		if len(failedModules) > 0 {
 			reason = fmt.Sprintf("run: go test failed in module(s): %s (exit %d).", strings.Join(failedModules, ", "), exitCode)
 		}
-		return blockedWithTail(
+		res := blockedWithTail(
 			combined,
 			reason,
 			fmt.Sprintf("fix the failure above, then re-run `%s`.", invocationName),
 		)
+		return appendCacheInvalidationErr(res, cacheErr)
 	}
 
+	var pendingProofs map[string]reuse.UnitProof
+	if targeted && targetedProof.eligible {
+		pendingProofs = buildTargetedGoProofs(ctx, root, cfg, initialTree, targetedProof, results, options)
+	}
 	finalTree, ok := timedWorktreeTreeHashWithSession(stats, root, snapshot)
 	if !ok {
 		return blockedWithTail(
@@ -417,8 +431,10 @@ func Run(options Options) (out Result) {
 			fmt.Sprintf("stop concurrent edits or tracked output writes, then re-run `%s`.", invocationName),
 		)
 	case receipt.VerdictTargetedPass:
+		proofSaved := persistTargetedUnitProofs(gitDir, pendingProofs)
 		return Result{
 			ExitCode: 0, Kind: KindTargeted, Tail: combined, Scope: plan.Label, TreeHash: initialTree,
+			ProofSaved: proofSaved,
 		}
 	case receipt.VerdictRecordPass:
 		accepted := ""

@@ -165,21 +165,23 @@ func runCommand(explicitCwd string, args []string, stdout, stderr io.Writer) int
 	}
 	switch result.Kind {
 	case run.KindVerified:
-		reused := 0
+		ran, reused := 0, 0
 		if result.ImpactSummary != nil {
+			ran = result.ImpactSummary.Ran
 			reused = result.ImpactSummary.Reused
 		}
-		output.VerifiedWithProvenance(stdout, result.Scope, result.TreeHash, result.Runner, result.Source, result.BaselineTree, reused)
+		output.VerifiedWithProvenance(stdout, result.Scope, result.TreeHash, result.Runner, result.Source, result.BaselineTree, ran, reused)
 	case run.KindVerifiedRepository:
 		output.VerifiedRepository(stdout, result.Scope, result.TreeHash)
 	case run.KindTargeted:
-		output.Targeted(stdout, result.Scope, result.TreeHash)
+		output.TargetedWithProof(stdout, result.Scope, result.TreeHash, result.ProofSaved)
 	case run.KindReused:
-		reused := 0
+		ran, reused := 0, 0
 		if result.ImpactSummary != nil {
+			ran = result.ImpactSummary.Ran
 			reused = result.ImpactSummary.Reused
 		}
-		output.ReusedWithProvenance(stdout, result.Scope, result.TreeHash, result.Runner, result.Source, result.BaselineTree, reused)
+		output.ReusedWithProvenance(stdout, result.Scope, result.TreeHash, result.Runner, result.Source, result.BaselineTree, ran, reused)
 	case run.KindBlocked:
 		output.Block(stderr, result.Reason, appendVersionHint(result.Action, result.ConfigUnknownKey))
 	}
