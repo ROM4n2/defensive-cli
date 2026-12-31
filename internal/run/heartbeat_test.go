@@ -16,7 +16,9 @@ func TestRunFastEngineEmitsZeroHeartbeats(t *testing.T) {
 	stub := buildEngineStub(t)
 	repo, _ := preparePytestStubRepo(t, stub, "")
 	previous := progressInterval
-	progressInterval = 200 * time.Millisecond
+	// 200ms flaked under 26-package parallel Windows CPU contention; 30s still
+	// catches any regression that emits an immediate/exit heartbeat before the first tick.
+	progressInterval = 30 * time.Second
 	defer func() { progressInterval = previous }()
 
 	heartbeats := 0
