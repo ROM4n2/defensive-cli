@@ -56,6 +56,7 @@ type BaselineFingerprintParts struct {
 	ToolsHash         string            `json:"tools_hash,omitempty"`          // sha256 of OS/arch + toolchain/manifest/config blobs
 	EnvHash           string            `json:"env_hash,omitempty"`            // sha256 of normalized env
 	EnvCategoryHashes map[string]string `json:"env_category_hashes,omitempty"` // sha256 per fixed non-sensitive category
+	EnvKeyDigests     map[string]string `json:"env_key_digests,omitempty"`     // sha256(key)->sha256(entry) prefixes; no raw names/values
 }
 
 // ImpactBaselineRecord persists the verified full-suite tree hash, fingerprint,

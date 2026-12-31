@@ -164,6 +164,7 @@ func GoFingerprintWithOptions(candidates []Candidate, tools any, env []string, o
 	for i, c := range candidates {
 		pairs[i] = []any{c.Argv, c.Label}
 	}
+	envDigests, envNames := ComputeEnvKeyDigests(normEnv)
 	return fp, FingerprintParts{
 		Policy:            policyMode,
 		PolicyHash:        hashJSON(policy),
@@ -171,6 +172,8 @@ func GoFingerprintWithOptions(candidates []Candidate, tools any, env []string, o
 		ToolsHash:         hashJSON([]any{runtime.GOOS, runtime.GOARCH, tools}),
 		EnvHash:           hashJSON(normEnv),
 		EnvCategoryHashes: ComputeEnvCategoryHashes(normEnv),
+		EnvKeyDigests:     envDigests,
+		EnvKeyNames:       envNames,
 	}
 }
 
@@ -183,6 +186,7 @@ func NodeFingerprintWithOptions(command []string, tools NodeToolInputs, env []st
 	if fp == "" {
 		return "", FingerprintParts{}
 	}
+	envDigests, envNames := ComputeEnvKeyDigests(normEnv)
 	return fp, FingerprintParts{
 		Policy:      policyMode,
 		PolicyHash:  hashJSON(policy),
@@ -200,6 +204,8 @@ func NodeFingerprintWithOptions(command []string, tools NodeToolInputs, env []st
 		}),
 		EnvHash:           hashJSON(normEnv),
 		EnvCategoryHashes: ComputeEnvCategoryHashes(normEnv),
+		EnvKeyDigests:     envDigests,
+		EnvKeyNames:       envNames,
 	}
 }
 
@@ -212,6 +218,7 @@ func PythonFingerprintWithOptions(command []string, tools PythonToolInputs, env 
 	if fp == "" {
 		return "", FingerprintParts{}
 	}
+	envDigests, envNames := ComputeEnvKeyDigests(normEnv)
 	return fp, FingerprintParts{
 		Policy:      policyMode,
 		PolicyHash:  hashJSON(policy),
@@ -227,5 +234,7 @@ func PythonFingerprintWithOptions(command []string, tools PythonToolInputs, env 
 		}),
 		EnvHash:           hashJSON(normEnv),
 		EnvCategoryHashes: ComputeEnvCategoryHashes(normEnv),
+		EnvKeyDigests:     envDigests,
+		EnvKeyNames:       envNames,
 	}
 }

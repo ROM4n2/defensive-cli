@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- **Changed env key diagnostics in `inspect --impact` (#148):** baselines now persist additive salted SHA-256 prefixes (`env_key_digests`, no raw names or values; `schema: 1` unchanged). On fingerprint mismatch, `inspect --impact --json` reports `changed_env_keys[]` (resolved live from the current process env, values never shown, never persisted or logged in `fallback_reason`, receipts, events, or stats) and `removed_env_keys_count`, while text mode adds an advisory hint for stabilizing session-scoped keys via `[tests.cache].env_keys` / `strict_env = true`. The default full-env policy remains fail-closed.
+
 ### Fixed
 
 - **Advisory `inspect --toml` with existing `.dfs.toml` and `version` subcommand alias (#149):** `dfs-cli inspect --toml` now emits a read-only proposal (or commented template when declined) prefixed with an advisory header when `.dfs.toml` already exists, without ever modifying the existing file. Added `dfs-cli version` as an alias for `--version`.

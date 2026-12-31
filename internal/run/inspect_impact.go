@@ -120,6 +120,7 @@ func evaluateImpactInspect(explicitCwd string) (inspectImpactJSONPayload, Inspec
 		Modules:         []string{},
 		MatchedTriggers: []string{},
 		Units:           []inspectImpactUnitJSON{},
+		ChangedEnvKeys:  []string{},
 	}
 
 	engineName := engine.For(cfg.TestCommand)
@@ -235,7 +236,9 @@ func evaluateImpactInspect(explicitCwd string) (inspectImpactJSONPayload, Inspec
 			}
 		}
 		if baseline.Fingerprint != fingerprint {
-			report.FallbackReason = reuse.DescribeFingerprintChange(storageToReuseFingerprintParts(baseline.FingerprintParts), fpParts, cfg.Cache.EnvKeysSet)
+			oldParts := storageToReuseFingerprintParts(baseline.FingerprintParts)
+			report.FallbackReason = reuse.DescribeFingerprintChange(oldParts, fpParts, cfg.Cache.EnvKeysSet)
+			applyChangedEnvDiagnostics(&report, oldParts, fpParts)
 			return report, InspectResult{}, true
 		}
 		if len(diffRes.Changes) == 0 {

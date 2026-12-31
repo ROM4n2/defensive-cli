@@ -168,6 +168,7 @@ func reuseToStorageFingerprintParts(p reuse.FingerprintParts) *storage.BaselineF
 		ToolsHash:         p.ToolsHash,
 		EnvHash:           p.EnvHash,
 		EnvCategoryHashes: cloneStringMap(p.EnvCategoryHashes),
+		EnvKeyDigests:     cloneStringMap(p.EnvKeyDigests),
 	}
 }
 
@@ -182,6 +183,7 @@ func storageToReuseFingerprintParts(p *storage.BaselineFingerprintParts) reuse.F
 		ToolsHash:         p.ToolsHash,
 		EnvHash:           p.EnvHash,
 		EnvCategoryHashes: cloneStringMap(p.EnvCategoryHashes),
+		EnvKeyDigests:     cloneStringMap(p.EnvKeyDigests),
 	}
 }
 

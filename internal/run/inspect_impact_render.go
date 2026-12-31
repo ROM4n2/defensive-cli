@@ -29,15 +29,17 @@ type inspectImpactJSONPayload struct {
 	BaselineTree      string                  `json:"baseline_tree"`
 	CurrentTree       string                  `json:"current_tree"`
 	Modules           []string                `json:"modules"`
-	ChangedFilesCount int                     `json:"changed_files_count"`
-	TotalTestable     int                     `json:"total_testable"`
-	SelectedCount     int                     `json:"selected_count"`
-	RunCount          int                     `json:"run_count"`
-	ReuseCount        int                     `json:"reuse_count"`
-	MatchedTriggers   []string                `json:"matched_triggers"`
-	Units             []inspectImpactUnitJSON `json:"units"`
-	UnitsTruncated    bool                    `json:"units_truncated"`
-	FallbackReason    string                  `json:"fallback_reason"`
+	ChangedFilesCount   int                     `json:"changed_files_count"`
+	TotalTestable       int                     `json:"total_testable"`
+	SelectedCount       int                     `json:"selected_count"`
+	RunCount            int                     `json:"run_count"`
+	ReuseCount          int                     `json:"reuse_count"`
+	MatchedTriggers     []string                `json:"matched_triggers"`
+	Units               []inspectImpactUnitJSON `json:"units"`
+	UnitsTruncated      bool                    `json:"units_truncated"`
+	FallbackReason      string                  `json:"fallback_reason"`
+	ChangedEnvKeys      []string                `json:"changed_env_keys"`
+	RemovedEnvKeysCount int                     `json:"removed_env_keys_count"`
 }
 
 // InspectImpact computes the read-only Go impact preview using the same
@@ -108,6 +110,21 @@ func InspectImpact(options Options) InspectResult {
 			}
 		}
 		lines = append(lines, "Fallback: "+report.FallbackReason+".")
+		if len(report.ChangedEnvKeys) > 0 {
+			shown := report.ChangedEnvKeys
+			suffix := ""
+			if len(shown) > maxInspectImpactTextUnits {
+				suffix = fmt.Sprintf(" ... %d more", len(shown)-maxInspectImpactTextUnits)
+				shown = shown[:maxInspectImpactTextUnits]
+			}
+			lines = append(lines, "Changed env keys: "+strings.Join(shown, ", ")+" (values omitted)"+suffix)
+		}
+		if report.RemovedEnvKeysCount > 0 {
+			lines = append(lines, fmt.Sprintf("Removed env keys: %d", report.RemovedEnvKeysCount))
+		}
+		if len(report.ChangedEnvKeys) > 0 || report.RemovedEnvKeysCount > 0 {
+			lines = append(lines, "Hint: session-scoped keys (e.g. agent harness/terminal) bust the full-env baseline; declare [tests.cache].env_keys (optionally strict_env = true) to stabilize; see dfs-cli inspect --schema.")
+		}
 		return InspectResult{
 			Lines:  lines,
 			Action: "use the full test entry; candidates are research evidence, not coverage.",

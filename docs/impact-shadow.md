@@ -45,7 +45,15 @@ fail closed with `exit 1` (`[BLOCK]` / `[NEXT]` on `stderr`, empty `stdout`).
 `modules[]`, `changed_files_count`, `total_testable`, `selected_count`,
 `run_count`, `reuse_count`, `matched_triggers[]`, `units[]` (each with `id`,
 `module_dir`, `action`, `cacheable`, `reason`; capped at 200 with
-`units_truncated`), and `fallback_reason`.
+`units_truncated`), `fallback_reason`, `changed_env_keys[]` (sorted live env
+key names added or changed since the baseline; capped at 50, values never shown,
+raw names never persisted or logged), and `removed_env_keys_count`.
+
+When session-scoped variables (such as agent harness or terminal vars) bust the
+default full-env baseline, text mode adds an advisory hint to declare
+`[tests.cache].env_keys` (optionally with `strict_env = true`) to stabilize
+cache hits across sessions; the default full-env fingerprint policy remains
+fail-closed.
 
 ## Probe limits
 

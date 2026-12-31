@@ -36,6 +36,8 @@ type FingerprintParts struct {
 	ToolsHash         string
 	EnvHash           string
 	EnvCategoryHashes map[string]string
+	EnvKeyDigests     map[string]string
+	EnvKeyNames       map[string]string `json:"-"` // live-only; never persisted or logged
 }
 
 func (p FingerprintParts) Complete() bool {
