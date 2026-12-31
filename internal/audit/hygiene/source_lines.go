@@ -74,23 +74,48 @@ func validSourcePattern(pattern string) bool {
 // Full literal repository paths override glob matches. Otherwise, the strictest
 // matching cap wins. No pattern match leaves the existing global limit intact.
 func sourceLineLimit(rel string, cfg Config) int {
-	if limit, ok := cfg.MaxSourceLinesPatterns[rel]; ok {
-		return limit
+	limit, _ := resolveSourceLineLimit(rel, cfg)
+	return limit
+}
+
+func resolveSourceLineLimit(rel string, cfg Config) (int, bool) {
+	exactCap := 0
+	if limit, ok := cfg.MaxSourceLinesPatterns[rel]; ok && limit > 0 {
+		exactCap = limit
+	}
+	if !strings.ContainsAny(rel, "*?[") {
+		if limit, ok := cfg.MaxLinesByGlob[rel]; ok && limit > 0 && (exactCap == 0 || limit < exactCap) {
+			exactCap = limit
+		}
+	}
+	if exactCap > 0 {
+		return exactCap, true
 	}
 	cap := 0
 	for pattern, limit := range cfg.MaxSourceLinesPatterns {
-		if leak.PathPatternMatch(rel, pattern) && (cap == 0 || limit < cap) {
+		if limit > 0 && leak.PathPatternMatch(rel, pattern) && (cap == 0 || limit < cap) {
+			cap = limit
+		}
+	}
+	for pattern, limit := range cfg.MaxLinesByGlob {
+		if limit <= 0 {
+			continue
+		}
+		if matched, err := matchHygieneGlob(rel, pattern); err == nil && matched && (cap == 0 || limit < cap) {
 			cap = limit
 		}
 	}
 	if cap > 0 {
-		return cap
+		return cap, true
 	}
-	return cfg.MaxSourceLines
+	return cfg.MaxSourceLines, false
 }
 
-func checkSourceLines(rel, text string, nlines int, ctx BlobContext) []Finding {
-	limit := sourceLineLimit(rel, ctx.Config)
+func checkSourceLines(rel, text string, nlines int, isSource bool, ctx BlobContext) []Finding {
+	limit, explicit := resolveSourceLineLimit(rel, ctx.Config)
+	if !isSource && !explicit {
+		return nil
+	}
 	if nlines > limit {
 		if strings.Contains(text, "git:allow-bloat") {
 			return nil
@@ -98,7 +123,7 @@ func checkSourceLines(rel, text string, nlines int, ctx BlobContext) []Finding {
 		return []Finding{{Tag: "BLOAT", Rel: rel,
 			Detail: fmt.Sprintf("%d lines exceeds %d-line limit (split module or add 'git:allow-bloat')", nlines, limit)}}
 	}
-	if ctx.SourceWarning != nil && ctx.Config.WarnSourceLines > 0 && nlines > ctx.Config.WarnSourceLines {
+	if isSource && ctx.SourceWarning != nil && ctx.Config.WarnSourceLines > 0 && nlines > ctx.Config.WarnSourceLines {
 		ctx.SourceWarning(rel, fmt.Sprintf("%d lines exceeds %d-line advisory (hard limit %d); consider splitting by responsibility", nlines, ctx.Config.WarnSourceLines, limit))
 	}
 	return nil

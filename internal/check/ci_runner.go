@@ -133,7 +133,7 @@ func runCISlot(step ciStep) (events []Event, failed bool) {
 func runCIStep(name, root string, cfg config.Config, options Options) ([]Event, bool) {
 	switch name {
 	case "hygiene":
-		events, failed, fatal := runHygieneAudit(root, false)
+		events, failed, fatal := runHygieneAudit(root, cfg.GateHygiene, false)
 		if fatal != nil {
 			return append(events, errorEvents(fatal.Error(), fixInputAction)...), true
 		}

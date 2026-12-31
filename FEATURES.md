@@ -104,10 +104,16 @@ max_stop_failures = 3
 map_max_stale_commits = 20
 # skip_markers = [...]  # overrides the defaults; review carefully
 
+# [gate.hygiene]  # optional pre-commit & ci hygiene rules
+# forbid_filenames = ["*_wave_*", "re:^tmp_"]
+# [gate.hygiene.max_lines_by_glob]
+# "ui/**/*.tsx" = 300
+
 [leak]
 extra_patterns = ["INTERNAL-[0-9]{4}"]
 ```
 
+- **Declarative hygiene rules / 声明式文件卫生规则 (`[gate.hygiene]`):** enforced in `check --mode pre-commit` (staged) and `check --mode ci` (tracked). `forbid_filenames` accepts OS-independent globs (`**`, `*`, `?`, `[...]`; no `/` matches basename, with `/` matches normalized repo-relative path) or `re:<regex>` (contains `/` matches repo-relative path, else basename) and emits non-ratchetable `[FORBID_NAME]` on all files including binaries. `max_lines_by_glob` applies per-glob `[BLOAT]` line caps (also to non-source text files matched explicitly), merged with `data/repo_hygiene.json`: exact literal paths override globs, otherwise the strictest matching cap wins.
 - **Source length / 上帝文件门禁:** default advisory above 500 lines, hard `[BLOAT]` above 1000. In `data/repo_hygiene.json`, set `warn_source_lines` (e.g. 300) or reviewed `max_source_lines_patterns` exceptions. Example: `{"warn_source_lines": 300, "max_source_lines_patterns": {"web/types.ts": 1500}}`. Full exact path wins, then strictest glob; path-segment matching, no recursive `**`. No automatic generated-file exemption. 提醒不阻断，不计入 ratchet。
 - **Debt ratchet / 债务收敛:** `check --emit-baseline` creates reviewable hygiene baseline; add `--only structure` for Python structure. `--ratchet-guard` prevents widening established debt. 配置与基线变更须独立审查。
 - **Python structure comparison / Python 按问题审计:** `check --mode ci --only structure --structure-base <base-sha>` compares committed trees using base thresholds and stable finding identities; missing/non-ancestor base and parse failures block. PR merge checkout uses the PR base SHA with full Git history; direct checkout uses merge base. 不允许删一个旧问题抵消另一个新增问题。

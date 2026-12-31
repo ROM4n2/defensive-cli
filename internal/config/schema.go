@@ -53,6 +53,11 @@ func ConfigSchemaTOML() string {
 # max_stop_failures = 3                       # consecutive Stop blocks before halting
 # map_max_stale_commits = 20                  # repo-map staleness threshold (CI)
 #
+# [gate.hygiene]                              # optional pre-commit & ci hygiene rules
+# forbid_filenames = ["*_wave_*", "re:^tmp_"] # globs (**, *, ?, [0-9]) or "re:<regex>"
+# [gate.hygiene.max_lines_by_glob]            # per-glob line caps merged with repo_hygiene.json
+# "ui/**/*.tsx" = 300                         # strictest matching limit wins
+#
 # [leak]
 # extra_patterns = ["INTERNAL-[0-9]{4}"]      # additional secret regexes
 `

@@ -3,23 +3,41 @@ package check
 import (
 	"fmt"
 	"github.com/ROM4n2/defensive-cli/v5/internal/audit/hygiene"
+	"github.com/ROM4n2/defensive-cli/v5/internal/config"
 	"github.com/ROM4n2/defensive-cli/v5/internal/git"
 	"os"
 	"path/filepath"
 	"strings"
 )
 
-func loadHygieneConfig(root string) (hygiene.Config, error) {
+func loadHygieneConfig(root string, gateHygiene config.GateHygieneConfig) (hygiene.Config, error) {
 	path := filepath.Join(root, filepath.FromSlash(hygiene.ConfigRel))
 	info, err := os.Stat(path)
+	var cfg hygiene.Config
 	if err != nil || !info.Mode().IsRegular() {
-		return hygiene.DefaultConfig(), nil
+		cfg = hygiene.DefaultConfig()
+	} else {
+		data, readErr := os.ReadFile(path)
+		if readErr != nil {
+			return hygiene.Config{}, fmt.Errorf("cannot read %s: %v", hygiene.ConfigRel, readErr)
+		}
+		parsed, parseErr := hygiene.ParseConfig(data)
+		if parseErr != nil {
+			return hygiene.Config{}, parseErr
+		}
+		cfg = parsed
 	}
-	data, readErr := os.ReadFile(path)
-	if readErr != nil {
-		return hygiene.Config{}, fmt.Errorf("cannot read %s: %v", hygiene.ConfigRel, readErr)
+	if len(gateHygiene.ForbidFilenames) > 0 {
+		cfg.ForbidFilenames = append([]string(nil), gateHygiene.ForbidFilenames...)
 	}
-	return hygiene.ParseConfig(data)
+	if len(gateHygiene.MaxLinesByGlob) > 0 {
+		merged := make(map[string]int, len(gateHygiene.MaxLinesByGlob))
+		for pattern, limit := range gateHygiene.MaxLinesByGlob {
+			merged[pattern] = limit
+		}
+		cfg.MaxLinesByGlob = merged
+	}
+	return cfg, nil
 }
 
 func loadModuleBudgets(root string) (map[string]int, error) {
@@ -105,12 +123,12 @@ func (s *stagedSnapshot) load(root string) {
 	s.blobs = blobs
 }
 
-func collectHygiene(root string, staged bool, warn func(rel, detail string)) (hygiene.Config, []hygiene.Finding, int, error) {
-	return collectHygieneWithSnapshot(root, staged, nil, warn)
+func collectHygiene(root string, gateHygiene config.GateHygieneConfig, staged bool, warn func(rel, detail string)) (hygiene.Config, []hygiene.Finding, int, error) {
+	return collectHygieneWithSnapshot(root, gateHygiene, staged, nil, warn)
 }
 
-func collectHygieneWithSnapshot(root string, staged bool, snap *stagedSnapshot, warn func(rel, detail string)) (hygiene.Config, []hygiene.Finding, int, error) {
-	cfg, err := loadHygieneConfig(root)
+func collectHygieneWithSnapshot(root string, gateHygiene config.GateHygieneConfig, staged bool, snap *stagedSnapshot, warn func(rel, detail string)) (hygiene.Config, []hygiene.Finding, int, error) {
+	cfg, err := loadHygieneConfig(root, gateHygiene)
 	if err != nil {
 		return hygiene.Config{}, nil, 0, err
 	}
@@ -205,11 +223,11 @@ func isBrokenSymlink(path string) bool {
 	return statErr != nil
 }
 
-func runHygieneAudit(root string, staged bool) ([]Event, bool, error) {
-	return runHygieneAuditWithSnapshot(root, staged, nil)
+func runHygieneAudit(root string, gateHygiene config.GateHygieneConfig, staged bool) ([]Event, bool, error) {
+	return runHygieneAuditWithSnapshot(root, gateHygiene, staged, nil)
 }
 
-func runHygieneAuditWithSnapshot(root string, staged bool, snap *stagedSnapshot) ([]Event, bool, error) {
+func runHygieneAuditWithSnapshot(root string, gateHygiene config.GateHygieneConfig, staged bool, snap *stagedSnapshot) ([]Event, bool, error) {
 	warnings := sourceWarnings{}
 	if !staged {
 		if entries, ok := git.StatusEntries(root); ok {
@@ -221,7 +239,7 @@ func runHygieneAuditWithSnapshot(root string, staged bool, snap *stagedSnapshot)
 			warnings.changedSet = changedSet
 		}
 	}
-	cfg, findings, pathCount, err := collectHygieneWithSnapshot(root, staged, snap, warnings.add)
+	cfg, findings, pathCount, err := collectHygieneWithSnapshot(root, gateHygiene, staged, snap, warnings.add)
 	if err != nil {
 		return nil, false, err
 	}
@@ -253,7 +271,7 @@ func runHygieneRatchetGuard(root string) ([]Event, bool, error) {
 	if err != nil {
 		return nil, false, err
 	}
-	cfg, err := loadHygieneConfig(root)
+	cfg, err := loadHygieneConfig(root, config.GateHygieneConfig{})
 	if err != nil {
 		return nil, false, err
 	}
@@ -270,8 +288,8 @@ func runHygieneRatchetGuard(root string) ([]Event, bool, error) {
 	)}}, false, nil
 }
 
-func emitHygieneBaseline(root string) Result {
-	cfg, findings, _, err := collectHygiene(root, false, nil)
+func emitHygieneBaseline(root string, gateHygiene config.GateHygieneConfig) Result {
+	cfg, findings, _, err := collectHygiene(root, gateHygiene, false, nil)
 	if err != nil {
 		return resultWithEvents(1, errorEvents(err.Error(), fixInputAction))
 	}

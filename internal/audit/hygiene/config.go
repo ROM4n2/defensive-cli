@@ -16,6 +16,8 @@ type Config struct {
 	MaxSourceLines         int
 	WarnSourceLines        int
 	MaxSourceLinesPatterns map[string]int
+	ForbidFilenames        []string
+	MaxLinesByGlob         map[string]int
 	LargeFilePatterns      map[string]int
 	ContextBudgets         map[string][2]int
 	RequireEOLPin          bool
@@ -30,6 +32,7 @@ func DefaultConfig() Config {
 		MaxSourceLines:         DefaultMaxSourceLines,
 		WarnSourceLines:        DefaultWarnSourceLines,
 		MaxSourceLinesPatterns: map[string]int{},
+		MaxLinesByGlob:         map[string]int{},
 		LargeFilePatterns:      map[string]int{},
 		ContextBudgets:         copyBudgets(DefaultContextBudgets),
 		RequireEOLPin:          true,

@@ -44,4 +44,5 @@ func TestConfigSchemaTOMLIsCommentedAndCoversAllAllowedKeys(t *testing.T) {
 	checkKeys("tests.impact", allowedImpactKeys)
 	checkKeys("tests.impact.triggers", allowedImpactTriggerKeys)
 	checkKeys("tests.cache", allowedCacheKeys)
+	checkKeys("gate.hygiene", allowedGateHygieneKeys)
 }

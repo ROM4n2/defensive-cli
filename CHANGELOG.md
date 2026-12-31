@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- **Declarative `[gate.hygiene]` filename and per-glob line rules (#151):** added optional `[gate.hygiene]` in `.dfs.toml` supporting `forbid_filenames` (OS-independent globs `**`/`*`/`?`/`[...]` or `re:<regex>`, non-ratchetable `[FORBID_NAME]` on all tracked/staged files including binaries) and `max_lines_by_glob` (per-glob `[BLOAT]` caps merged with `data/repo_hygiene.json`, where exact literal paths override globs and the strictest matching cap wins). Enforced in `check --mode pre-commit` and `check --mode ci`; documented in `dfs-cli inspect --schema`.
+
 ### Fixed
 
 - **Go module `/v5` major-version suffix (#150):** updated `go.mod` to `module github.com/ROM4n2/defensive-cli/v5`, updated internal Go imports and `.github/workflows/release.yml` `-ldflags -X` version injection to the `/v5` path, added `tests/architecture/module_version_policy_test.go` to keep `go.mod`, `internal/cli.version`, and release `ldflags` aligned, and documented `go install github.com/ROM4n2/defensive-cli/v5/cmd/dfs-cli@latest` alongside GitHub Releases. Existing immutable tags (`v5.5.0` and earlier) remain installable via GitHub Releases; `go install .../v5/cmd/dfs-cli@v5.x.y` takes effect from the next `v5.x.y` release.

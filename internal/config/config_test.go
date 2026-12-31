@@ -184,7 +184,7 @@ func TestLoadDFSConfigRejectsInvalidAndUnknown(t *testing.T) {
 		{"unknown-sections", "[foo]\nx = 1\n[bar]\ny = 2\n", "unknown section(s) in .dfs.toml: bar, foo (allowed: gate, leak, tests)"},
 		{"non-table-section", "tests = \"x\"\n", "[tests] must be a table"},
 		{"unknown-key-tests", "[tests]\ncmd = [\"pytest\"]\n", "unknown key(s) in [tests]: cmd (allowed: acceptance_command, cache, command, fast_command, impact, resume, reuse_full, run_timeout_s, scopes)"},
-		{"unknown-key-gate", "[gate]\nmax_file = 5\n", "unknown key(s) in [gate]: max_file (allowed: map_max_stale_commits, max_changed_lines, max_files, max_stop_failures, protected_paths, skip_markers)"},
+		{"unknown-key-gate", "[gate]\nmax_file = 5\n", "unknown key(s) in [gate]: max_file (allowed: hygiene, map_max_stale_commits, max_changed_lines, max_files, max_stop_failures, protected_paths, skip_markers)"},
 		{"unknown-key-leak", "[leak]\npatterns = [\"foo\"]\n", "unknown key(s) in [leak]: patterns (allowed: extra_patterns)"},
 		{"command-type", "[tests]\ncommand = \"pytest\"\n", "tests.command must be an array of strings"},
 		{"command-element-type", "[tests]\ncommand = [\"pytest\", 1]\n", "tests.command must be an array of strings"},

@@ -171,6 +171,7 @@ func CheckBlob(rel string, data []byte, ctx BlobContext) []Finding {
 	if ctx.BrokenSymlink {
 		findings = append(findings, Finding{Tag: "SYMLINK", Rel: normRel, Detail: "broken symbolic link"})
 	}
+	findings = append(findings, checkForbidFilenames(normRel, ctx.Config.ForbidFilenames)...)
 	limit := 8192
 	if len(data) < limit {
 		limit = len(data)
@@ -194,9 +195,7 @@ func CheckBlob(rel string, data []byte, ctx BlobContext) []Finding {
 	lines := splitLines(text)
 	nlines := len(lines)
 	suffix := pySuffix(normRel)
-	if sourceSuffixes[suffix] {
-		findings = append(findings, checkSourceLines(normRel, text, nlines, ctx)...)
-	}
+	findings = append(findings, checkSourceLines(normRel, text, nlines, sourceSuffixes[suffix], ctx)...)
 	if budget, ok := ctx.Config.ContextBudgets[normRel]; ok {
 		maxLines, maxBytes := budget[0], budget[1]
 		if nlines > maxLines || len(data) > maxBytes {

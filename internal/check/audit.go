@@ -246,14 +246,15 @@ func fileExists(path string) (*os.FileInfo, bool) {
 
 func EmitBaseline(options Options) Result {
 	root := git.ResolveRoot(options.ExplicitCwd)
-	if _, events, ok, unknownKey := loadCheckConfig(root, options.Version); !ok {
+	cfg, events, ok, unknownKey := loadCheckConfig(root, options.Version)
+	if !ok {
 		return configFailureResult(events, unknownKey)
 	}
 	switch options.Only {
 	case "structure":
 		return emitStructureBaseline(root)
 	case "", "hygiene":
-		return emitHygieneBaseline(root)
+		return emitHygieneBaseline(root, cfg.GateHygiene)
 	default:
 		return resultWithEvents(1, errorEvents(
 			fmt.Sprintf("--emit-baseline does not apply to step '%s'", options.Only), fixInputAction,
@@ -309,7 +310,7 @@ func PreCommit(options Options) Result {
 		}
 	}
 	if options.Only == "" || options.Only == "hygiene" {
-		hygieneEvents, failed, fatal := runHygieneAuditWithSnapshot(root, true, &snap)
+		hygieneEvents, failed, fatal := runHygieneAuditWithSnapshot(root, cfg.GateHygiene, true, &snap)
 		if fatal != nil {
 			events = append(events, errorEvents(fatal.Error(), fixInputAction)...)
 			return resultWithEvents(1, events)

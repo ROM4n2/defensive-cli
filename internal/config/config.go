@@ -71,6 +71,7 @@ var allowedSectionKeys = map[string][]string{
 		"max_changed_lines",
 		"max_stop_failures",
 		"map_max_stale_commits",
+		"hygiene",
 	},
 	"leak": {
 		"extra_patterns",
@@ -131,6 +132,7 @@ type Config struct {
 	MaxStopFailures     int
 	MapMaxStaleCommits  int
 	LeakExtraPatterns   []string
+	GateHygiene         GateHygieneConfig
 	Source              string
 	Resume              bool
 	RunTimeoutS         int
@@ -259,6 +261,10 @@ func Load(root string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	gateHygiene, err := decodeGateHygiene(gate)
+	if err != nil {
+		return Config{}, err
+	}
 	extra, _, err := asStringList(leak, "extra_patterns", "leak.extra_patterns")
 	if err != nil {
 		return Config{}, err
@@ -276,6 +282,7 @@ func Load(root string) (Config, error) {
 		MaxStopFailures:     maxFailures,
 		MapMaxStaleCommits:  staleCommits,
 		LeakExtraPatterns:   extra,
+		GateHygiene:         gateHygiene,
 		Source:              LoadedConfigSource,
 		Resume:              resume,
 		RunTimeoutS:         runTimeout,
