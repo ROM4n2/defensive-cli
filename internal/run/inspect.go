@@ -97,7 +97,7 @@ func Inspect(options Options) InspectResult {
 			result.Reason = "nested projects require a reviewed whole-repository command"
 		}
 	}
-	const existingConfigAdvisoryHeader = "# Advisory proposal only: existing .dfs.toml was preserved and not modified.\n# Diff it against your .dfs.toml and merge reviewed keys manually.\n"
+	const existingConfigAdvisoryHeader = "# Advisory proposal only: existing .dfs.toml was preserved and not modified.\n# Diff it against your .dfs.toml and merge reviewed keys manually.\n# See `dfs-cli inspect --schema` for all supported options.\n"
 	switch {
 	case result.Reason != "":
 	case len(facts.Projects) != 1:

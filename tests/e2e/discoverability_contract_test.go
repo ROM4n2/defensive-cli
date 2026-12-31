@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -36,8 +37,16 @@ func TestZeroContextDiscoveryChain(t *testing.T) {
 		}
 	}
 
-	// 4. Existing .dfs.toml inspect --toml refuses overwrite and guides inspect --schema.
-	tomlRes := runCLI(t, repo, 1, []string{"inspect", "--toml"})
-	requireTwoLineBlock(t, tomlRes.Stderr)
-	requireContains(t, tomlRes.Stderr, "inspect --schema", "existing config [NEXT] guides inspect --schema")
+	// 4. Existing .dfs.toml: inspect --toml prints an advisory proposal without modifying it (#149).
+	tomlRes := runCLI(t, repo, 0, []string{"inspect", "--toml"})
+	requireContains(t, tomlRes.Stdout, "Advisory proposal only", "existing config proposal includes advisory header")
+	requireContains(t, tomlRes.Stdout, "inspect --schema", "existing config proposal guides inspect --schema")
+	requireContains(t, tomlRes.Stdout, "[tests]", "existing config proposal includes [tests]")
+	actual, err := os.ReadFile(filepath.Join(repo, ".dfs.toml"))
+	if err != nil {
+		t.Fatalf("read existing .dfs.toml: %v", err)
+	}
+	if string(actual) != "[tests]\nunknown_option = true\n" {
+		t.Fatalf("existing .dfs.toml was modified: %q", string(actual))
+	}
 }
