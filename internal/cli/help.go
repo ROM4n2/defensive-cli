@@ -13,6 +13,7 @@ func printHelp(w io.Writer) {
 	fmt.Fprintln(w, "  inspect [--toml|--schema|--impact|--events|--stats] [--json]  read-only discovery and .dfs.toml schema")
 	fmt.Fprintln(w, "  handoff rotate|verify [--target DIR] [--json]  session handoff rotation and verification")
 	fmt.Fprintln(w, "  install [--target DIR] [--agent none|claude|pi] [--dry-run] [--print]  mount overlay hooks")
+	fmt.Fprintln(w, "  version (alias of --version)  print CLI version")
 	fmt.Fprintln(w, "  tips: `dfs-cli <command> --help` for details; `dfs-cli inspect --schema` for all .dfs.toml options")
 }
 

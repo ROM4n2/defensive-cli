@@ -44,6 +44,14 @@ func TestVersionFlagReportsVersion(t *testing.T) {
 	if code != 0 || !strings.HasPrefix(out, "dfs-cli ") || errOut != "" {
 		t.Fatalf("--version exit=%d stdout=%q stderr=%q", code, out, errOut)
 	}
+	code, vOut, errOut := execCLI("version")
+	if code != 0 || vOut != "dfs-cli "+version+"\n" || errOut != "" {
+		t.Fatalf("version exit=%d stdout=%q stderr=%q", code, vOut, errOut)
+	}
+	code, vOut, errOut = execCLI("version", "x")
+	if code != 1 || vOut != "" || !strings.Contains(errOut, "[BLOCK]") {
+		t.Fatalf("version x exit=%d stdout=%q stderr=%q", code, vOut, errOut)
+	}
 }
 
 func TestRemovedCommandsAndUsageErrorsExitOneWithTwoLineBlock(t *testing.T) {

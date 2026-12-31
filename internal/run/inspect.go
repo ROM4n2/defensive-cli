@@ -97,10 +97,8 @@ func Inspect(options Options) InspectResult {
 			result.Reason = "nested projects require a reviewed whole-repository command"
 		}
 	}
+	const existingConfigAdvisoryHeader = "# Advisory proposal only: existing .dfs.toml was preserved and not modified.\n# Diff it against your .dfs.toml and merge reviewed keys manually.\n"
 	switch {
-	case facts.ExistingConfig:
-		result.Reason = "existing .dfs.toml; automatic replacement is not offered"
-		result.Action = "existing .dfs.toml is preserved; run `dfs-cli inspect --schema` to inspect all supported options before editing."
 	case result.Reason != "":
 	case len(facts.Projects) != 1:
 		result.Reason = "no unique root runner; mixed or unknown project"
@@ -118,14 +116,26 @@ func Inspect(options Options) InspectResult {
 		if err != nil {
 			result.Reason = "could not render a TOML proposal"
 		} else {
+			if facts.ExistingConfig {
+				value = existingConfigAdvisoryHeader + value
+				result.Action = "existing .dfs.toml is preserved; diff `dfs-cli inspect --toml` against it and merge reviewed keys manually (`dfs-cli inspect --schema` lists all options)."
+			} else {
+				result.Action = "use `dfs-cli inspect --toml`, review the proposal, then create .dfs.toml and establish a full test baseline."
+			}
 			result.TOML = value
 			result.Lines = append(result.Lines, "Suggested full entry: "+strings.Join(command, " "))
-			result.Action = "use `dfs-cli inspect --toml`, review the proposal, then create .dfs.toml and establish a full test baseline."
 		}
 	}
 	if result.Reason != "" {
-		if result.TOML == "" && !facts.ExistingConfig && result.ExitCode == 0 {
-			result.Template = buildDeclinedTOMLTemplate(facts, nested, result.Reason)
+		if result.TOML == "" && result.ExitCode == 0 {
+			tmpl := buildDeclinedTOMLTemplate(facts, nested, result.Reason)
+			if facts.ExistingConfig {
+				tmpl = existingConfigAdvisoryHeader + tmpl
+			}
+			result.Template = tmpl
+		}
+		if facts.ExistingConfig {
+			result.Action = "existing .dfs.toml is preserved; diff `dfs-cli inspect --toml` against it and merge reviewed keys manually (`dfs-cli inspect --schema` lists all options)."
 		}
 		result.Lines = append(result.Lines, "No proposal: "+result.Reason+".")
 	}

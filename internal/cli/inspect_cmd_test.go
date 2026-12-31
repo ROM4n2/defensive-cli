@@ -36,19 +36,50 @@ func TestInspectGoProposalIsReadOnly(t *testing.T) {
 }
 
 func TestInspectExistingConfigNotReplaced(t *testing.T) {
-	repo := initCLIRepo(t)
-	path := filepath.Join(repo, ".dfs.toml")
-	body := []byte("[tests]\ncommand = [\"safe-existing-command\"]\n")
-	if err := os.WriteFile(path, body, 0600); err != nil {
-		t.Fatal(err)
-	}
-	code, out, errOut := execCLI("-C", repo, "inspect", "--toml")
-	if code != 1 || out != "" || !strings.Contains(errOut, "existing .dfs.toml") || !strings.Contains(errOut, "inspect --schema") {
-		t.Fatalf("unexpected verdict: %d %q %q", code, out, errOut)
-	}
-	if actual, _ := os.ReadFile(path); string(actual) != string(body) {
-		t.Fatal("existing config touched")
-	}
+	const wantHeader = "# Advisory proposal only: existing .dfs.toml was preserved and not modified."
+	t.Run("single_runner_proposal", func(t *testing.T) {
+		repo := initCLIRepo(t)
+		if err := os.WriteFile(filepath.Join(repo, "go.mod"), []byte("module example.com/existing\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(repo, ".dfs.toml")
+		body := []byte("[tests]\ncommand = [\"safe-existing-command\"]\n")
+		if err := os.WriteFile(path, body, 0600); err != nil {
+			t.Fatal(err)
+		}
+		code, out, errOut := execCLI("-C", repo, "inspect", "--toml")
+		if code != 0 || errOut != "" || !strings.Contains(out, wantHeader) || !strings.Contains(out, "[tests]") {
+			t.Fatalf("unexpected verdict: %d %q %q", code, out, errOut)
+		}
+		if actual, _ := os.ReadFile(path); string(actual) != string(body) {
+			t.Fatal("existing config touched")
+		}
+	})
+	t.Run("declined_template", func(t *testing.T) {
+		repo := initCLIRepo(t)
+		if err := os.WriteFile(filepath.Join(repo, "go.mod"), []byte("module example.com/existing\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(repo, "package.json"), []byte(`{"scripts":{"test":"jest"}}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(repo, ".dfs.toml")
+		body := []byte("[tests]\ncommand = [\"safe-existing-command\"]\n")
+		if err := os.WriteFile(path, body, 0600); err != nil {
+			t.Fatal(err)
+		}
+		code, out, errOut := execCLI("-C", repo, "inspect", "--toml")
+		if code != 1 || !strings.Contains(out, wantHeader) || !strings.Contains(out, "# [tests]") || !strings.HasPrefix(errOut, "[BLOCK]") {
+			t.Fatalf("unexpected verdict: %d %q %q", code, out, errOut)
+		}
+		var parsed map[string]any
+		if err := toml.Unmarshal([]byte(out), &parsed); err != nil || len(parsed) != 0 {
+			t.Fatalf("declined template must be valid commented-only TOML: err=%v parsed=%v out=%q", err, parsed, out)
+		}
+		if actual, _ := os.ReadFile(path); string(actual) != string(body) {
+			t.Fatal("existing config touched")
+		}
+	})
 }
 
 func TestInspectDeclinesMixedAndUnknownCommands(t *testing.T) {

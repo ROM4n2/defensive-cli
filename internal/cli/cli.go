@@ -71,7 +71,10 @@ parsedGlobal:
 	case "-h", "--help":
 		printHelp(stdout)
 		return 0
-	case "--version":
+	case "--version", "version":
+		if len(rest) > 0 {
+			return usage(stderr, "unrecognized arguments: "+rest[0])
+		}
 		fmt.Fprintf(stdout, "dfs-cli %s\n", version)
 		return 0
 	case "inspect":

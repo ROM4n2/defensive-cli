@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Advisory `inspect --toml` with existing `.dfs.toml` and `version` subcommand alias (#149):** `dfs-cli inspect --toml` now emits a read-only proposal (or commented template when declined) prefixed with an advisory header when `.dfs.toml` already exists, without ever modifying the existing file. Added `dfs-cli version` as an alias for `--version`.
+
 ## v5.4.0 (2026-12-30)
 
 ### Added
