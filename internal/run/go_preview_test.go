@@ -178,3 +178,28 @@ func TestGoJSONPreviewCompactsLongModulePathsWithoutTruncatingCounters(t *testin
 		t.Fatalf("compact active package line exceeds 80 chars (%d): %q", len(got), got)
 	}
 }
+
+func TestCompactGoPkgNameStripsMajorVersionSuffix(t *testing.T) {
+	cases := []struct {
+		pkg  string
+		want string
+	}{
+		{"github.com/ROM4n2/defensive-cli/v5/internal/run", "internal/run"},
+		{"github.com/ROM4n2/defensive-cli/v5/tests/e2e", "tests/e2e"},
+		{"github.com/org/repo/v12/pkg/api", "pkg/api"},
+		{"github.com/org/repo/v1/api", "v1/api"},
+		{"github.com/org/repo/views/home", "views/home"},
+		{"github.com/ROM4n2/defensive-cli/v5", "v5"},
+		{"example.com/pkgB", "example.com/pkgB"},
+	}
+	for _, tc := range cases {
+		if got := compactGoPkgName(tc.pkg); got != tc.want {
+			t.Errorf("compactGoPkgName(%q) = %q, want %q", tc.pkg, got, tc.want)
+		}
+	}
+	for _, bad := range []string{"v0", "v1", "v02", "v", "views", "v5beta"} {
+		if isGoMajorVersionSegment(bad) {
+			t.Errorf("isGoMajorVersionSegment(%q) = true, want false", bad)
+		}
+	}
+}

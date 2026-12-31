@@ -202,10 +202,29 @@ func formatIdleBetweenPackages(done, failed int, hasFailure bool) string {
 	return fmt.Sprintf("%d package(s) done; building/waiting for next package or exit", done)
 }
 
+func isGoMajorVersionSegment(seg string) bool {
+	if len(seg) < 2 || seg[0] != 'v' || seg[1] == '0' {
+		return false
+	}
+	n := 0
+	for i := 1; i < len(seg); i++ {
+		ch := seg[i]
+		if ch < '0' || ch > '9' {
+			return false
+		}
+		n = n*10 + int(ch-'0')
+	}
+	return n >= 2
+}
+
 func compactGoPkgName(pkg string) string {
 	parts := strings.Split(pkg, "/")
 	if len(parts) >= 4 && strings.Contains(parts[0], ".") {
-		return strings.Join(parts[3:], "/")
+		rest := parts[3:]
+		if len(rest) >= 2 && isGoMajorVersionSegment(rest[0]) {
+			rest = rest[1:]
+		}
+		return strings.Join(rest, "/")
 	}
 	if len(parts) == 3 {
 		return strings.Join(parts[len(parts)-2:], "/")
