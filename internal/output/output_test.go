@@ -116,3 +116,44 @@ func TestShardSummaryCapsOutput(t *testing.T) {
 		t.Fatalf("many = %q, want %q", got, want)
 	}
 }
+
+func TestImpactAndTargetedProofSummaries(t *testing.T) {
+	var buf strings.Builder
+	VerifiedWithProvenance(&buf, "impact:6/300", "abcdef123456", "go", "mixed", "0dbcfe57e799", 4, 2)
+	wantMixed := "verified: impact:6/300 @ tree abcdef1234 (runner=go, source=mixed, baseline=0dbcfe57e7, ran=4, reused=2)\n"
+	if buf.String() != wantMixed {
+		t.Fatalf("mixed = %q, want %q", buf.String(), wantMixed)
+	}
+
+	buf.Reset()
+	VerifiedWithProvenance(&buf, "all", "abcdef123456", "go", "executed", "0dbcfe57e799", 0, 0)
+	wantAll := "verified: all @ tree abcdef1234 (runner=go, source=executed)\n"
+	if buf.String() != wantAll {
+		t.Fatalf("all = %q, want %q", buf.String(), wantAll)
+	}
+
+	buf.Reset()
+	ReusedWithProvenance(&buf, "impact:6/300", "abcdef123456", "go", "reused", "0dbcfe57e799", 0, 6)
+	wantReused := "reused: impact:6/300 @ tree abcdef1234 (not rerun; runner=go; source=reused, baseline=0dbcfe57e7, ran=0, reused=6)\n"
+	if buf.String() != wantReused {
+		t.Fatalf("reused = %q, want %q", buf.String(), wantReused)
+	}
+
+	buf.Reset()
+	TargetedWithProof(&buf, "./pkg/a", "abcdef123456", 1)
+	if !strings.Contains(buf.String(), "targeted pass (no stop-gate receipt): ./pkg/a @ tree abcdef1234 (proof saved: 1 unit)\n") {
+		t.Fatalf("targeted 1 = %q", buf.String())
+	}
+
+	buf.Reset()
+	TargetedWithProof(&buf, "./pkg/...", "abcdef123456", 3)
+	if !strings.Contains(buf.String(), "(proof saved: 3 units)\n") {
+		t.Fatalf("targeted 3 = %q", buf.String())
+	}
+
+	buf.Reset()
+	Targeted(&buf, "./pkg/a", "abcdef123456")
+	if strings.Contains(buf.String(), "proof saved") {
+		t.Fatalf("targeted 0 must not mention proof saved: %q", buf.String())
+	}
+}

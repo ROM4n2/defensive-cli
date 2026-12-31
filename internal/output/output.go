@@ -108,22 +108,24 @@ func Verified(w io.Writer, scope, treeHash string) {
 	fmt.Fprintf(w, "verified: %s @ tree %s\n", scope, ShortHash(treeHash))
 }
 
-func VerifiedWithProvenance(w io.Writer, scope, treeHash, runner, source, baseline string, reused int) {
+func VerifiedWithProvenance(w io.Writer, scope, treeHash, runner, source, baseline string, ran, reused int) {
 	if source == "" && runner == "" {
 		Verified(w, scope, treeHash)
 		return
 	}
-	parts := make([]string, 0, 4)
+	parts := make([]string, 0, 5)
 	if runner != "" {
 		parts = append(parts, "runner="+runner)
 	}
 	if source != "" {
 		parts = append(parts, "source="+source)
 	}
-	if baseline != "" && strings.HasPrefix(scope, "impact:") {
-		parts = append(parts, "baseline="+ShortHash(baseline))
-	}
-	if reused > 0 {
+	if strings.HasPrefix(scope, "impact:") {
+		if baseline != "" {
+			parts = append(parts, "baseline="+ShortHash(baseline))
+		}
+		parts = append(parts, fmt.Sprintf("ran=%d", ran), fmt.Sprintf("reused=%d", reused))
+	} else if reused > 0 {
 		parts = append(parts, fmt.Sprintf("reused=%d", reused))
 	}
 	fmt.Fprintf(w, "verified: %s @ tree %s (%s)\n", scope, ShortHash(treeHash), strings.Join(parts, ", "))
@@ -134,7 +136,17 @@ func VerifiedRepository(w io.Writer, scope, treeHash string) {
 }
 
 func Targeted(w io.Writer, scope, treeHash string) {
-	fmt.Fprintf(w, "targeted pass (no stop-gate receipt): %s @ tree %s\n", scope, ShortHash(treeHash))
+	TargetedWithProof(w, scope, treeHash, 0)
+}
+
+func TargetedWithProof(w io.Writer, scope, treeHash string, proofSaved int) {
+	suffix := ""
+	if proofSaved == 1 {
+		suffix = " (proof saved: 1 unit)"
+	} else if proofSaved > 1 {
+		suffix = fmt.Sprintf(" (proof saved: %d units)", proofSaved)
+	}
+	fmt.Fprintf(w, "targeted pass (no stop-gate receipt): %s @ tree %s%s\n", scope, ShortHash(treeHash), suffix)
 	fmt.Fprintln(w, "[NEXT] run bare `dfs-cli run` (without a target path) before ending the turn to record the stop-gate receipt.")
 }
 
@@ -142,7 +154,7 @@ func Reused(w io.Writer, scope, treeHash string) {
 	fmt.Fprintf(w, "reused: %s @ tree %s (not rerun)\n", scope, ShortHash(treeHash))
 }
 
-func ReusedWithProvenance(w io.Writer, scope, treeHash, runner, source, baseline string, reused int) {
+func ReusedWithProvenance(w io.Writer, scope, treeHash, runner, source, baseline string, ran, reused int) {
 	if source == "" && runner == "" {
 		Reused(w, scope, treeHash)
 		return
@@ -155,10 +167,12 @@ func ReusedWithProvenance(w io.Writer, scope, treeHash, runner, source, baseline
 		parts = append(parts, "source="+source)
 	}
 	extra := strings.Join(parts, "; ")
-	if baseline != "" && strings.HasPrefix(scope, "impact:") {
-		extra += ", baseline=" + ShortHash(baseline)
-	}
-	if reused > 0 {
+	if strings.HasPrefix(scope, "impact:") {
+		if baseline != "" {
+			extra += ", baseline=" + ShortHash(baseline)
+		}
+		extra += fmt.Sprintf(", ran=%d, reused=%d", ran, reused)
+	} else if reused > 0 {
 		extra += fmt.Sprintf(", reused=%d", reused)
 	}
 	fmt.Fprintf(w, "reused: %s @ tree %s (%s)\n", scope, ShortHash(treeHash), extra)

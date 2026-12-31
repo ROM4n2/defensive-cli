@@ -14,6 +14,7 @@ type GoTarget struct {
 	Label     string
 	ModuleArg string
 	ModuleDir string
+	IsFile    bool
 }
 
 // GoPlanTarget normalizes a Go target and maps it to the nearest enclosing Go module.
@@ -54,6 +55,7 @@ func GoPlanTarget(root, target, base string) (GoTarget, error) {
 		}
 	}
 	packageDir := candidate
+	isFile := !info.IsDir()
 	if info.IsDir() {
 		// Directory target: packageDir stays the target directory.
 	} else {
@@ -70,9 +72,9 @@ func GoPlanTarget(root, target, base string) (GoTarget, error) {
 	}
 	if rel == "." {
 		if recursive {
-			return GoTarget{Label: "./...", ModuleArg: "./...", ModuleDir: rootResolved}, nil
+			return GoTarget{Label: "./...", ModuleArg: "./...", ModuleDir: rootResolved, IsFile: isFile}, nil
 		}
-		return GoTarget{Label: ".", ModuleArg: ".", ModuleDir: rootResolved}, nil
+		return GoTarget{Label: ".", ModuleArg: ".", ModuleDir: rootResolved, IsFile: isFile}, nil
 	}
 	repoLabel := "./" + rel
 	if recursive {
@@ -80,7 +82,7 @@ func GoPlanTarget(root, target, base string) (GoTarget, error) {
 	}
 	moduleDir := nearestGoModule(rootResolved, packageDir)
 	if moduleDir == "" {
-		return GoTarget{Label: repoLabel, ModuleArg: repoLabel, ModuleDir: rootResolved}, nil
+		return GoTarget{Label: repoLabel, ModuleArg: repoLabel, ModuleDir: rootResolved, IsFile: isFile}, nil
 	}
 	moduleRel, err := filepath.Rel(moduleDir, packageDir)
 	if err != nil {
@@ -92,15 +94,15 @@ func GoPlanTarget(root, target, base string) (GoTarget, error) {
 	moduleRelSlash := filepath.ToSlash(moduleRel)
 	if moduleRelSlash == "." {
 		if recursive {
-			return GoTarget{Label: repoLabel, ModuleArg: "./...", ModuleDir: moduleDir}, nil
+			return GoTarget{Label: repoLabel, ModuleArg: "./...", ModuleDir: moduleDir, IsFile: isFile}, nil
 		}
-		return GoTarget{Label: repoLabel, ModuleArg: ".", ModuleDir: moduleDir}, nil
+		return GoTarget{Label: repoLabel, ModuleArg: ".", ModuleDir: moduleDir, IsFile: isFile}, nil
 	}
 	moduleArg := "./" + moduleRelSlash
 	if recursive {
 		moduleArg += "/..."
 	}
-	return GoTarget{Label: repoLabel, ModuleArg: moduleArg, ModuleDir: moduleDir}, nil
+	return GoTarget{Label: repoLabel, ModuleArg: moduleArg, ModuleDir: moduleDir, IsFile: isFile}, nil
 }
 
 func nearestGoModule(root, start string) string {

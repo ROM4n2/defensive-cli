@@ -190,6 +190,32 @@ func RecordUnitPasses(state *UnitCacheState, passes map[string]UnitProof) {
 	}
 }
 
+// RecordTargetedUnitPasses records positive-evidence proofs from an explicit
+// targeted run without clearing LastFailedUnits or altering FullEntries.
+// Units currently listed in LastFailedUnits are skipped so a targeted run
+// cannot retire a failure marker before a full verification succeeds.
+func RecordTargetedUnitPasses(state *UnitCacheState, passes map[string]UnitProof) int {
+	if len(passes) == 0 {
+		return 0
+	}
+	state.Schema = UnitCacheSchema
+	if state.UnitProofs == nil {
+		state.UnitProofs = make(map[string]UnitProof)
+	}
+	saved := 0
+	for id, proof := range passes {
+		if id == "" || proof.PassedCount <= 0 || proof.BaselineTree == "" || proof.Fingerprint == "" || proof.UnitHash == "" || !validCacheTimestamp(proof.VerifiedAt) {
+			continue
+		}
+		if slices.Contains(state.LastFailedUnits, id) {
+			continue
+		}
+		state.UnitProofs[id] = proof
+		saved++
+	}
+	return saved
+}
+
 // InvalidateCacheForFailure evicts matching full-tree entries (#103), drops unit
 // proofs for failedUnits, and records failedUnits for unconditional next rerun.
 func InvalidateCacheForFailure(state *UnitCacheState, tree string, failedUnits []string) {

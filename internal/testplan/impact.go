@@ -120,6 +120,9 @@ func BuildGoGraphSnapshot(root string, packages []GoImpactPackage) (GoGraphSnaps
 		}
 		return "", true
 	}
+	plainSeen := make(map[string]bool)
+	variantPkgs := make(map[string]GoImpactPackage)
+	variantOrder := make([]string, 0)
 
 	for _, pkg := range packages {
 		if pkg.Error != nil {
@@ -149,7 +152,9 @@ func BuildGoGraphSnapshot(root string, packages []GoImpactPackage) (GoGraphSnaps
 			}
 			continue
 		}
-		// Compiled-for-test variant of another package: only attribute deps to ForTest.
+		// Compiled-for-test variant of another package: attribute deps to ForTest,
+		// and remember the variant in case single-package `go list -deps -test`
+		// omitted the plain (non-ForTest) entry (e.g. pkg_test -> helper -> pkg).
 		if pkg.ForTest != "" && rawName != pkg.ForTest && rawName != pkg.ForTest+"_test" {
 			target := ensureNode(pkg.ForTest)
 			for _, imp := range pkg.Imports {
@@ -158,13 +163,25 @@ func BuildGoGraphSnapshot(root string, packages []GoImpactPackage) (GoGraphSnaps
 			for _, dep := range pkg.Deps {
 				target.TestImports = append(target.TestImports, graphPackage(dep))
 			}
+			if _, exists := variantPkgs[rawName]; !exists {
+				variantPkgs[rawName] = pkg
+				variantOrder = append(variantOrder, rawName)
+			}
 			continue
 		}
 		target := rawName
 		isXTest := false
+		isSelfTest := false
 		if pkg.ForTest != "" && rawName == pkg.ForTest+"_test" {
 			target = pkg.ForTest
 			isXTest = true
+		} else if pkg.ForTest != "" && rawName == pkg.ForTest {
+			// Internal test compilation `<pkg> [<pkg>.test]` includes TestGoFiles'
+			// imports/deps alongside production ones. Route them into TestImports so
+			// production Imports/Deps stay identical between single-pkg and full lists.
+			isSelfTest = true
+		} else if pkg.ForTest == "" {
+			plainSeen[target] = true
 		}
 		node := ensureNode(target)
 		if node.Dir != "" && node.ModuleDir != pkg.ModuleDir {
@@ -224,6 +241,13 @@ func BuildGoGraphSnapshot(root string, packages []GoImpactPackage) (GoGraphSnaps
 			for _, dep := range pkg.Deps {
 				node.TestImports = append(node.TestImports, graphPackage(dep))
 			}
+		} else if isSelfTest {
+			for _, imp := range pkg.Imports {
+				node.TestImports = append(node.TestImports, graphPackage(imp))
+			}
+			for _, dep := range pkg.Deps {
+				node.TestImports = append(node.TestImports, graphPackage(dep))
+			}
 		} else {
 			for _, imp := range pkg.Imports {
 				node.Imports = append(node.Imports, graphPackage(imp))
@@ -245,6 +269,40 @@ func BuildGoGraphSnapshot(root string, packages []GoImpactPackage) (GoGraphSnaps
 			if g == "os/exec" {
 				node.DirectTestExec = true
 			}
+		}
+	}
+
+	for _, rawName := range variantOrder {
+		if plainSeen[rawName] {
+			continue
+		}
+		pkg := variantPkgs[rawName]
+		local, err := filepath.Rel(root, pkg.Dir)
+		if err != nil || local == ".." || strings.HasPrefix(local, ".."+string(filepath.Separator)) {
+			continue
+		}
+		localSlash := normalizeChange(filepath.ToSlash(local))
+		node := ensureNode(rawName)
+		if node.Dir != "" && node.ModuleDir != pkg.ModuleDir {
+			return GoGraphSnapshot{}, fmt.Sprintf("duplicate import path across modules: %s", rawName), false
+		}
+		if node.Dir == "" {
+			node.Dir = localSlash
+			node.ModuleDir = pkg.ModuleDir
+		}
+		codeFiles := append(relFiles(localSlash, pkg.GoFiles), relEmbedFiles(localSlash, pkg.EmbedFiles)...)
+		if reason, ok := registerFiles(rawName, codeFiles); !ok {
+			return GoGraphSnapshot{}, reason, false
+		}
+		node.CodeFiles = append(node.CodeFiles, codeFiles...)
+		node.CgoFiles = append(node.CgoFiles, relFiles(localSlash, pkg.CgoFiles)...)
+		node.IgnoredGoFiles = append(node.IgnoredGoFiles, relFiles(localSlash, pkg.IgnoredGoFiles)...)
+		node.InvalidGoFiles = append(node.InvalidGoFiles, relFiles(localSlash, pkg.InvalidGoFiles)...)
+		for _, imp := range pkg.Imports {
+			node.Imports = append(node.Imports, graphPackage(imp))
+		}
+		for _, dep := range pkg.Deps {
+			node.Deps = append(node.Deps, graphPackage(dep))
 		}
 	}
 

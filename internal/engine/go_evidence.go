@@ -2,7 +2,6 @@ package engine
 
 import (
 	"encoding/json"
-	"fmt"
 	"strings"
 )
 
@@ -233,61 +232,4 @@ func NativeGoEvidence(stdout string) GoEvidence {
 		}
 	}
 	return GoEvidence{Passed: passed, Valid: true}
-}
-
-// GoDisplayOutput reconstructs useful native text without streaming JSON or
-// counting test events from rendered/logged strings. Successful nonverbose runs
-// return a single compact O(1) summary line instead of per-package output spam.
-func GoDisplayOutput(argv []string, stdout string, success bool) string {
-	verbose := !success
-	for _, arg := range argv[goTestIndex(argv)+1:] {
-		if arg == "-args" || arg == "--" {
-			break
-		}
-		if arg == "-v" || arg == "-v=true" || arg == "-test.v" || arg == "-test.v=true" {
-			verbose = true
-		}
-	}
-	if success && !verbose {
-		pkgs, ok := parseGoPackageEvents(stdout)
-		if !ok {
-			return "[NOTE] Go event output withheld: incomplete or invalid event stream\n"
-		}
-		total := len(pkgs)
-		okCount, cachedCount, ranCount, noTestCount := 0, 0, 0, 0
-		for _, p := range pkgs {
-			if p.OK && p.Passed > 0 {
-				okCount++
-				if p.Cached {
-					cachedCount++
-				} else {
-					ranCount++
-				}
-			} else if !p.Failed {
-				noTestCount++
-			}
-		}
-		if noTestCount > 0 {
-			return fmt.Sprintf("go: %d/%d ok (%d cached, %d ran, %d no-tests)\n", okCount, total, cachedCount, ranCount, noTestCount)
-		}
-		return fmt.Sprintf("go: %d/%d ok (%d cached, %d ran)\n", okCount, total, cachedCount, ranCount)
-	}
-	var display strings.Builder
-	for _, line := range splitLines(stdout) {
-		event, ok := decodeGoEvent(line)
-		if !ok {
-			if strings.TrimSpace(line) == "" {
-				continue
-			}
-			// An incomplete private-key header may have been inside the lost
-			// event. Stop displaying at this boundary rather than echoing
-			// malformed JSON or later body lines without their context.
-			display.WriteString("[NOTE] Go event output withheld: incomplete or invalid event stream\n")
-			break
-		}
-		if verbose || event.Test == "" && (strings.HasPrefix(event.Output, "ok ") || strings.HasPrefix(event.Output, "ok\t") || strings.HasPrefix(event.Output, "? ") || strings.HasPrefix(event.Output, "?\t") || event.Action == "build-output") {
-			display.WriteString(event.Output)
-		}
-	}
-	return display.String()
 }

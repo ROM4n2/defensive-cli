@@ -19,9 +19,10 @@ func printHelp(w io.Writer) {
 
 func printRunHelp(w io.Writer) {
 	fmt.Fprintln(w, "usage: dfs-cli [-C DIR] run [TARGET] [--filter PATTERN] [--acceptance|--discover|--fresh]")
+	fmt.Fprintln(w, "  (default entry)    use `dfs-cli run` for routine verification; call native runner only for special diagnostics/unsupported flags")
 	fmt.Fprintln(w, "  (no args)          run configured/auto-admitted suite and issue a Stop receipt")
-	fmt.Fprintln(w, "  TARGET             targeted file/dir/package feedback (never updates Stop receipt)")
-	fmt.Fprintln(w, "  --filter PATTERN   cross-language test filter (go -run, pytest -k, vitest/jest -t)")
+	fmt.Fprintln(w, "  TARGET             fresh targeted feedback (never updates Stop receipt; complete Go package passes may save reusable UnitProof for the next bare run)")
+	fmt.Fprintln(w, "  --filter PATTERN   cross-language test filter (go -run, pytest -k, vitest/jest -t; never writes reusable unit proof)")
 	fmt.Fprintln(w, "  --fresh            bypass cache and impact selection for a full ordinary run")
 	fmt.Fprintln(w, "  --acceptance       run `[tests].acceptance_command` (separate acceptance receipt)")
 	fmt.Fprintln(w, "  --discover         list nested subproject manifests (read-only)")

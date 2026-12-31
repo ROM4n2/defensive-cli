@@ -151,12 +151,38 @@ func rewriteScratchLocalReplaces(ctx context.Context, resolvedRoot, modDir, scra
 	return "", true
 }
 
+const maxImpactProbePackages = 20000
+
 func probeImpactPackagesForModulesCtx(ctx context.Context, root string, moduleLabels []string) ([]testplan.GoImpactPackage, string, bool) {
 	if ctx != nil && ctx.Err() != nil {
 		return nil, "canceled before Go list probe", true
 	}
 	if len(moduleLabels) == 0 {
 		moduleLabels = []string{""}
+	}
+	packages := []testplan.GoImpactPackage{}
+	for _, label := range moduleLabels {
+		modPkgs, reason, canceled := probeImpactPackagesForPatternCtx(ctx, root, label, "./...")
+		if canceled || reason != "" {
+			return nil, reason, canceled
+		}
+		if len(packages)+len(modPkgs) > maxImpactProbePackages {
+			return nil, "Go list graph incomplete or exceeds package limit", false
+		}
+		packages = append(packages, modPkgs...)
+	}
+	return packages, "", false
+}
+
+// probeImpactPackagesForPatternCtx runs offline `go list -deps -test -json` for
+// one module and package pattern (e.g., "./..." or "./internal/reuse") using an
+// isolated scratch go.mod so repository files remain untouched.
+func probeImpactPackagesForPatternCtx(ctx context.Context, root, moduleLabel, pattern string) ([]testplan.GoImpactPackage, string, bool) {
+	if ctx != nil && ctx.Err() != nil {
+		return nil, "canceled before Go list probe", true
+	}
+	if strings.TrimSpace(pattern) == "" {
+		pattern = "./..."
 	}
 	resolvedRoot, err := filepath.EvalSymlinks(root)
 	if err != nil {
@@ -178,61 +204,59 @@ func probeImpactPackagesForModulesCtx(ctx context.Context, root string, moduleLa
 		ctx = context.Background()
 	}
 
-	packages := []testplan.GoImpactPackage{}
-	for _, label := range moduleLabels {
-		modDir := root
-		if label != "" {
-			modDir = filepath.Join(root, filepath.FromSlash(label))
-		}
-		tmp, err := os.MkdirTemp("", "dfs-go-impact-")
-		if err != nil {
-			return nil, "cannot create scratch module", false
-		}
-		needsReplace, ok := config.PrepareGoImpactModuleForDir(root, modDir, tmp)
-		if !ok {
-			_ = os.RemoveAll(tmp)
-			return nil, "unsupported module/configuration; graph probe skipped", false
-		}
-		scratchGoMod := filepath.Join(tmp, "go.mod")
-		if needsReplace {
-			if reason, repOK := rewriteScratchLocalReplaces(ctx, resolvedRoot, modDir, scratchGoMod, env); !repOK {
-				_ = os.RemoveAll(tmp)
-				return nil, reason, ctx.Err() != nil
-			}
-		}
-		proc, err := process.Run(ctx, process.Request{
-			Argv: []string{"go", "list", "-deps", "-test", "-json=" + fields, "-mod=readonly", "-modfile=" + scratchGoMod, "./..."},
-			Dir:  modDir, Env: env, Timeout: impactProbeTimeout, MaxCaptureBytes: impactProbeLimit,
-		})
+	modDir := root
+	if moduleLabel != "" {
+		modDir = filepath.Join(root, filepath.FromSlash(moduleLabel))
+	}
+	tmp, err := os.MkdirTemp("", "dfs-go-impact-")
+	if err != nil {
+		return nil, "cannot create scratch module", false
+	}
+	needsReplace, ok := config.PrepareGoImpactModuleForDir(root, modDir, tmp)
+	if !ok {
 		_ = os.RemoveAll(tmp)
-		if err != nil {
-			return nil, "Go tool unavailable or could not start", ctx.Err() != nil
+		return nil, "unsupported module/configuration; graph probe skipped", false
+	}
+	scratchGoMod := filepath.Join(tmp, "go.mod")
+	if needsReplace {
+		if reason, repOK := rewriteScratchLocalReplaces(ctx, resolvedRoot, modDir, scratchGoMod, env); !repOK {
+			_ = os.RemoveAll(tmp)
+			return nil, reason, ctx.Err() != nil
 		}
-		if proc.Outcome == process.OutcomeCanceled {
-			return nil, "Go list canceled", true
+	}
+	proc, err := process.Run(ctx, process.Request{
+		Argv: []string{"go", "list", "-deps", "-test", "-json=" + fields, "-mod=readonly", "-modfile=" + scratchGoMod, pattern},
+		Dir:  modDir, Env: env, Timeout: impactProbeTimeout, MaxCaptureBytes: impactProbeLimit,
+	})
+	_ = os.RemoveAll(tmp)
+	if err != nil {
+		return nil, "Go tool unavailable or could not start", ctx.Err() != nil
+	}
+	if proc.Outcome == process.OutcomeCanceled {
+		return nil, "Go list canceled", true
+	}
+	if proc.CaptureTruncated {
+		return nil, "Go list exceeded bounded output", false
+	}
+	if proc.Outcome != process.OutcomeCompleted || proc.CleanupError != nil {
+		return nil, "Go list timed out or did not cleanly stop", false
+	}
+	if proc.ExitCode != 0 {
+		return nil, "offline Go list failed (dependency/toolchain unavailable or invalid project)", false
+	}
+	packages := []testplan.GoImpactPackage{}
+	decoder := json.NewDecoder(strings.NewReader(proc.Stdout))
+	for {
+		var pkg testplan.GoImpactPackage
+		err := decoder.Decode(&pkg)
+		if err == io.EOF {
+			break
 		}
-		if proc.CaptureTruncated {
-			return nil, "Go list exceeded bounded output", false
+		if err != nil || pkg.ImportPath == "" || len(packages) >= maxImpactProbePackages {
+			return nil, "Go list graph incomplete or exceeds package limit", false
 		}
-		if proc.Outcome != process.OutcomeCompleted || proc.CleanupError != nil {
-			return nil, "Go list timed out or did not cleanly stop", false
-		}
-		if proc.ExitCode != 0 {
-			return nil, "offline Go list failed (dependency/toolchain unavailable or invalid project)", false
-		}
-		decoder := json.NewDecoder(strings.NewReader(proc.Stdout))
-		for {
-			var pkg testplan.GoImpactPackage
-			err := decoder.Decode(&pkg)
-			if err == io.EOF {
-				break
-			}
-			if err != nil || pkg.ImportPath == "" || len(packages) >= 20000 {
-				return nil, "Go list graph incomplete or exceeds package limit", false
-			}
-			pkg.ModuleDir = label
-			packages = append(packages, pkg)
-		}
+		pkg.ModuleDir = moduleLabel
+		packages = append(packages, pkg)
 	}
 	return packages, "", false
 }
