@@ -1,14 +1,30 @@
 # Changelog
 
-## Unreleased
+## v5.5.0 (2026-12-31)
 
 ### Added
 
-- **Changed env key diagnostics in `inspect --impact` (#148):** baselines now persist additive salted SHA-256 prefixes (`env_key_digests`, no raw names or values; `schema: 1` unchanged). On fingerprint mismatch, `inspect --impact --json` reports `changed_env_keys[]` (resolved live from the current process env, values never shown, never persisted or logged in `fallback_reason`, receipts, events, or stats) and `removed_env_keys_count`, while text mode adds an advisory hint for stabilizing session-scoped keys via `[tests.cache].env_keys` / `strict_env = true`. The default full-env policy remains fail-closed.
+- **Read-only `--json` output, `--no-tree` metadata mode, and zero-write worktree snapshots (#143, #144, #145):** added `schema_version: 1` strictly-additive JSON output across `receipt --json` (`--format json`), `inspect --stats --json`, `inspect --events --json`, and `inspect --impact --json`; added `receipt --no-tree` for fast cold-start metadata reads without live tree hashing; switched read-only tree hashing and diffing to isolated throwaway index + object dirs (`GIT_OPTIONAL_LOCKS=0`) so `.git/index` and `.git/objects/` remain untouched.
+- **Unified single/multi-module Go `inspect --impact` preview (#146):** unified `dfs-cli inspect --impact [--json]` with the live single- and multi-module Go impact selection pipeline (`dfs-impact-baseline.json`, `testplan.SelectGoImpact`, unit-cache reuse classification), keeping legacy `receipt_only` shadow candidates as fallback when no baseline exists.
+- **Opt-in `[tests.cache].strict_env = true` execution/fingerprint parity (#147):** strips undeclared `agent_harness`, `shell_terminal`, hidden Windows drive entries, and `other` env vars from both cache fingerprints and ordinary/impact/scoped/resume/targeted test subprocesses (`--acceptance` retains full env; default `false` keeps `#115` full-env policy unchanged).
+- **Changed env key diagnostics in `inspect --impact` (#148):** baselines now persist additive salted 16-hex SHA-256 prefixes (`env_key_digests`, zero raw names or values; `schema: 1` unchanged). On fingerprint mismatch, `inspect --impact --json` reports `changed_env_keys[]` (live process env key names only, capped at 50; never persisted or logged in `fallback_reason`, receipts, events, or stats) and `removed_env_keys_count`; text mode prints changed keys (values omitted) and an advisory hint for stabilizing session-scoped keys via `[tests.cache].env_keys` / `strict_env = true`. The default full-env policy remains fail-closed.
 
 ### Fixed
 
-- **Advisory `inspect --toml` with existing `.dfs.toml` and `version` subcommand alias (#149):** `dfs-cli inspect --toml` now emits a read-only proposal (or commented template when declined) prefixed with an advisory header when `.dfs.toml` already exists, without ever modifying the existing file. Added `dfs-cli version` as an alias for `--version`.
+- **Advisory `inspect --toml` with existing `.dfs.toml` and `version` subcommand alias (#149):** `dfs-cli inspect --toml` now emits a read-only proposal (exit `0`) or commented template when declined (exit `1`) prefixed with an advisory header pointing to `dfs-cli inspect --schema` even when `.dfs.toml` already exists, without ever modifying the existing file. Added `dfs-cli version` as an alias for `--version`.
+
+### Known Limitations
+
+- `go.work` workspaces and external `replace` directives pointing outside the repository root fall back to the full suite.
+- `inspect --impact` currently supports Go repositories only; Python/Node adapters return `decision: "fallback"`.
+- Cross-worktree shared immutable CAS (PR-5) remains gated on empirical cross-session hit rates under `strict_env = true` / `env_keys`.
+
+### Rollback Procedure
+
+1. **Artifact:** downgrade to `v5.4.0` from GitHub Releases (`dfs-cli-windows-amd64.exe` / `dfs-cli-linux-amd64` with `SHA256SUMS`).
+2. **Data:** `env_key_digests` in `dfs-impact-baseline.json` uses `omitempty` and is safely ignored by `v5.4.0`.
+3. **Schema:** `dfs-state.json` remains `schema_version: "1"`; `dfs-impact-baseline.json` remains `schema: 1` with env policy domain `v3`.
+4. **Config / Channel:** remove `[tests.cache].strict_env` from `.dfs.toml` if enabled before downgrading to `v5.4.0`; Git hook overlay remains `dfs-overlay-hook-version: 4`.
 
 ## v5.4.0 (2026-12-30)
 
