@@ -10,7 +10,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/ROM4n2/defensive-cli/internal/fsio"
+	"github.com/ROM4n2/defensive-cli/v5/internal/fsio"
 )
 
 const (

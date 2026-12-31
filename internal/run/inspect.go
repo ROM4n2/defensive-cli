@@ -6,9 +6,9 @@ import (
 	"os/exec"
 	"strings"
 
-	"github.com/ROM4n2/defensive-cli/internal/config"
-	"github.com/ROM4n2/defensive-cli/internal/git"
-	"github.com/ROM4n2/defensive-cli/internal/testplan"
+	"github.com/ROM4n2/defensive-cli/v5/internal/config"
+	"github.com/ROM4n2/defensive-cli/v5/internal/git"
+	"github.com/ROM4n2/defensive-cli/v5/internal/testplan"
 )
 
 type InspectResult struct {

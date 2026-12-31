@@ -4,11 +4,11 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/ROM4n2/defensive-cli/internal/audit/leak"
-	"github.com/ROM4n2/defensive-cli/internal/config"
-	"github.com/ROM4n2/defensive-cli/internal/engine"
-	"github.com/ROM4n2/defensive-cli/internal/git"
-	"github.com/ROM4n2/defensive-cli/internal/storage"
+	"github.com/ROM4n2/defensive-cli/v5/internal/audit/leak"
+	"github.com/ROM4n2/defensive-cli/v5/internal/config"
+	"github.com/ROM4n2/defensive-cli/v5/internal/engine"
+	"github.com/ROM4n2/defensive-cli/v5/internal/git"
+	"github.com/ROM4n2/defensive-cli/v5/internal/storage"
 )
 
 const (

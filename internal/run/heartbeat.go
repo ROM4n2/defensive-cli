@@ -6,8 +6,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/ROM4n2/defensive-cli/internal/process"
-	"github.com/ROM4n2/defensive-cli/internal/storage"
+	"github.com/ROM4n2/defensive-cli/v5/internal/process"
+	"github.com/ROM4n2/defensive-cli/v5/internal/storage"
 )
 
 // progressInterval matches the legacy base tick until non-TTY reporter backoff filters output.

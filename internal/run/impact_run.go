@@ -8,14 +8,14 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ROM4n2/defensive-cli/internal/config"
-	"github.com/ROM4n2/defensive-cli/internal/engine"
-	"github.com/ROM4n2/defensive-cli/internal/git"
-	"github.com/ROM4n2/defensive-cli/internal/process"
-	"github.com/ROM4n2/defensive-cli/internal/receipt"
-	"github.com/ROM4n2/defensive-cli/internal/reuse"
-	"github.com/ROM4n2/defensive-cli/internal/storage"
-	"github.com/ROM4n2/defensive-cli/internal/testplan"
+	"github.com/ROM4n2/defensive-cli/v5/internal/config"
+	"github.com/ROM4n2/defensive-cli/v5/internal/engine"
+	"github.com/ROM4n2/defensive-cli/v5/internal/git"
+	"github.com/ROM4n2/defensive-cli/v5/internal/process"
+	"github.com/ROM4n2/defensive-cli/v5/internal/receipt"
+	"github.com/ROM4n2/defensive-cli/v5/internal/reuse"
+	"github.com/ROM4n2/defensive-cli/v5/internal/storage"
+	"github.com/ROM4n2/defensive-cli/v5/internal/testplan"
 )
 
 func runFullWithImpactBaseline(ctx context.Context, root, gitDir string, cfg config.Config, plan testplan.Plan, initialTree, fingerprint string, fpParts reuse.FingerprintParts, fallbackReason string, saveBaseline bool, timeout time.Duration, deadline time.Time, invocations []invocation, options Options) Result {

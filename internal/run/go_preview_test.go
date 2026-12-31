@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ROM4n2/defensive-cli/internal/config"
+	"github.com/ROM4n2/defensive-cli/v5/internal/config"
 )
 
 func TestGoJSONPreviewDecodesBeforeRedaction(t *testing.T) {

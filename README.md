@@ -26,7 +26,14 @@ Agent 说「完成了」，不代表当前代码真的通过了验证。DFS CLI 
 
 ## 安装
 
-从 [GitHub Releases](https://github.com/ROM4n2/defensive-cli/releases/latest) 下载 Windows x64 或 Linux x64 二进制，核对 `SHA256SUMS`，重命名为 `dfs-cli.exe` 或 `dfs-cli` 并放入 PATH（Linux 需赋予执行权限）。已安装 Go 1.26+ 也可从本仓库检出的版本源码构建（主线可能包含未发布改动）：
+从 [GitHub Releases](https://github.com/ROM4n2/defensive-cli/releases/latest) 下载 Windows x64 或 Linux x64 二进制，核对 `SHA256SUMS`，重命名为 `dfs-cli.exe` 或 `dfs-cli` 并放入 PATH（Linux 需赋予执行权限，推荐用于不含 Go 的 CI 环境）。已安装 Go 1.26+ 也可通过 `go install` 安装（`/v5` 模块后缀自 `v5.5.0` 之后的 `v5.x.y` 版本起生效）：
+
+```sh
+go install github.com/ROM4n2/defensive-cli/v5/cmd/dfs-cli@latest
+# 或指定版本：go install github.com/ROM4n2/defensive-cli/v5/cmd/dfs-cli@v5.x.y
+```
+
+如需使用 `v5.5.0` 及更早版本，请从 GitHub Releases 下载对应二进制，或在检出仓库源码后本地构建（主线可能包含未发布改动）：
 
 ```sh
 go build ./cmd/dfs-cli

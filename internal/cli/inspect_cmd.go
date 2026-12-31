@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/ROM4n2/defensive-cli/internal/output"
-	"github.com/ROM4n2/defensive-cli/internal/run"
+	"github.com/ROM4n2/defensive-cli/v5/internal/output"
+	"github.com/ROM4n2/defensive-cli/v5/internal/run"
 )
 
 func inspectCommand(explicitCwd string, args []string, stdout, stderr io.Writer) int {

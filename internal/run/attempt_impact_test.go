@@ -6,7 +6,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/ROM4n2/defensive-cli/internal/storage"
+	"github.com/ROM4n2/defensive-cli/v5/internal/storage"
 )
 
 func seedAttemptImpactEvidence(t *testing.T, dir, baselineTree string) (storage.UnitCacheRecord, storage.ImpactBaselineRecord) {

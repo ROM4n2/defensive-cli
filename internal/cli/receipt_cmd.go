@@ -5,8 +5,8 @@ import (
 	"io"
 	"strings"
 
-	"github.com/ROM4n2/defensive-cli/internal/output"
-	"github.com/ROM4n2/defensive-cli/internal/receiptview"
+	"github.com/ROM4n2/defensive-cli/v5/internal/output"
+	"github.com/ROM4n2/defensive-cli/v5/internal/receiptview"
 )
 
 // receiptCommand parses `dfs-cli receipt` flags and renders the read-only

@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"sort"
 
-	"github.com/ROM4n2/defensive-cli/internal/storage"
+	"github.com/ROM4n2/defensive-cli/v5/internal/storage"
 )
 
 // InspectStats renders bounded local run observability metrics from

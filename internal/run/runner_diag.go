@@ -6,8 +6,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/ROM4n2/defensive-cli/internal/storage"
-	"github.com/ROM4n2/defensive-cli/internal/testplan"
+	"github.com/ROM4n2/defensive-cli/v5/internal/storage"
+	"github.com/ROM4n2/defensive-cli/v5/internal/testplan"
 )
 
 func isLanguageMatch(engineName, rel string) bool {

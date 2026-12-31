@@ -6,9 +6,9 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/ROM4n2/defensive-cli/internal/audit/leak"
-	"github.com/ROM4n2/defensive-cli/internal/config"
-	"github.com/ROM4n2/defensive-cli/internal/git"
+	"github.com/ROM4n2/defensive-cli/v5/internal/audit/leak"
+	"github.com/ROM4n2/defensive-cli/v5/internal/config"
+	"github.com/ROM4n2/defensive-cli/v5/internal/git"
 )
 
 const defaultCIJobs = 2

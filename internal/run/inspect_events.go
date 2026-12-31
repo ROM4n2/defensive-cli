@@ -3,7 +3,7 @@ package run
 import (
 	"fmt"
 
-	"github.com/ROM4n2/defensive-cli/internal/storage"
+	"github.com/ROM4n2/defensive-cli/v5/internal/storage"
 )
 
 // InspectEvents displays up to the latest CLIEventsMaxEntries redacted local

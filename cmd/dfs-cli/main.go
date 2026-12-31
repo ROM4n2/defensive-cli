@@ -5,7 +5,7 @@ package main
 import (
 	"os"
 
-	"github.com/ROM4n2/defensive-cli/internal/cli"
+	"github.com/ROM4n2/defensive-cli/v5/internal/cli"
 )
 
 func main() {

@@ -26,7 +26,14 @@ See **[FEATURES.md](FEATURES.md)** for the maintained capability catalog, usage 
 
 ## Install
 
-Download the Windows x64 or Linux x64 binary from [GitHub Releases](https://github.com/ROM4n2/defensive-cli/releases/latest), verify `SHA256SUMS`, rename it to `dfs-cli.exe` or `dfs-cli` and put it on PATH (make it executable on Linux). Alternatively, build from a checkout of this repository with Go 1.26+ (main may include unreleased changes):
+Download the Windows x64 or Linux x64 binary from [GitHub Releases](https://github.com/ROM4n2/defensive-cli/releases/latest), verify `SHA256SUMS`, rename it to `dfs-cli.exe` or `dfs-cli` and put it on PATH (make it executable on Linux; recommended for CI workflows without Go). With Go 1.26+, you can also install via `go install` (the `/v5` module suffix applies starting from `v5.x.y` releases after `v5.5.0`):
+
+```sh
+go install github.com/ROM4n2/defensive-cli/v5/cmd/dfs-cli@latest
+# or pin a release: go install github.com/ROM4n2/defensive-cli/v5/cmd/dfs-cli@v5.x.y
+```
+
+For `v5.5.0` and earlier tags, download the release binaries from GitHub Releases or build from a local checkout (main may include unreleased changes):
 
 ```sh
 go build ./cmd/dfs-cli

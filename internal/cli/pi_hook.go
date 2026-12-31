@@ -5,8 +5,8 @@ import (
 	"io"
 	"strings"
 
-	"github.com/ROM4n2/defensive-cli/internal/check"
-	"github.com/ROM4n2/defensive-cli/internal/output"
+	"github.com/ROM4n2/defensive-cli/v5/internal/check"
+	"github.com/ROM4n2/defensive-cli/v5/internal/output"
 )
 
 const piHookSchema = "dfs-stop/1"

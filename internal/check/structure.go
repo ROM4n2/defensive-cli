@@ -9,9 +9,9 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/ROM4n2/defensive-cli/internal/audit/hygiene"
-	"github.com/ROM4n2/defensive-cli/internal/audit/structure"
-	"github.com/ROM4n2/defensive-cli/internal/git"
+	"github.com/ROM4n2/defensive-cli/v5/internal/audit/hygiene"
+	"github.com/ROM4n2/defensive-cli/v5/internal/audit/structure"
+	"github.com/ROM4n2/defensive-cli/v5/internal/git"
 )
 
 func loadStructureConfig(root string) (structure.Config, error) {

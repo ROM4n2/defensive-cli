@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ROM4n2/defensive-cli/internal/git"
+	"github.com/ROM4n2/defensive-cli/v5/internal/git"
 )
 
 func TestScanGoModMayHaveReplace(t *testing.T) {

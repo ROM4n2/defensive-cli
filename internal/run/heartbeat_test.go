@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ROM4n2/defensive-cli/internal/storage"
+	"github.com/ROM4n2/defensive-cli/v5/internal/storage"
 )
 
 func TestRunFastEngineEmitsZeroHeartbeats(t *testing.T) {

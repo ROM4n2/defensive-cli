@@ -14,9 +14,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ROM4n2/defensive-cli/internal/git"
-	"github.com/ROM4n2/defensive-cli/internal/receipt"
-	"github.com/ROM4n2/defensive-cli/internal/storage"
+	"github.com/ROM4n2/defensive-cli/v5/internal/git"
+	"github.com/ROM4n2/defensive-cli/v5/internal/receipt"
+	"github.com/ROM4n2/defensive-cli/v5/internal/storage"
 )
 
 var (

@@ -3,10 +3,10 @@ package run
 import (
 	"time"
 
-	"github.com/ROM4n2/defensive-cli/internal/engine"
-	"github.com/ROM4n2/defensive-cli/internal/process"
-	"github.com/ROM4n2/defensive-cli/internal/storage"
-	"github.com/ROM4n2/defensive-cli/internal/testplan"
+	"github.com/ROM4n2/defensive-cli/v5/internal/engine"
+	"github.com/ROM4n2/defensive-cli/v5/internal/process"
+	"github.com/ROM4n2/defensive-cli/v5/internal/storage"
+	"github.com/ROM4n2/defensive-cli/v5/internal/testplan"
 )
 
 func prepareScopeRecovery(options Options, root, gitDir string, plan testplan.Plan, deadline time.Time) Options {

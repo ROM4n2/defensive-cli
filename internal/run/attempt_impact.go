@@ -1,6 +1,6 @@
 package run
 
-import "github.com/ROM4n2/defensive-cli/internal/storage"
+import "github.com/ROM4n2/defensive-cli/v5/internal/storage"
 
 // The attempt journal does not durably identify which test units executed or
 // failed. A targeted/scoped failure, cancellation or crash may contradict an

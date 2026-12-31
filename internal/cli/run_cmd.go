@@ -4,7 +4,7 @@ import (
 	"io"
 	"strings"
 
-	"github.com/ROM4n2/defensive-cli/internal/output"
+	"github.com/ROM4n2/defensive-cli/v5/internal/output"
 )
 
 type runArgs struct {

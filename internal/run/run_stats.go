@@ -5,11 +5,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ROM4n2/defensive-cli/internal/git"
-	"github.com/ROM4n2/defensive-cli/internal/process"
-	"github.com/ROM4n2/defensive-cli/internal/receipt"
-	"github.com/ROM4n2/defensive-cli/internal/storage"
-	"github.com/ROM4n2/defensive-cli/internal/testplan"
+	"github.com/ROM4n2/defensive-cli/v5/internal/git"
+	"github.com/ROM4n2/defensive-cli/v5/internal/process"
+	"github.com/ROM4n2/defensive-cli/v5/internal/receipt"
+	"github.com/ROM4n2/defensive-cli/v5/internal/storage"
+	"github.com/ROM4n2/defensive-cli/v5/internal/testplan"
 )
 
 // runStatsCollector accumulates privacy-safe phase timings, strategy, unit

@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ROM4n2/defensive-cli/internal/config"
-	"github.com/ROM4n2/defensive-cli/internal/git"
+	"github.com/ROM4n2/defensive-cli/v5/internal/config"
+	"github.com/ROM4n2/defensive-cli/v5/internal/git"
 )
 
 func pushTestGit(t *testing.T, repo string, args ...string) string {

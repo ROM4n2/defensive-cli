@@ -6,7 +6,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/ROM4n2/defensive-cli/internal/audit/structure"
+	"github.com/ROM4n2/defensive-cli/v5/internal/audit/structure"
 	"github.com/ludo-technologies/grove/python/ast"
 )
 

@@ -10,11 +10,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ROM4n2/defensive-cli/internal/config"
-	"github.com/ROM4n2/defensive-cli/internal/git"
-	"github.com/ROM4n2/defensive-cli/internal/receipt"
-	"github.com/ROM4n2/defensive-cli/internal/storage"
-	"github.com/ROM4n2/defensive-cli/internal/testplan"
+	"github.com/ROM4n2/defensive-cli/v5/internal/config"
+	"github.com/ROM4n2/defensive-cli/v5/internal/git"
+	"github.com/ROM4n2/defensive-cli/v5/internal/receipt"
+	"github.com/ROM4n2/defensive-cli/v5/internal/storage"
+	"github.com/ROM4n2/defensive-cli/v5/internal/testplan"
 )
 
 func initPythonImpactStubRepo(t *testing.T, extraPy map[string]string) (string, string, string) {

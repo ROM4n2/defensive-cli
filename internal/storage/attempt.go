@@ -6,7 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/ROM4n2/defensive-cli/internal/fsio"
+	"github.com/ROM4n2/defensive-cli/v5/internal/fsio"
 )
 
 // The lock serializes state transactions within one worktree. Its pathname is

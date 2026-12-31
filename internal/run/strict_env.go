@@ -3,8 +3,8 @@ package run
 import (
 	"os"
 
-	"github.com/ROM4n2/defensive-cli/internal/config"
-	"github.com/ROM4n2/defensive-cli/internal/reuse"
+	"github.com/ROM4n2/defensive-cli/v5/internal/config"
+	"github.com/ROM4n2/defensive-cli/v5/internal/reuse"
 )
 
 func envPolicyOptions(cfg config.Config) reuse.EnvPolicyOptions {

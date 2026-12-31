@@ -85,7 +85,7 @@ jobs:
           set -euo pipefail
           version="${TAG#v}"
           mkdir -p dist
-          ldflags="-s -w -X github.com/ROM4n2/defensive-cli/internal/cli.version=${version}"
+          ldflags="-s -w -X github.com/ROM4n2/defensive-cli/v5/internal/cli.version=${version}"
           GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "$ldflags" -o dist/dfs-cli-linux-amd64 ./cmd/dfs-cli
           GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "$ldflags" -o dist/dfs-cli-windows-amd64.exe ./cmd/dfs-cli
           test -s dist/dfs-cli-linux-amd64

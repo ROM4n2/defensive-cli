@@ -5,7 +5,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/ROM4n2/defensive-cli/internal/gate"
+	"github.com/ROM4n2/defensive-cli/v5/internal/gate"
 )
 
 // PathMatcher reports whether a repo-relative slash path matches a glob pattern.

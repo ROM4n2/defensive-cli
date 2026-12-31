@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ROM4n2/defensive-cli/internal/git"
-	"github.com/ROM4n2/defensive-cli/internal/storage"
+	"github.com/ROM4n2/defensive-cli/v5/internal/git"
+	"github.com/ROM4n2/defensive-cli/v5/internal/storage"
 )
 
 // TestW1SnapshotProbeProcess is a subprocess helper only when DFS_W1_SNAP_PROBE=1.

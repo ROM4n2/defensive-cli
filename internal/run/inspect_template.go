@@ -5,8 +5,8 @@ import (
 	"path"
 	"strings"
 
-	"github.com/ROM4n2/defensive-cli/internal/config"
-	"github.com/ROM4n2/defensive-cli/internal/testplan"
+	"github.com/ROM4n2/defensive-cli/v5/internal/config"
+	"github.com/ROM4n2/defensive-cli/v5/internal/testplan"
 )
 
 func buildDeclinedTOMLTemplate(facts config.Inspection, nested []testplan.DiscoveryCandidate, reason string) string {

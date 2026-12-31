@@ -1,6 +1,6 @@
 package run
 
-import "github.com/ROM4n2/defensive-cli/internal/config"
+import "github.com/ROM4n2/defensive-cli/v5/internal/config"
 
 const maxGoModScanBytes = config.MaxGoModScanBytes
 

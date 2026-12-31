@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ROM4n2/defensive-cli/internal/output"
-	"github.com/ROM4n2/defensive-cli/internal/run"
+	"github.com/ROM4n2/defensive-cli/v5/internal/output"
+	"github.com/ROM4n2/defensive-cli/v5/internal/run"
 )
 
 func TestRunGoTimeoutRetainsDiagnostic(t *testing.T) {

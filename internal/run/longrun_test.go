@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ROM4n2/defensive-cli/internal/git"
-	"github.com/ROM4n2/defensive-cli/internal/storage"
+	"github.com/ROM4n2/defensive-cli/v5/internal/git"
+	"github.com/ROM4n2/defensive-cli/v5/internal/storage"
 )
 
 func preparePytestStubRepo(t *testing.T, stub, extraConfig string) (string, string) {

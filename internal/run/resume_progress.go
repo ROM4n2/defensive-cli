@@ -6,8 +6,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ROM4n2/defensive-cli/internal/reuse"
-	"github.com/ROM4n2/defensive-cli/internal/storage"
+	"github.com/ROM4n2/defensive-cli/v5/internal/reuse"
+	"github.com/ROM4n2/defensive-cli/v5/internal/storage"
 )
 
 type progressStore interface {

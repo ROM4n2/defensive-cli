@@ -4,9 +4,9 @@ import (
 	"os"
 	"time"
 
-	"github.com/ROM4n2/defensive-cli/internal/audit/leak"
-	"github.com/ROM4n2/defensive-cli/internal/git"
-	"github.com/ROM4n2/defensive-cli/internal/storage"
+	"github.com/ROM4n2/defensive-cli/v5/internal/audit/leak"
+	"github.com/ROM4n2/defensive-cli/v5/internal/git"
+	"github.com/ROM4n2/defensive-cli/v5/internal/storage"
 )
 
 // HeartbeatStalledThreshold bounds when prolonged idle output emits a

@@ -12,12 +12,12 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/ROM4n2/defensive-cli/internal/check"
-	"github.com/ROM4n2/defensive-cli/internal/git"
-	"github.com/ROM4n2/defensive-cli/internal/handoff"
-	"github.com/ROM4n2/defensive-cli/internal/install"
-	"github.com/ROM4n2/defensive-cli/internal/output"
-	"github.com/ROM4n2/defensive-cli/internal/run"
+	"github.com/ROM4n2/defensive-cli/v5/internal/check"
+	"github.com/ROM4n2/defensive-cli/v5/internal/git"
+	"github.com/ROM4n2/defensive-cli/v5/internal/handoff"
+	"github.com/ROM4n2/defensive-cli/v5/internal/install"
+	"github.com/ROM4n2/defensive-cli/v5/internal/output"
+	"github.com/ROM4n2/defensive-cli/v5/internal/run"
 )
 
 var version = "5.5.0"

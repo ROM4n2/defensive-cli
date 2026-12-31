@@ -9,10 +9,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ROM4n2/defensive-cli/internal/config"
-	"github.com/ROM4n2/defensive-cli/internal/git"
-	"github.com/ROM4n2/defensive-cli/internal/process"
-	"github.com/ROM4n2/defensive-cli/internal/testplan"
+	"github.com/ROM4n2/defensive-cli/v5/internal/config"
+	"github.com/ROM4n2/defensive-cli/v5/internal/git"
+	"github.com/ROM4n2/defensive-cli/v5/internal/process"
+	"github.com/ROM4n2/defensive-cli/v5/internal/testplan"
 )
 
 const impactProbeTimeout = 15 * time.Second

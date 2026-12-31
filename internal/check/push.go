@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ROM4n2/defensive-cli/internal/audit/leak"
-	"github.com/ROM4n2/defensive-cli/internal/git"
+	"github.com/ROM4n2/defensive-cli/v5/internal/audit/leak"
+	"github.com/ROM4n2/defensive-cli/v5/internal/git"
 )
 
 const (

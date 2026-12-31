@@ -3,8 +3,8 @@ package run
 import (
 	"testing"
 
-	"github.com/ROM4n2/defensive-cli/internal/git"
-	"github.com/ROM4n2/defensive-cli/internal/storage"
+	"github.com/ROM4n2/defensive-cli/v5/internal/git"
+	"github.com/ROM4n2/defensive-cli/v5/internal/storage"
 )
 
 // seedScopedAllReceipt arranges the previous verification as a fixture; it

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Go module `/v5` major-version suffix (#150):** updated `go.mod` to `module github.com/ROM4n2/defensive-cli/v5`, updated internal Go imports and `.github/workflows/release.yml` `-ldflags -X` version injection to the `/v5` path, added `tests/architecture/module_version_policy_test.go` to keep `go.mod`, `internal/cli.version`, and release `ldflags` aligned, and documented `go install github.com/ROM4n2/defensive-cli/v5/cmd/dfs-cli@latest` alongside GitHub Releases. Existing immutable tags (`v5.5.0` and earlier) remain installable via GitHub Releases; `go install .../v5/cmd/dfs-cli@v5.x.y` takes effect from the next `v5.x.y` release.
+
 ## v5.5.0 (2026-12-31)
 
 ### Added

@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/ROM4n2/defensive-cli/internal/audit/leak"
+	"github.com/ROM4n2/defensive-cli/v5/internal/audit/leak"
 )
 
 const DefaultWarnSourceLines = 500

@@ -4,9 +4,9 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/ROM4n2/defensive-cli/internal/audit/leak"
-	"github.com/ROM4n2/defensive-cli/internal/git"
-	"github.com/ROM4n2/defensive-cli/internal/storage"
+	"github.com/ROM4n2/defensive-cli/v5/internal/audit/leak"
+	"github.com/ROM4n2/defensive-cli/v5/internal/git"
+	"github.com/ROM4n2/defensive-cli/v5/internal/storage"
 )
 
 // SlowCheckThreshold is the single duration budget above which check emits slow_check.

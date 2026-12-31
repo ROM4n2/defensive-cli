@@ -1,7 +1,7 @@
 package run
 
 import (
-	"github.com/ROM4n2/defensive-cli/internal/reuse"
+	"github.com/ROM4n2/defensive-cli/v5/internal/reuse"
 )
 
 const (

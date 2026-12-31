@@ -1,4 +1,4 @@
-module github.com/ROM4n2/defensive-cli
+module github.com/ROM4n2/defensive-cli/v5
 
 go 1.26.0
 

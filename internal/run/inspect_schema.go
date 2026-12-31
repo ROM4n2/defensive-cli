@@ -1,6 +1,6 @@
 package run
 
-import "github.com/ROM4n2/defensive-cli/internal/config"
+import "github.com/ROM4n2/defensive-cli/v5/internal/config"
 
 // InspectSchema returns the read-only commented `.dfs.toml` configuration
 // reference for the running binary without requiring a Git repository or

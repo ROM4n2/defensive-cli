@@ -2,8 +2,8 @@ package check
 
 import (
 	"fmt"
-	"github.com/ROM4n2/defensive-cli/internal/audit/hygiene"
-	"github.com/ROM4n2/defensive-cli/internal/git"
+	"github.com/ROM4n2/defensive-cli/v5/internal/audit/hygiene"
+	"github.com/ROM4n2/defensive-cli/v5/internal/git"
 	"os"
 	"path/filepath"
 	"strings"
