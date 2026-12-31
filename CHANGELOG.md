@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v5.6.0 (2027-01-01)
 
 ### Added
 
@@ -9,7 +9,20 @@
 
 ### Fixed
 
-- **Go module `/v5` major-version suffix (#150):** updated `go.mod` to `module github.com/ROM4n2/defensive-cli/v5`, updated internal Go imports and `.github/workflows/release.yml` `-ldflags -X` version injection to the `/v5` path, added `tests/architecture/module_version_policy_test.go` to keep `go.mod`, `internal/cli.version`, and release `ldflags` aligned, and documented `go install github.com/ROM4n2/defensive-cli/v5/cmd/dfs-cli@latest` alongside GitHub Releases. Existing immutable tags (`v5.5.0` and earlier) remain installable via GitHub Releases; `go install .../v5/cmd/dfs-cli@v5.x.y` takes effect from the next `v5.x.y` release.
+- **Go module `/v5` major-version suffix (#150):** updated `go.mod` to `module github.com/ROM4n2/defensive-cli/v5`, updated internal Go imports and `.github/workflows/release.yml` `-ldflags -X` version injection to the `/v5` path, added `tests/architecture/module_version_policy_test.go` to keep `go.mod`, `internal/cli.version`, and release `ldflags` aligned, and documented `go install github.com/ROM4n2/defensive-cli/v5/cmd/dfs-cli@latest` alongside GitHub Releases. Existing immutable tags (`v5.5.0` and earlier) remain installable via GitHub Releases; `go install .../v5/cmd/dfs-cli@v5.x.y` takes effect from `v5.6.0`.
+- **Go `isSelfTest` edge isolation & compact preview `/vN` stripping:** routed internal test compilation `<pkg> [<pkg>.test]` imports/deps into `node.TestImports` instead of polluting production `node.Imports`/`node.Deps` (eliminating closure mismatches and over-selected dependents); stripped Go `/vN` (`N >= 2`) major-version segments in compact `go test -json` heartbeat previews.
+
+### Known Limitations
+
+- Targeted `UnitProof` write-through currently covers Go directory/package targets only; `pytest` and Node black-box adapters remain outside targeted proof reuse.
+- `go.work` workspaces and external `replace` directives pointing outside the repository root fall back to the full suite.
+- Cross-worktree shared immutable CAS (PR-5) remains gated on empirical cross-session hit rates under `strict_env = true` / `env_keys`.
+
+### Rollback Procedure
+
+1. **Artifact:** downgrade to `v5.5.0` from GitHub Releases (`dfs-cli-windows-amd64.exe` / `dfs-cli-linux-amd64` with `SHA256SUMS`). Note that `v5.5.0` and earlier do not carry the `/v5` module suffix and should be installed from GitHub Releases rather than `go install .../v5/...`.
+2. **Data:** `dfs-unit-cache.json` remains `schema: 1`; `dfs-impact-baseline.json` remains `schema: 1` with env policy domain `v3`; `dfs-state.json` remains `schema_version: "1"`.
+3. **Config / Channel:** remove `[gate.hygiene]` from `.dfs.toml` if configured before downgrading to `v5.5.0`; Git hook overlay remains `dfs-overlay-hook-version: 4`.
 
 ## v5.5.0 (2026-12-31)
 

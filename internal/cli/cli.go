@@ -20,7 +20,7 @@ import (
 	"github.com/ROM4n2/defensive-cli/v5/internal/run"
 )
 
-var version = "5.5.0"
+var version = "5.6.0"
 
 type usageError struct {
 	message string
