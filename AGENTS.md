@@ -11,43 +11,11 @@ Before editing Go code, adding files/packages, introducing dependencies, or chan
 2. **Decision Records**: [docs/adr/README.md](docs/adr/README.md) — specifically [ADR-0002](docs/adr/0002-go-architecture.md) (monolith layers) and [ADR-0005](docs/adr/0005-next-wave-scoped-testing-concurrency-and-reuse.md) (pre-push, `#39` scoped run, `#43` concurrency, modularization & reuse).
 3. **Mechanical Gate**: `go test -count=1 ./tests/architecture` enforces layer rules and package classification on every change.
 
-## Design principles for every agent
-- Follow [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [ADR-0002](docs/adr/0002-go-architecture.md).
-  Keep command workflows independent and enforce dependency boundaries with Go tests.
-  New packages must have a clear owner and be classified in `architecture_test.go`. Get an
-  architectural decision before changing dependency directions; never weaken a test to admit
-  an unreviewed exception.
-- **Anti-God-File & Small Extension Interfaces**: Split files by reason to change instead of
-  appending new features into large files (e.g., `check/audit.go`, `cli/cli.go`, `run/run.go`).
-  Reserve small, consumer-side interfaces at real variation/test boundaries; never create
-  catch-all `utils`/`common` packages or speculative frameworks.
-- **Reuse First (No Reinventing the Wheel)**: Follow the Ladder of Reuse in
-  [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): native tools (`git`, `go test`, `pytest`) ->
-  Go stdlib -> existing internal single-source rules -> mature vetted OSS Go modules via an
-  explicit ADR waiver (like ADR-0003/0004). Never hand-roll fragile parsers or custom
-  schedulers when mature native/OSS solutions fit, and never pull heavy frameworks.
-- Preserve capabilities, not implementation accidents. The migration ends with one Go CLI,
-  Go-owned tests and release tooling, and continued support for users' Python, Go and Node
-  projects. A project's test runtime is not a dependency of the CLI itself.
-- Preserve workflows, gate decisions, configuration, receipts and hook contracts. Do not
-  copy known defects for parity. Record intentional differences with a reproducer, user
-  impact and regression test. Get approval before changing a public contract or gate rule;
-  keep bug fixes separate from refactors.
-- **Agent-First Output & TTY Split**: Non-TTY pipes persist lines into LLM context and truncation windows (e.g., failure readbacks). Never copy human TTY progress spam to non-TTY streams: keep routine progress silent/ultra-sparse, interrupt only on high-signal anomalies (first failure, real stall, phase anomaly), keep success brief, distinguish verified scope, and report root cause + one actionable next step.
-- **Primary Sources & Observe First**: Check stdlib/upstream runtime source and run a controlled probe before attributing OS/process hangs. Never patch an unreproduced failure speculatively; mark it `UNVERIFIED` and add minimal phase observability first.
-- **Cross-Variant Regression Matrix**: Shared feedback, redaction, or gate rules need regression tests for every active engine and output mode they govern (e.g., Go/pytest/Node, TTY/non-TTY), not only the single variant that triggered the bug.
-- **Back-Trace Safety Invariants**: Before removing locks, adding caching, or taking UX/latency shortcuts, grep existing E2E/regression tests pinning that guard (e.g., `#103`/`#117` fail-closed invalidation); never trade receipt or gate integrity for convenience.
-- Measure before optimizing. Compare equivalent workloads, separating CLI overhead from
-  Git and test time. Check output volume and retries as well as elapsed time. Remove
-  redundant work before adding caches, concurrency or new infrastructure.
-- Give each business rule and default one owner. Keep dependencies one-way, separate
-  decisions from I/O and rendering, and keep command handlers thin. Do not concentrate
-  unrelated responsibilities in one file or a catch-all package. Add abstractions only
-  for a concrete variation or test boundary.
-- Keep existing integrity checks. Require a concrete failure case and a cost/benefit
-  justification for new hashes, cryptography or additional validation passes.
-- Verify changed behavior at its boundary, including failure paths. Support performance
-  and usability claims with before/after evidence; label unmeasured benefits as hypotheses.
+## Repo-Specific Engineering Rules
+- Preserve capabilities and gate, receipt, and hook contracts—never copy known defects for parity. Record intentional differences with a reproducer, user impact, and regression test; get approval before changing a public contract or gate rule.
+- **Agent-First Output & TTY Split**: Non-TTY pipes persist lines into LLM context and truncation windows. Keep routine non-TTY progress silent/ultra-sparse, interrupt only on high-signal anomalies (first failure, real stall, phase anomaly), keep success brief, distinguish verified scope, and report root cause + one actionable next step.
+- **Cross-Variant Regression Matrix**: Shared feedback, redaction, or gate rules need regression tests for every governed engine and output mode (e.g., Go/pytest/Node, TTY/non-TTY), not only the triggering variant.
+- **Back-Trace Safety Invariants**: Before removing locks, adding caching, or taking latency shortcuts, grep existing E2E/regression guards (e.g., `#103`/`#117` fail-closed invalidation); never trade receipt or gate integrity for convenience.
 
 ## Verification
 - During iteration, use `dfs-cli run ./internal/<package>` or the narrowest native Go test for feedback.
