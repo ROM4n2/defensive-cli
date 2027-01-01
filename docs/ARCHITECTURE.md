@@ -33,8 +33,8 @@ Enforced mechanically on both Linux and Windows by `go test ./tests/architecture
                                v
   +----------------------------------------------------------+
   |  Application Layer (USE-CASE ISOLATED: NO CROSS-IMPORTS) |
-  |  internal/run | internal/check | internal/install |      |
-  |  internal/handoff                                        |
+  |  internal/run | internal/check | internal/install        |
+  |  internal/handoff | internal/receiptview                 |
   +-------------+-----------------------------+--------------+
                 |                             |
                 v                             v
@@ -55,7 +55,7 @@ Enforced mechanically on both Linux and Windows by `go test ./tests/architecture
 
 **Hard rules enforced by `architecture_test.go`**:
 1. Every new production package MUST be explicitly classified in `defaultRules()` (`tests/architecture/architecture_test.go`). Unclassified packages fail CI automatically.
-2. Application packages (`run`, `check`, `install`, `handoff`) MUST NOT import each other directly or transitively via any shared package.
+2. Application packages (`run`, `check`, `install`, `handoff`, `receiptview`) MUST NOT import each other directly or transitively via any shared package.
 3. Capability packages MUST NOT import Infrastructure (`git`, `process`, `storage`, `config`, `fsio`).
 4. Infrastructure packages MUST NOT import Capability, Application, or Interaction.
 5. Interaction packages (`cli`, `output`) MUST NOT import Capability directly — route through Application.
@@ -75,6 +75,7 @@ Enforced mechanically on both Linux and Windows by `go test ./tests/architecture
 | Application | `internal/check` | `stop`, `pre-commit`, `pre-push`, `ci`, baseline orchestration | Never invokes `run` or test suites |
 | Application | `internal/install` | Overlay Git hooks & agent Stop hook templates | Never embeds gate logic in hooks |
 | Application | `internal/handoff` | Handoff file rotation & verification | Never writes Stop receipts |
+| Application | `internal/receiptview` | Read-only `receipt` rendering: reads stored receipt + worktree facts, classifies via `receipt` (throwaway index/alternates for tree hashing) | Never executes tests, refreshes timestamps, issues receipts, or mutates worktree/index/object DB |
 | Capability | `internal/testplan` | Target validation, subproject discovery, scoped selection (`#39`) | Zero Git/process execution |
 | Capability | `internal/engine` | Engine classification, spawn env, empty-run detection | Zero subprocess lifecycle |
 | Capability | `internal/gate` | Stop gate evaluation, diff budget, skip markers, glob matching | Zero Git or disk I/O |
@@ -89,17 +90,18 @@ Enforced mechanically on both Linux and Windows by `go test ./tests/architecture
 
 ### Current File-Size Hotspots & Anti-God-File Thresholds
 
-Measured on `origin/feat/go-migration` (`f5ec5df`, after #78/#79):
+Measured on `main` at `937fdaf` (2027-01-01, after the `run.go` execution-domain split):
 
 | File | Current LOC | Status & Mandatory Split Rule |
 |---|---:|---|
-| `internal/check/audit.go` | 596 | **HOTSPOT (FREEZE GROWTH)** — Put `pre-push` in `check/push.go` and CI step scheduling in `check/ci_runner.go`. |
-| `internal/audit/hygiene/hygiene.go` | 617 | **HOTSPOT** — Split rule evaluation from config/ratchet parsing on next touch. |
-| `internal/cli/cli.go` | 621 | **HOTSPOT** — Keep command parsers in sibling files (`cli/check_cmd.go`, `cli/run_cmd.go`) when adding flags. |
-| `internal/audit/structure/analyze.go` | 552 | **WATCH** — Isolate new AST checks into sibling files. |
-| `internal/run/resume.go` | 528 | **WATCH** — Do not mix scheduling/scope logic here. |
-| `internal/run/run.go` | 485 | **WATCH** — Keep scoped orchestration in `run/scope.go`, not inline in `run.go`. |
-| `internal/config/config.go` | 406 | **WATCH** — Keep `[tests.scopes]` schema decoding in `config/scopes.go`. |
+| `internal/cli/cli.go` | 607 | **HOTSPOT** — Keep command parsers in sibling files (`cli/check_cmd.go`, `cli/run_cmd.go`) when adding flags. |
+| `internal/audit/structure/analyze.go` | 589 | **WATCH** — Isolate new AST checks into sibling files. |
+| `internal/run/resume.go` | 556 | **WATCH** — Do not mix scheduling/scope logic here; `runWithResume` is a ~270-line single function — split shard building from progress settlement on next touch. |
+| `internal/run/impact_run.go` | 544 | **WATCH** — `runWithImpactAndCache` is a ~430-line single use-case; its inline grouped-execution loop (run.go `combineResults`/`timeoutBlocked` pattern) is a dedup candidate against `execution.go` helpers on next touch. |
+| `internal/run/run.go` | 470 | **SPLIT DONE (2027-01-01)** — `invocation`, `executeInvocations`, `timeoutBlocked`, `combineResults`, `aggregateResults` live in `run/execution.go` (159 LOC, with the shared `renderModuleOutputs`/`moduleLabel` aggregation helpers); scoped orchestration stays in `run/scope.go`; keep contract types + `Run()` orchestration here and do not regrow past 500. |
+| `internal/config/config.go` | 465 | **WATCH** — Keep `[tests.scopes]` schema decoding in `config/scopes.go`. |
+| `internal/audit/hygiene/hygiene.go` | 399 | Resolved by #78/#79 — rule evaluation, config/ratchet parsing (`config.go`) and patterns (`patterns.go`) are separate files. |
+| `internal/check/audit.go` | 393 | Resolved by #78/#79 — `pre-push` in `check/push.go`, CI step scheduling in `check/ci_runner.go`, plus `structure.go` and `hygiene_audit.go`. |
 
 **Anti-God-File Policy**:
 1. **Hard review trigger**: Do not grow any single Go production file past **500 lines** without a concrete single-responsibility justification; **never** append a new feature to an existing file already >= 450 lines.
