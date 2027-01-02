@@ -237,4 +237,42 @@ func TestViewToJSONStatusesAndScopes(t *testing.T) {
 			t.Fatalf("unexpected unknown scope view: %+v", unknownScope)
 		}
 	})
+
+	t.Run("skipped_modules rendered and sanitized across formats", func(t *testing.T) {
+		privatePath := strings.Join([]string{"", "home", "alice", "secret-mod"}, "/")
+		v := Describe(ViewInput{
+			HasReceipt:       true,
+			TreeHash:         tree,
+			Target:           "all",
+			VerifiedAt:       ts,
+			CurrentTree:      tree,
+			CurrentTreeKnown: true,
+			Worktree:         "repo",
+			Head:             head,
+			Runner:           "go",
+			Source:           ProvenanceExecuted,
+			SkippedModules: []SkippedModule{
+				{Path: "desktop-native", Reason: "requires windows (host=linux/amd64)"},
+				{Path: privatePath, Reason: "bad\nreason"},
+			},
+		})
+		text := v.RenderText()
+		for _, want := range []string{"skipped_modules=2", "skipped_modules: desktop-native (requires windows (host=linux/amd64)), <absolute-path> (bad reason)"} {
+			if !strings.Contains(text, want) {
+				t.Errorf("RenderText missing %q:\n%s", want, text)
+			}
+		}
+		md := v.RenderMarkdown()
+		if !strings.Contains(md, "| skipped modules |") || !strings.Contains(md, "desktop-native") || strings.Contains(md, privatePath) {
+			t.Errorf("RenderMarkdown unexpected:\n%s", md)
+		}
+		j := v.ToJSON()
+		if len(j.SkippedModules) != 2 || j.SkippedModules[0].Path != "desktop-native" || j.SkippedModules[1].Path != "<absolute-path>" || j.SkippedModules[1].Reason != "bad reason" {
+			t.Errorf("ToJSON skipped_modules = %+v", j.SkippedModules)
+		}
+		raw, err := v.RenderJSON()
+		if err != nil || strings.Contains(raw, privatePath) {
+			t.Errorf("RenderJSON err=%v raw=%s", err, raw)
+		}
+	})
 }

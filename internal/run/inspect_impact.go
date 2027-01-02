@@ -88,8 +88,8 @@ func candidateModuleDirs(packages []testplan.GoImpactPackage) map[string]string 
 	return dirs
 }
 
-func evaluateImpactInspect(explicitCwd string) (inspectImpactJSONPayload, InspectResult, bool) {
-	repo := git.ResolveRepoContext(explicitCwd)
+func evaluateImpactInspect(options Options) (inspectImpactJSONPayload, InspectResult, bool) {
+	repo := git.ResolveRepoContext(options.ExplicitCwd)
 	if !repo.InRepo || !repo.InWorkTree || repo.Root == "" || repo.GitDir == "" {
 		return inspectImpactJSONPayload{}, InspectResult{
 			Reason:   "inspect --impact requires a Git worktree",
@@ -181,9 +181,25 @@ func evaluateImpactInspect(explicitCwd string) (inspectImpactJSONPayload, Inspec
 	}
 
 	report.Adapter = "go"
-	invocations := goModuleInvocations(root, cfg.TestCommand)
+	invocations, skippedModules, modFail := goModuleInvocationsWithOptions(root, cfg.TestCommand, cfg, options)
+	if modFail != nil {
+		return inspectImpactJSONPayload{}, InspectResult{
+			ExitCode: 1,
+			Reason:   modFail.Reason,
+			Action:   modFail.Action,
+		}, false
+	}
 	moduleLabels := moduleLabelsFromInvocations(invocations)
 	report.Modules = displayModuleLabels(moduleLabels)
+	if len(skippedModules) > 0 {
+		report.SkippedModules = make([]inspectSkippedModuleJSON, len(skippedModules))
+		for i, mod := range skippedModules {
+			report.SkippedModules[i] = inspectSkippedModuleJSON{
+				Path:   sanitizeImpactText(mod.Path),
+				Reason: sanitizeImpactText(mod.Reason),
+			}
+		}
+	}
 
 	if report.Mode == "off" {
 		report.FallbackReason = "impact selection disabled by configuration (tests.impact mode=off)"

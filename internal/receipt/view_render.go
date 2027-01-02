@@ -92,6 +92,14 @@ func (v View) acceptanceCompact() string {
 	}
 }
 
+func formatSkippedModules(mods []SkippedModule) string {
+	parts := make([]string, len(mods))
+	for i, mod := range mods {
+		parts[i] = mod.Path + " (" + mod.Reason + ")"
+	}
+	return strings.Join(parts, ", ")
+}
+
 // RenderText renders a compact, Agent-First terminal summary (read-only).
 func (v View) RenderText() string {
 	var b strings.Builder
@@ -103,6 +111,9 @@ func (v View) RenderText() string {
 			meta += ", runner=" + v.Runner
 		}
 		meta += ", source=" + v.sourceWord()
+		if len(v.SkippedModules) > 0 {
+			meta += fmt.Sprintf(", skipped_modules=%d", len(v.SkippedModules))
+		}
 		if v.CacheRecordMatches && v.Source == SourceUnknown {
 			meta += "; matching last-pass metadata"
 		}
@@ -146,6 +157,9 @@ func (v View) RenderText() string {
 			if len(s.Triggers) > 0 {
 				b.WriteString("impact_triggers: " + strings.Join(s.Triggers, ", ") + "\n")
 			}
+		}
+		if len(v.SkippedModules) > 0 {
+			b.WriteString("skipped_modules: " + formatSkippedModules(v.SkippedModules) + "\n")
 		}
 	}
 	b.WriteString("acceptance: " + v.acceptanceCompact() + "\n")
@@ -199,6 +213,9 @@ func (v View) RenderMarkdown() string {
 		if len(s.Units) > 0 || len(s.Triggers) > 0 {
 			row("impact details", fmt.Sprintf("%d unit(s), %d trigger(s) (names omitted)", len(s.Units), len(s.Triggers)))
 		}
+	}
+	if len(v.SkippedModules) > 0 {
+		row("skipped modules", formatSkippedModules(v.SkippedModules))
 	}
 	if v.AcceptanceVerified {
 		row("command", "verified by acceptance key (arguments omitted)")

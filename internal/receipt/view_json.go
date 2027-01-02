@@ -31,9 +31,16 @@ type JSONView struct {
 	CommandStatus           string             `json:"command_status"`
 	ConfigCommandConfigured bool               `json:"config_command_configured"`
 	StopEvidence            JSONStopEvidence   `json:"stop_evidence"`
-	Acceptance              JSONAcceptance     `json:"acceptance"`
-	ImpactSummary           *JSONImpactSummary `json:"impact_summary"`
-	CLINoticesCount         int                `json:"cli_notices_count"`
+	Acceptance              JSONAcceptance      `json:"acceptance"`
+	ImpactSummary           *JSONImpactSummary  `json:"impact_summary"`
+	SkippedModules          []JSONSkippedModule `json:"skipped_modules,omitempty"`
+	CLINoticesCount         int                 `json:"cli_notices_count"`
+}
+
+// JSONSkippedModule reports one Go module excluded on the host platform.
+type JSONSkippedModule struct {
+	Path   string `json:"path"`
+	Reason string `json:"reason"`
 }
 
 // JSONStopEvidence explicitly separates tree-matching receipt standing from
@@ -74,6 +81,13 @@ func (v View) ToJSON() JSONView {
 			TriggersCount: len(v.ImpactSummary.Triggers),
 		}
 	}
+	var skipped []JSONSkippedModule
+	if len(v.SkippedModules) > 0 {
+		skipped = make([]JSONSkippedModule, len(v.SkippedModules))
+		for i, mod := range v.SkippedModules {
+			skipped[i] = JSONSkippedModule{Path: mod.Path, Reason: mod.Reason}
+		}
+	}
 	return JSONView{
 		SchemaVersion:           JSONSchemaVersion,
 		ReadOnly:                true,
@@ -104,6 +118,7 @@ func (v View) ToJSON() JSONView {
 			Note:     v.AcceptanceNote,
 		},
 		ImpactSummary:   impact,
+		SkippedModules:  skipped,
 		CLINoticesCount: len(v.CLIEvents),
 	}
 }

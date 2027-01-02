@@ -42,6 +42,9 @@ type Options struct {
 	repoCtx              git.RepoContext
 	snapshot             *git.WorktreeSnapshotSession
 	testEnv              []string
+	skippedModules       []receipt.SkippedModule
+	hostOS               string
+	hostArch             string
 }
 
 type Kind int
@@ -106,6 +109,7 @@ type Result struct {
 	Runner             string
 	BaselineTree       string
 	ImpactSummary      *receipt.ImpactSummary
+	SkippedModules     []receipt.SkippedModule
 	Recovery           *Recovery
 	LogSpill           *LogSpill
 	ConfigUnknownKey   bool
@@ -278,8 +282,15 @@ func Run(options Options) (out Result) {
 			}
 			plan.Argv = filtered
 		}
+		if options.Target == nil && engineName != "go" && len(cfg.GoModules) > 0 {
+			return blocked("run: [tests.go_modules] requires a Go test command.", "remove [[tests.go_modules]] or configure a Go [tests].command in .dfs.toml.")
+		}
 		if options.Target == nil && (len(cfg.FastCommand) == 0 || options.Filter != "") && engineName == "go" {
-			invocations = goModuleInvocations(root, plan.Argv)
+			var modFail *Result
+			invocations, options.skippedModules, modFail = goModuleInvocationsWithOptions(root, plan.Argv, cfg, options)
+			if modFail != nil {
+				return *modFail
+			}
 		}
 	}
 	if len(invocations) == 0 {
@@ -325,6 +336,13 @@ func Run(options Options) (out Result) {
 		return *failure
 	}
 	out = blocked("run: interrupted before receipt settlement.", "re-run `dfs-cli run`.")
+	if len(options.skippedModules) > 0 {
+		defer func() {
+			if len(out.SkippedModules) == 0 {
+				out.SkippedModules = options.skippedModules
+			}
+		}()
+	}
 	defer func() { finishAttempt(gitDir, attempt, &out) }()
 	scopedFallback := ""
 	if result, handled, fallback := runScoped(ctx, options, root, cfg, initialTree, timeout, deadline); handled {
@@ -354,7 +372,7 @@ func Run(options Options) (out Result) {
 		if failure := markResumeAttempt(gitDir, &attempt); failure != nil {
 			return *failure
 		}
-		return runWithResume(ctx, root, plan, initialTree, timeout, deadline, engineName, effectiveCommand, changes, options)
+		return runWithResume(ctx, root, cfg, plan, initialTree, timeout, deadline, engineName, effectiveCommand, changes, options)
 	}
 	var targetedProof targetedGoProofPlan
 	var targetedPyProof targetedPythonProofPlan
@@ -443,13 +461,14 @@ func Run(options Options) (out Result) {
 		}
 		runner := runnerNameFor(engineName)
 		if _, failure := recordPassEvidenceWithGitDir(gitDir, root, combined, receipt.PassEvidence{
-			TreeHash:    initialTree,
-			Target:      target,
-			VerifiedAt:  nowUTC(),
-			AcceptedKey: accepted,
-			Source:      receipt.ProvenanceExecuted,
-			Runner:      runner,
-			Command:     plan.Argv,
+			TreeHash:       initialTree,
+			Target:         target,
+			VerifiedAt:     nowUTC(),
+			AcceptedKey:    accepted,
+			Source:         receipt.ProvenanceExecuted,
+			Runner:         runner,
+			Command:        plan.Argv,
+			SkippedModules: options.skippedModules,
 		}); failure != nil {
 			return *failure
 		}
@@ -467,6 +486,7 @@ func Run(options Options) (out Result) {
 		return Result{
 			ExitCode: 0, Kind: kind, Tail: combined, Scope: scope, TreeHash: initialTree,
 			Source: receipt.ProvenanceExecuted, Runner: runner, DiagNote: diagNote,
+			SkippedModules: options.skippedModules,
 		}
 	default:
 		return blockedWithTail(combined, "run: unexpected receipt verdict.", "re-run `dfs-cli run`.")

@@ -91,7 +91,7 @@ func probeImpactPackagesForGoWorkCtx(ctx context.Context, root string, moduleLab
 	if len(moduleLabels) == 0 {
 		moduleLabels = []string{""}
 	}
-	ws, reason, canceled := validateGoWorkCtx(ctx, root, impactProbeTimeout)
+	ws, reason, canceled := validateGoWorkForModulesCtx(ctx, root, impactProbeTimeout, moduleDirsFromLabels(root, moduleLabels))
 	if canceled || reason != "" {
 		return nil, reason, canceled
 	}

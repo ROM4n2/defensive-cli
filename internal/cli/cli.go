@@ -158,6 +158,13 @@ func runCommand(explicitCwd string, args []string, stdout, stderr io.Writer) int
 	if result.DiagNote != "" {
 		output.NoteLine(stdout, result.DiagNote)
 	}
+	if len(result.SkippedModules) > 0 {
+		summaries := make([]string, len(result.SkippedModules))
+		for i, mod := range result.SkippedModules {
+			summaries[i] = mod.Path + " (" + mod.Reason + ")"
+		}
+		output.SkippedModulesNote(stdout, summaries)
+	}
 	switch result.Kind {
 	case run.KindVerified:
 		ran, reused := 0, 0
@@ -165,7 +172,7 @@ func runCommand(explicitCwd string, args []string, stdout, stderr io.Writer) int
 			ran = result.ImpactSummary.Ran
 			reused = result.ImpactSummary.Reused
 		}
-		output.VerifiedWithProvenance(stdout, result.Scope, result.TreeHash, result.Runner, result.Source, result.BaselineTree, ran, reused)
+		output.VerifiedWithSkipped(stdout, result.Scope, result.TreeHash, result.Runner, result.Source, result.BaselineTree, ran, reused, len(result.SkippedModules))
 	case run.KindVerifiedRepository:
 		output.VerifiedRepository(stdout, result.Scope, result.TreeHash)
 	case run.KindTargeted:
@@ -176,7 +183,7 @@ func runCommand(explicitCwd string, args []string, stdout, stderr io.Writer) int
 			ran = result.ImpactSummary.Ran
 			reused = result.ImpactSummary.Reused
 		}
-		output.ReusedWithProvenance(stdout, result.Scope, result.TreeHash, result.Runner, result.Source, result.BaselineTree, ran, reused)
+		output.ReusedWithSkipped(stdout, result.Scope, result.TreeHash, result.Runner, result.Source, result.BaselineTree, ran, reused, len(result.SkippedModules))
 	case run.KindBlocked:
 		output.Block(stderr, result.Reason, appendVersionHint(result.Action, result.ConfigUnknownKey))
 	}

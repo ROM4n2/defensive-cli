@@ -76,18 +76,20 @@ func runWithLocalReuse(ctx context.Context, root string, cfg config.Config, plan
 			}
 			if currentTree == stored.Tree {
 				if _, failure := recordPassEvidenceWithGitDir(gitDir, root, "", receipt.PassEvidence{
-					TreeHash:   stored.Tree,
-					Target:     "all",
-					VerifiedAt: timestamp,
-					Source:     receipt.ProvenanceReused,
-					Runner:     "go",
-					Command:    plan.Argv,
+					TreeHash:       stored.Tree,
+					Target:         "all",
+					VerifiedAt:     timestamp,
+					Source:         receipt.ProvenanceReused,
+					Runner:         "go",
+					Command:        plan.Argv,
+					SkippedModules: options.skippedModules,
 				}); failure != nil {
 					return *failure, true
 				}
 				return Result{
 					ExitCode: 0, Kind: KindReused, Scope: "all", TreeHash: stored.Tree,
 					Source: receipt.ProvenanceReused, Runner: "go",
+					SkippedModules: options.skippedModules,
 				}, true
 			}
 		}
@@ -133,12 +135,13 @@ func runWithLocalReuse(ctx context.Context, root string, cfg config.Config, plan
 		return result, true
 	}
 	record, failure := recordPassEvidenceWithGitDir(gitDir, root, combined, receipt.PassEvidence{
-		TreeHash:   initialTree,
-		Target:     "all",
-		VerifiedAt: nowUTC(),
-		Source:     receipt.ProvenanceExecuted,
-		Runner:     "go",
-		Command:    plan.Argv,
+		TreeHash:       initialTree,
+		Target:         "all",
+		VerifiedAt:     nowUTC(),
+		Source:         receipt.ProvenanceExecuted,
+		Runner:         "go",
+		Command:        plan.Argv,
+		SkippedModules: options.skippedModules,
 	})
 	if failure != nil {
 		return *failure, true
@@ -160,6 +163,7 @@ func runWithLocalReuse(ctx context.Context, root string, cfg config.Config, plan
 	return Result{
 		ExitCode: 0, Kind: KindVerified, Tail: combined, Scope: "all", TreeHash: initialTree,
 		Source: receipt.ProvenanceExecuted, Runner: "go",
+		SkippedModules: options.skippedModules,
 	}, true
 }
 
@@ -357,7 +361,7 @@ func probeGoInputsWithSessionAndWork(root string, invocations []invocation, end 
 		if ws == nil {
 			var reason string
 			var canceled bool
-			ws, reason, canceled = validateGoWorkCtx(context.Background(), resolvedRoot, time.Until(end))
+			ws, reason, canceled = validateGoWorkForModulesCtx(context.Background(), resolvedRoot, time.Until(end), moduleDirsFromLabels(resolvedRoot, moduleLabelsFromInvocations(invocations)))
 			if canceled || reason != "" || ws == nil {
 				return nil, false
 			}

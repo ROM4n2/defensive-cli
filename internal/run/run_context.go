@@ -95,11 +95,19 @@ func recordPassEvidenceWithGitDir(gitDir, root, tail string, ev receipt.PassEvid
 			Triggers: proof.ImpactSummary.Triggers,
 		}
 	}
+	var wireSkipped []storage.SkippedModule
+	if len(proof.SkippedModules) > 0 {
+		wireSkipped = make([]storage.SkippedModule, len(proof.SkippedModules))
+		for i, mod := range proof.SkippedModules {
+			wireSkipped[i] = storage.SkippedModule{Path: mod.Path, Reason: mod.Reason}
+		}
+	}
 	record := storage.Record{
 		TreeHash: proof.TreeHash, Target: proof.Target, VerifiedAt: proof.VerifiedAt,
 		FailCount: proof.FailCount, AcceptanceKey: proof.AcceptanceKey,
 		Source: proof.Source, Runner: proof.Runner, Command: proof.Command,
 		BaselineTree: proof.BaselineTree, ImpactSummary: wireSummary,
+		SkippedModules: wireSkipped,
 	}
 	if saveErr := storage.Save(statePath, record); saveErr != nil {
 		result := blockedWithTail(

@@ -73,13 +73,14 @@ func runFullWithImpactBaseline(ctx context.Context, root, gitDir string, cfg con
 			"stop concurrent edits or tracked output writes, then re-run `dfs-cli run`.")
 	}
 	record, recFail := recordPassEvidenceWithGitDir(gitDir, root, combined, receipt.PassEvidence{
-		TreeHash:     initialTree,
-		Target:       "all",
-		VerifiedAt:   nowUTC(),
-		Source:       receipt.ProvenanceExecuted,
-		Runner:       "go",
-		Command:      plan.Argv,
-		BaselineTree: initialTree,
+		TreeHash:       initialTree,
+		Target:         "all",
+		VerifiedAt:     nowUTC(),
+		Source:         receipt.ProvenanceExecuted,
+		Runner:         "go",
+		Command:        plan.Argv,
+		BaselineTree:   initialTree,
+		SkippedModules: options.skippedModules,
 	})
 	if recFail != nil {
 		return *recFail
@@ -101,6 +102,7 @@ func runFullWithImpactBaseline(ctx context.Context, root, gitDir string, cfg con
 		Source:         receipt.ProvenanceExecuted,
 		Runner:         "go",
 		BaselineTree:   initialTree,
+		SkippedModules: options.skippedModules,
 	}
 }
 
@@ -265,14 +267,15 @@ func validateAndRecordGoImpactPass(root, gitDir string, plan testplan.Plan, init
 		source = receipt.ProvenanceMixed
 	}
 	if _, failure := recordPassEvidenceWithGitDir(gitDir, root, tail, receipt.PassEvidence{
-		TreeHash:      initialTree,
-		Target:        scopeLabel,
-		VerifiedAt:    verifiedAt,
-		Source:        source,
-		Runner:        "go",
-		Command:       plan.Argv,
-		BaselineTree:  baselineTree,
-		ImpactSummary: summary,
+		TreeHash:       initialTree,
+		Target:         scopeLabel,
+		VerifiedAt:     verifiedAt,
+		Source:         source,
+		Runner:         "go",
+		Command:        plan.Argv,
+		BaselineTree:   baselineTree,
+		ImpactSummary:  summary,
+		SkippedModules: options.skippedModules,
 	}); failure != nil {
 		return *failure
 	}
@@ -281,14 +284,15 @@ func validateAndRecordGoImpactPass(root, gitDir string, plan testplan.Plan, init
 	_ = storage.SaveUnitCache(storage.UnitCachePath(gitDir), reuseToStorageUnitCache(*cacheState))
 
 	return Result{
-		ExitCode:      0,
-		Kind:          KindVerified,
-		Tail:          tail,
-		Scope:         scopeLabel,
-		TreeHash:      initialTree,
-		Source:        source,
-		Runner:        "go",
-		BaselineTree:  baselineTree,
-		ImpactSummary: summary,
+		ExitCode:       0,
+		Kind:           KindVerified,
+		Tail:           tail,
+		Scope:          scopeLabel,
+		TreeHash:       initialTree,
+		Source:         source,
+		Runner:         "go",
+		BaselineTree:   baselineTree,
+		ImpactSummary:  summary,
+		SkippedModules: options.skippedModules,
 	}
 }

@@ -156,4 +156,22 @@ func TestImpactAndTargetedProofSummaries(t *testing.T) {
 	if strings.Contains(buf.String(), "proof saved") {
 		t.Fatalf("targeted 0 must not mention proof saved: %q", buf.String())
 	}
+
+	buf.Reset()
+	VerifiedWithSkipped(&buf, "all", "abcdef123456", "go", "executed", "", 0, 0, 1)
+	if want := "verified: all @ tree abcdef1234 (runner=go, source=executed, skipped_modules=1)\n"; buf.String() != want {
+		t.Fatalf("verified skipped = %q, want %q", buf.String(), want)
+	}
+
+	buf.Reset()
+	ReusedWithSkipped(&buf, "impact:2/5", "abcdef123456", "go", "reused", "0dbcfe57e799", 0, 2, 2)
+	if want := "reused: impact:2/5 @ tree abcdef1234 (not rerun; runner=go; source=reused, baseline=0dbcfe57e7, ran=0, reused=2, skipped_modules=2)\n"; buf.String() != want {
+		t.Fatalf("reused skipped = %q, want %q", buf.String(), want)
+	}
+
+	buf.Reset()
+	SkippedModulesNote(&buf, []string{"desktop-native (requires windows)"})
+	if want := "[NOTE] skipped go module(s): desktop-native (requires windows)\n"; buf.String() != want {
+		t.Fatalf("note = %q, want %q", buf.String(), want)
+	}
 }

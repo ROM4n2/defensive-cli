@@ -18,18 +18,24 @@ type inspectImpactUnitJSON struct {
 	Reason    string `json:"reason"`
 }
 
+type inspectSkippedModuleJSON struct {
+	Path   string `json:"path"`
+	Reason string `json:"reason"`
+}
+
 type inspectImpactJSONPayload struct {
-	SchemaVersion       int                     `json:"schema_version"`
-	ReadOnly            bool                    `json:"read_only"`
-	Advisory            bool                    `json:"advisory"`
-	Adapter             string                  `json:"adapter"`
-	Mode                string                  `json:"mode"`
-	Decision            string                  `json:"decision"`
-	BaselineSource      string                  `json:"baseline_source"`
-	BaselineTree        string                  `json:"baseline_tree"`
-	CurrentTree         string                  `json:"current_tree"`
-	Modules             []string                `json:"modules"`
-	ChangedFilesCount   int                     `json:"changed_files_count"`
+	SchemaVersion       int                        `json:"schema_version"`
+	ReadOnly            bool                       `json:"read_only"`
+	Advisory            bool                       `json:"advisory"`
+	Adapter             string                     `json:"adapter"`
+	Mode                string                     `json:"mode"`
+	Decision            string                     `json:"decision"`
+	BaselineSource      string                     `json:"baseline_source"`
+	BaselineTree        string                     `json:"baseline_tree"`
+	CurrentTree         string                     `json:"current_tree"`
+	Modules             []string                   `json:"modules"`
+	SkippedModules      []inspectSkippedModuleJSON `json:"skipped_modules,omitempty"`
+	ChangedFilesCount   int                        `json:"changed_files_count"`
 	TotalTestable       int                     `json:"total_testable"`
 	SelectedCount       int                     `json:"selected_count"`
 	RunCount            int                     `json:"run_count"`
@@ -57,11 +63,19 @@ func inspectImpactPlanLabel(adapter string) string {
 	}
 }
 
+func formatInspectSkippedModules(mods []inspectSkippedModuleJSON) string {
+	parts := make([]string, len(mods))
+	for i, mod := range mods {
+		parts[i] = sanitizeImpactText(mod.Path) + " (" + sanitizeImpactText(mod.Reason) + ")"
+	}
+	return strings.Join(parts, ", ")
+}
+
 // InspectImpact computes the read-only impact preview using the same selection
 // logic as `dfs-cli run` when an impact baseline exists, or falls back to the
 // legacy shadow candidate report for Go repositories without a baseline.
 func InspectImpact(options Options) InspectResult {
-	report, errRes, ok := evaluateImpactInspect(options.ExplicitCwd)
+	report, errRes, ok := evaluateImpactInspect(options)
 	if !ok {
 		return errRes
 	}
@@ -73,6 +87,9 @@ func InspectImpact(options Options) InspectResult {
 				label, report.SelectedCount, report.TotalTestable, report.RunCount, report.ReuseCount),
 			fmt.Sprintf("Baseline: %s -> current %s (mode=%s, modules=%s).",
 				report.BaselineTree, report.CurrentTree, report.Mode, strings.Join(report.Modules, ", ")),
+		}
+		if len(report.SkippedModules) > 0 {
+			lines = append(lines, "Skipped modules: "+formatInspectSkippedModules(report.SkippedModules))
 		}
 		if len(report.MatchedTriggers) > 0 {
 			lines = append(lines, "Matched triggers: "+strings.Join(report.MatchedTriggers, ", "))
@@ -93,12 +110,16 @@ func InspectImpact(options Options) InspectResult {
 			Action: "run bare `dfs-cli run` to execute the verified impact plan and issue a receipt.",
 		}
 	case "reuse_full":
+		lines := []string{
+			fmt.Sprintf("%s impact plan: REUSE_FULL (advisory only; no tests or receipt).", label),
+			fmt.Sprintf("Baseline: %s -> current %s (mode=%s, modules=%s).",
+				report.BaselineTree, report.CurrentTree, report.Mode, strings.Join(report.Modules, ", ")),
+		}
+		if len(report.SkippedModules) > 0 {
+			lines = append(lines, "Skipped modules: "+formatInspectSkippedModules(report.SkippedModules))
+		}
 		return InspectResult{
-			Lines: []string{
-				fmt.Sprintf("%s impact plan: REUSE_FULL (advisory only; no tests or receipt).", label),
-				fmt.Sprintf("Baseline: %s -> current %s (mode=%s, modules=%s).",
-					report.BaselineTree, report.CurrentTree, report.Mode, strings.Join(report.Modules, ", ")),
-			},
+			Lines:  lines,
 			Action: "run bare `dfs-cli run` to reuse the verified full-suite cache and issue a receipt.",
 		}
 	default:
@@ -124,6 +145,9 @@ func InspectImpact(options Options) InspectResult {
 				lines = append(lines, fmt.Sprintf("Baseline: %s (mode=%s, modules=%s).",
 					report.BaselineTree, report.Mode, strings.Join(report.Modules, ", ")))
 			}
+		}
+		if len(report.SkippedModules) > 0 {
+			lines = append(lines, "Skipped modules: "+formatInspectSkippedModules(report.SkippedModules))
 		}
 		lines = append(lines, "Fallback: "+report.FallbackReason+".")
 		if len(report.ChangedEnvKeys) > 0 {
@@ -151,7 +175,7 @@ func InspectImpact(options Options) InspectResult {
 // InspectImpactJSON returns the unified read-only Go impact preview as pretty
 // JSON (schema_version=1). Strictly read-only and advisory.
 func InspectImpactJSON(options Options) InspectResult {
-	report, errRes, ok := evaluateImpactInspect(options.ExplicitCwd)
+	report, errRes, ok := evaluateImpactInspect(options)
 	if !ok {
 		return errRes
 	}

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ROM4n2/defensive-cli/v5/internal/config"
 	"github.com/ROM4n2/defensive-cli/v5/internal/engine"
 	"github.com/ROM4n2/defensive-cli/v5/internal/process"
 	"github.com/ROM4n2/defensive-cli/v5/internal/receipt"
@@ -20,13 +21,13 @@ func isRegularFile(root, rel string) bool {
 	return err == nil && info.Mode().IsRegular()
 }
 
-func runWithResume(ctx context.Context, root string, plan testplan.Plan, initialTree string, timeout time.Duration, deadline time.Time, engineName string, baseCommand []string, changes []testplan.Change, options Options) Result {
+func runWithResume(ctx context.Context, root string, cfg config.Config, plan testplan.Plan, initialTree string, timeout time.Duration, deadline time.Time, engineName string, baseCommand []string, changes []testplan.Change, options Options) Result {
 	var (
 		shards  []shard
 		failure *Result
 	)
 	if engineName == "go" {
-		shards, failure = buildGoShards(ctx, root, plan, timeout, deadline, options)
+		shards, failure = buildGoShards(ctx, root, cfg, plan, timeout, deadline, options)
 	} else {
 		shards, failure = buildPytestShards(ctx, root, plan, baseCommand, changes, timeout, deadline, options)
 	}
@@ -265,12 +266,13 @@ func runWithResume(ctx context.Context, root string, plan testplan.Plan, initial
 			cmd = plan.Argv
 		}
 		if _, failure := recordPassEvidenceWithGitDir(gitDir, root, combined, receipt.PassEvidence{
-			TreeHash:   initialTree,
-			Target:     plan.Label,
-			VerifiedAt: nowUTC(),
-			Source:     source,
-			Runner:     runner,
-			Command:    cmd,
+			TreeHash:       initialTree,
+			Target:         plan.Label,
+			VerifiedAt:     nowUTC(),
+			Source:         source,
+			Runner:         runner,
+			Command:        cmd,
+			SkippedModules: options.skippedModules,
 		}); failure != nil {
 			result := *failure
 			progress.verifySaved()
@@ -283,7 +285,7 @@ func runWithResume(ctx context.Context, root string, plan testplan.Plan, initial
 		progress.clear()
 		result := Result{
 			ExitCode: 0, Kind: KindVerified, Tail: combined, Scope: plan.Label, TreeHash: initialTree,
-			Source: source, Runner: runner,
+			Source: source, Runner: runner, SkippedModules: options.skippedModules,
 		}
 		result.Recovery = progress.recovery(false)
 		return result

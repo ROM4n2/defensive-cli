@@ -24,17 +24,24 @@ type ImpactSummary struct {
 	Triggers []string
 }
 
+// SkippedModule records one Go module excluded on the host platform.
+type SkippedModule struct {
+	Path   string
+	Reason string
+}
+
 type Proof struct {
-	TreeHash      string
-	Target        string
-	VerifiedAt    string
-	FailCount     int
-	AcceptanceKey string
-	Source        string
-	Runner        string
-	Command       []string
-	BaselineTree  string
-	ImpactSummary *ImpactSummary
+	TreeHash       string
+	Target         string
+	VerifiedAt     string
+	FailCount      int
+	AcceptanceKey  string
+	Source         string
+	Runner         string
+	Command        []string
+	BaselineTree   string
+	ImpactSummary  *ImpactSummary
+	SkippedModules []SkippedModule
 }
 
 // PassEvidence carries the required fields for issuing a verified receipt.
@@ -50,6 +57,7 @@ type PassEvidence struct {
 	Command            []string
 	BaselineTree       string
 	ImpactSummary      *ImpactSummary
+	SkippedModules     []SkippedModule
 }
 
 // NewPassFromEvidence creates a passing Proof carrying required execution
@@ -63,6 +71,9 @@ func NewPassFromEvidence(ev PassEvidence) Proof {
 	}
 	proof.BaselineTree = ev.BaselineTree
 	proof.ImpactSummary = cloneImpactSummary(ev.ImpactSummary)
+	if len(ev.SkippedModules) > 0 {
+		proof.SkippedModules = append([]SkippedModule(nil), ev.SkippedModules...)
+	}
 	return proof
 }
 
