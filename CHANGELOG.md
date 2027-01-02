@@ -1,5 +1,27 @@
 # Changelog
 
+## v5.7.1 (2027-01-02)
+
+### Added
+
+- **Host-platform filtering for multi-module Go repositories (`[[tests.go_modules]]`, `#157`):** added optional `[[tests.go_modules]]` in `.dfs.toml` (`path`, `platforms` accepting validated Go `GOOS` or `GOOS/GOARCH`, optional single-line `reason` <= 160 chars) so cross-platform multi-module Go repositories can skip OS-specific sub-modules on non-matching host platforms without blocking `dfs-cli run`. Fails closed on unknown keys, invalid platforms, duplicate/non-normalized/glob paths, non-Go test commands, unmatched module paths, and configs that skip every discovered module. Applied consistently across bare `run`, impact selection, `reuse_full`, `resume`, `go.work` active-module coverage validation, targeted proof write-through, and `inspect --impact [--json]`. Skipped modules are surfaced transparently via `[NOTE] skipped go module(s): ...`, `skipped_modules=N` on `verified:`/`reused:` lines, `dfs-state.json` (`skipped_modules`, `omitempty`), and `receipt` (text / Markdown / JSON) with path redaction and control-char stripping. Documented in `dfs-cli inspect --schema` and `FEATURES.md`.
+
+### Fixed
+
+- **Skipped-scopes fallback leakage in `dfs-run-stats.json` (`#156`):** stopped `runScoped` from eagerly setting fallback categories before `runAdmittedImpact` / `runWithLocalReuse` ran, eliminating bogus `fallback_category` entries (`other` / `unowned_file`) on `full_reused` and `impact_*` runs while keeping genuine scopes-only fallback recording intact.
+
+### Known Limitations
+
+- Explicit targeted runs (`dfs-cli run ./<module>/...`), `--acceptance`, and matching `[tests.scopes]` rules stay unfiltered so explicit user intent always runs.
+- Modifying files inside a platform-skipped module conservatively falls back to running all active modules (while still reporting the skipped module in output and receipt).
+- Cross-worktree shared immutable CAS (PR-5) remains on `HOLD` pending empirical multi-session drift data under `[tests.cache].strict_env = true`.
+
+### Rollback Procedure
+
+1. **Artifact:** downgrade to `v5.7.0` from GitHub Releases (`dfs-cli-windows-amd64.exe` / `dfs-cli-linux-amd64` with `SHA256SUMS`) or `go install github.com/ROM4n2/defensive-cli/v5/cmd/dfs-cli@v5.7.0`.
+2. **Data / Schema:** `skipped_modules` in `dfs-state.json` (`schema_version: "1"`) and `receipt --json` / `inspect --impact --json` (`schema_version: 1`) uses `omitempty` and is safely ignored by `v5.7.0`.
+3. **Config / Channel:** remove `[[tests.go_modules]]` from `.dfs.toml` if configured before downgrading to `v5.7.0`; Git hook overlay remains `dfs-overlay-hook-version: 4`.
+
 ## v5.7.0 (2027-01-02)
 
 ### Added
