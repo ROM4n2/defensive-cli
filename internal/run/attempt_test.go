@@ -10,6 +10,7 @@ import (
 )
 
 func TestAttemptRecoveryRetiresOnlyMatchingEvidence(t *testing.T) {
+	runTestParallel(t)
 	dir := t.TempDir()
 	state := storage.Record{TreeHash: "matching", Target: "all", VerifiedAt: "stamp", FailCount: 2, AcceptanceKey: "independent"}
 	oldCache := storage.LastPassRecord{Tree: "other", VerifiedAt: "old"}
@@ -64,6 +65,7 @@ func TestAttemptRecoveryRetiresOnlyMatchingEvidence(t *testing.T) {
 }
 
 func TestAttemptRecoveryRetiresMatchingFullEntryInUnitCache(t *testing.T) {
+	runTestParallel(t)
 	dir := t.TempDir()
 	ucPath := storage.UnitCachePath(dir)
 	if err := storage.SaveUnitCache(ucPath, storage.UnitCacheRecord{
@@ -88,6 +90,7 @@ func TestAttemptRecoveryRetiresMatchingFullEntryInUnitCache(t *testing.T) {
 }
 
 func TestRecordPassEvidenceRejectsIncompleteProvenance(t *testing.T) {
+	runTestParallel(t)
 	cases := []struct {
 		name string
 		ev   receipt.PassEvidence

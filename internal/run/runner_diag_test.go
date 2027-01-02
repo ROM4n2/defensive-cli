@@ -11,6 +11,7 @@ import (
 )
 
 func TestCheckUnmatchedDiffRunner(t *testing.T) {
+	runTestParallel(t)
 	repo := t.TempDir()
 	cmd := exec.Command("git", "init", "-q")
 	cmd.Dir = repo
@@ -74,6 +75,7 @@ func TestCheckUnmatchedDiffRunner(t *testing.T) {
 }
 
 func TestRecordOutputSNRFallback(t *testing.T) {
+	runTestParallel(t)
 	repo := t.TempDir()
 	cmd := exec.Command("git", "init", "-q")
 	cmd.Dir = repo

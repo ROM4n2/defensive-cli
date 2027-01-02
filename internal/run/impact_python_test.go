@@ -25,11 +25,11 @@ func initPythonImpactStubRepo(t *testing.T, extraPy map[string]string) (string, 
 	runGitCmd(t, root, "config", "user.email", "test@example.com")
 
 	files := map[string]string{
-		"pyproject.toml":      "[tool.pytest.ini_options]\ntestpaths = [\"tests\"]\n",
-		"src/app/__init__.py": "",
-		"src/app/math.py":     "def add(a, b):\n    return a + b\n",
-		"src/app/text.py":     "def upper(s):\n    return s.upper()\n",
-		"tests/sub/conftest.py": "VAL = 1\n",
+		"pyproject.toml":         "[tool.pytest.ini_options]\ntestpaths = [\"tests\"]\n",
+		"src/app/__init__.py":    "",
+		"src/app/math.py":        "def add(a, b):\n    return a + b\n",
+		"src/app/text.py":        "def upper(s):\n    return s.upper()\n",
+		"tests/sub/conftest.py":  "VAL = 1\n",
 		"tests/sub/test_math.py": "from app.math import add\ndef test_add():\n    assert add(1, 2) == 3\n",
 		"tests/test_text.py":     "from app.text import upper\ndef test_u():\n    assert upper('a') == 'A'\n",
 		"tests/test_a.py":        "def test_a():\n    assert True\n",

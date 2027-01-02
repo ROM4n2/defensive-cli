@@ -10,6 +10,7 @@ import (
 // once execution has observed a contradictory result, no previously cached unit
 // may resurrect that result even if the caller supplied an incomplete fingerprint.
 func TestImpactTargetedFailureRetiresUnitCacheBeforeNextBareRun(t *testing.T) {
+	e2eParallel(t)
 	repo := seedImpactE2ERepo(t)
 	cfg := strings.Replace(e2eImpactTOML, "[tests.cache]", "[tests.cache]\nenv_keys = []", 1)
 	cfg = strings.Replace(cfg, `"go", "test", "./..."`, `"go", "test", "-count=1", "./..."`, 1)

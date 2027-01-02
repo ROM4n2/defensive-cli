@@ -7,6 +7,7 @@ import (
 )
 
 func TestRunFilterE2EContract(t *testing.T) {
+	e2eParallel(t)
 	repo := t.TempDir()
 	runGit(t, repo, "init", "-b", "main")
 	runGit(t, repo, "config", "user.name", "E2E")

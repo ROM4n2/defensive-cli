@@ -12,6 +12,7 @@ import (
 const scopeMarkerName = "dfs-scope-invalidated"
 
 func TestFailedAttemptScopeBarrierLifecycle(t *testing.T) {
+	runTestParallel(t)
 	dir := t.TempDir()
 	marker := filepath.Join(dir, scopeMarkerName)
 	prior := storage.Record{TreeHash: "historic", Target: "all", VerifiedAt: "stamp", AcceptanceKey: "independent"}
@@ -67,6 +68,7 @@ func TestFailedAttemptScopeBarrierLifecycle(t *testing.T) {
 }
 
 func TestScopeBarrierWriteFailureRetainsPendingAttempt(t *testing.T) {
+	runTestParallel(t)
 	dir := t.TempDir()
 	marker := filepath.Join(dir, scopeMarkerName)
 	if err := os.Mkdir(marker, 0o700); err != nil {

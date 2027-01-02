@@ -37,6 +37,7 @@ func seedAttemptImpactEvidence(t *testing.T, dir, baselineTree string) (storage.
 }
 
 func TestAttemptRecoveryRetiresUnscopedImpactEvidence(t *testing.T) {
+	runTestParallel(t)
 	for _, baselineTree := range []string{"matching", "other"} {
 		t.Run(baselineTree, func(t *testing.T) {
 			dir := t.TempDir()
@@ -63,6 +64,7 @@ func TestAttemptRecoveryRetiresUnscopedImpactEvidence(t *testing.T) {
 }
 
 func TestAcceptanceAttemptRecoveryKeepsOrdinaryImpactEvidence(t *testing.T) {
+	runTestParallel(t)
 	dir := t.TempDir()
 	cache, baseline := seedAttemptImpactEvidence(t, dir, "other")
 	if err := storage.SaveAttempt(dir, storage.Attempt{Tree: "matching", AcceptanceKey: "acceptance", KeepProgress: true}); err != nil {
@@ -82,6 +84,7 @@ func TestAcceptanceAttemptRecoveryKeepsOrdinaryImpactEvidence(t *testing.T) {
 }
 
 func TestAttemptRecoveryCannotSettleUnretirableImpactEvidence(t *testing.T) {
+	runTestParallel(t)
 	for _, name := range []string{storage.UnitCacheFileName, storage.ImpactBaselineFileName} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()

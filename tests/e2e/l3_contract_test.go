@@ -23,6 +23,7 @@ func initPreparedRepo(t *testing.T, path string) string {
 }
 
 func TestL3StopBlocksThenReceiptAllows(t *testing.T) {
+	e2eParallel(t)
 	repo := initPreparedRepo(t, filepath.Join(t.TempDir(), "l3 stop receipt"))
 	env := goHermeticEnv()
 	stopArgs := []string{"check", "--mode", "stop"}
@@ -48,6 +49,7 @@ func TestL3StopBlocksThenReceiptAllows(t *testing.T) {
 }
 
 func TestL3EmptyRunIsRejected(t *testing.T) {
+	e2eParallel(t)
 	repo := initRepo(t, filepath.Join(t.TempDir(), "l3 empty run"))
 	env := goHermeticEnv()
 	writeFile(t, filepath.Join(repo, "go.mod"), "module example.com/empty\n\ngo 1.22\n")
@@ -65,6 +67,7 @@ func TestL3EmptyRunIsRejected(t *testing.T) {
 }
 
 func TestL3SkipMarkerAndProtectedPathBlock(t *testing.T) {
+	e2eParallel(t)
 	repo := initPreparedRepo(t, filepath.Join(t.TempDir(), "l3 skip protected"))
 	env := goHermeticEnv()
 	stopArgs := []string{"check", "--mode", "stop"}
@@ -92,6 +95,7 @@ func TestL3SkipMarkerAndProtectedPathBlock(t *testing.T) {
 }
 
 func TestL3InstallOverlayAndPreCommitLeak(t *testing.T) {
+	e2eParallel(t)
 	repo := initPreparedRepo(t, filepath.Join(t.TempDir(), "l3 install leak"))
 	runCLI(t, repo, 0, []string{"install"},
 		withEnv(prependPathEnv(filepath.Dir(candidatePath))))
@@ -126,6 +130,7 @@ func TestL3InstallOverlayAndPreCommitLeak(t *testing.T) {
 }
 
 func TestL3HandoffRotateVerify(t *testing.T) {
+	e2eParallel(t)
 	repo := initPreparedRepo(t, filepath.Join(t.TempDir(), "l3 handoff"))
 	excludePath := filepath.Join(repo, ".git", "info", "exclude")
 	originalExclude := string(readFile(t, excludePath))

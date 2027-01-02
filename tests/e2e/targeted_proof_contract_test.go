@@ -27,6 +27,7 @@ func countLines(t *testing.T, path, want string) int {
 }
 
 func TestTargetedGoProofReuseE2EContract(t *testing.T) {
+	e2eParallel(t)
 	counter := filepath.Join(t.TempDir(), "exec-count.txt")
 	repo := initRepo(t, filepath.Join(t.TempDir(), "repo"))
 	cfg := `
@@ -42,8 +43,8 @@ env_keys = ["DFS_E2E_COUNT_FILE"]
 max_full_entries = 4
 `
 	files := map[string]string{
-		"go.mod":    "module example.com/e2etp\n\ngo 1.24.0\n",
-		".dfs.toml": cfg,
+		"go.mod":     "module example.com/e2etp\n\ngo 1.24.0\n",
+		".dfs.toml":  cfg,
 		"pkg/a/a.go": "package a\nfunc V() int { return 1 }\n",
 		"pkg/a/a_test.go": `package a
 import (
@@ -136,6 +137,7 @@ func TestB(t *testing.T) {
 }
 
 func TestGoFailurePhaseSNRDenoisingE2E(t *testing.T) {
+	e2eParallel(t)
 	repo := initRepo(t, filepath.Join(t.TempDir(), "repo"))
 	writeFile(t, filepath.Join(repo, "go.mod"), "module example.com/e2efailsnr\n\ngo 1.24.0\n")
 	for i := 0; i < 10; i++ {

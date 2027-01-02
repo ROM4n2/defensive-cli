@@ -45,16 +45,16 @@ type inspectStatsUnits struct {
 }
 
 type inspectStatsJSONPayload struct {
-	SchemaVersion int                    `json:"schema_version"`
-	ReadOnly      bool                   `json:"read_only"`
-	Status        string                 `json:"status"`
-	StatsSchema   int                    `json:"stats_schema"`
-	MaxRecent     int                    `json:"max_recent"`
-	Totals        inspectStatsTotals     `json:"totals"`
-	Rates         inspectStatsRates      `json:"rates"`
-	Strategies    inspectStatsStrategies `json:"strategies"`
-	Units         inspectStatsUnits      `json:"units"`
-	Fallbacks     map[string]int         `json:"fallbacks"`
+	SchemaVersion int                     `json:"schema_version"`
+	ReadOnly      bool                    `json:"read_only"`
+	Status        string                  `json:"status"`
+	StatsSchema   int                     `json:"stats_schema"`
+	MaxRecent     int                     `json:"max_recent"`
+	Totals        inspectStatsTotals      `json:"totals"`
+	Rates         inspectStatsRates       `json:"rates"`
+	Strategies    inspectStatsStrategies  `json:"strategies"`
+	Units         inspectStatsUnits       `json:"units"`
+	Fallbacks     map[string]int          `json:"fallbacks"`
 	Recent        []storage.RunStatsEntry `json:"recent"`
 }
 

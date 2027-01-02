@@ -177,20 +177,20 @@ func initNodeImpactRepo(t *testing.T, tomlBody, pkgJSON string) string {
 	runGit("config", "commit.gpgsign", "false")
 
 	files := map[string]string{
-		".gitignore":                        "node_modules/\n",
-		".dfs.toml":                         tomlBody,
-		"package.json":                      pkgJSON,
-		"src/a.ts":                          "export const a = 1;\n",
-		"src/a.test.ts":                     "// test a\n",
-		"src/b.ts":                          "export const b = 2;\n",
-		"src/b.test.ts":                     "// test b\n",
-		"src/c.ts":                          "export const c = 3;\n",
-		"src/c.test.ts":                     "// test c\n",
-		"src/d.ts":                          "export const d = 4;\n",
-		"src/d.test.ts":                     "// test d\n",
-		"node_modules/vitest/package.json":  `{"name":"vitest","version":"3.2.4","bin":{"vitest":"./vitest.js"},"exports":{"./node":{"types":"./dist/node.d.ts","default":"./dist/node.js"}}}`,
-		"node_modules/vitest/vitest.js":     stubVitestJS,
-		"node_modules/vitest/dist/node.js":  stubVitestNodeESM,
+		".gitignore":                       "node_modules/\n",
+		".dfs.toml":                        tomlBody,
+		"package.json":                     pkgJSON,
+		"src/a.ts":                         "export const a = 1;\n",
+		"src/a.test.ts":                    "// test a\n",
+		"src/b.ts":                         "export const b = 2;\n",
+		"src/b.test.ts":                    "// test b\n",
+		"src/c.ts":                         "export const c = 3;\n",
+		"src/c.test.ts":                    "// test c\n",
+		"src/d.ts":                         "export const d = 4;\n",
+		"src/d.test.ts":                    "// test d\n",
+		"node_modules/vitest/package.json": `{"name":"vitest","version":"3.2.4","bin":{"vitest":"./vitest.js"},"exports":{"./node":{"types":"./dist/node.d.ts","default":"./dist/node.js"}}}`,
+		"node_modules/vitest/vitest.js":    stubVitestJS,
+		"node_modules/vitest/dist/node.js": stubVitestNodeESM,
 	}
 	for rel, body := range files {
 		full := filepath.Join(repo, filepath.FromSlash(rel))

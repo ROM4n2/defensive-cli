@@ -9,6 +9,7 @@ import (
 )
 
 func TestStrictEnvContract(t *testing.T) {
+	e2eParallel(t)
 	baseOpts := []cliOption{withEnv(goHermeticEnv()), withUnset(unsetCIEnv()...), withTimeout(180 * time.Second)}
 
 	t.Run("schema advertises strict_env", func(t *testing.T) {

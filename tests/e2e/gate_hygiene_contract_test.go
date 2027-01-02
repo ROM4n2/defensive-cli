@@ -7,6 +7,7 @@ import (
 )
 
 func TestGateHygieneContract(t *testing.T) {
+	e2eParallel(t)
 	repo := initRepo(t, filepath.Join(t.TempDir(), "gate-hygiene"))
 	writeFile(t, filepath.Join(repo, "go.mod"), "module example.com/gatehygiene\n\ngo 1.26\n")
 	writeFile(t, filepath.Join(repo, ".dfs.toml"), `

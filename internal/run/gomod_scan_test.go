@@ -12,6 +12,7 @@ import (
 )
 
 func TestScanGoModMayHaveReplace(t *testing.T) {
+	runTestParallel(t)
 	cases := []struct {
 		name string
 		body string
@@ -98,6 +99,7 @@ func TestScanGoModMayHaveReplace(t *testing.T) {
 }
 
 func TestHasGoModReplaceDirectiveFileGuards(t *testing.T) {
+	runTestParallel(t)
 	dir := t.TempDir()
 	missing := filepath.Join(dir, "missing.mod")
 	if !hasGoModReplaceDirective(missing) {
@@ -128,6 +130,7 @@ func gomodTestGit(t *testing.T, repo string, args ...string) {
 }
 
 func TestProbeGoInputsWithSessionReplaceAndNoReplace(t *testing.T) {
+	runTestParallel(t)
 	for _, tc := range []struct {
 		name  string
 		goMod string

@@ -8,6 +8,7 @@ import (
 )
 
 func TestScopedGoRunOnlyFrontendAndStopLifecycle(t *testing.T) {
+	e2eParallel(t)
 	repo := initRepo(t, filepath.Join(t.TempDir(), "scoped frontend repo"))
 	marker := filepath.Join(t.TempDir(), "backend-ran")
 	writeFile(t, filepath.Join(repo, "go.mod"), "module example.com/scoped\n\ngo 1.22\n")
@@ -94,6 +95,7 @@ command = ["go", "test", "./backend/..."]
 }
 
 func TestScopedDocsOnlyReceiptAndUncoveredFallback(t *testing.T) {
+	e2eParallel(t)
 	repo := initRepo(t, filepath.Join(t.TempDir(), "scoped docs repo"))
 	writeFile(t, filepath.Join(repo, "go.mod"), "module example.com/docs\n\ngo 1.22\n")
 	writeFile(t, filepath.Join(repo, "backend", "app.go"), "package backend\n\nfunc Value() int { return 1 }\n")

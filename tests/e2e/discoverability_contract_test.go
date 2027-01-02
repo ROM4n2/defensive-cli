@@ -8,6 +8,7 @@ import (
 )
 
 func TestZeroContextDiscoveryChain(t *testing.T) {
+	e2eParallel(t)
 	repo := initRepo(t, filepath.Join(t.TempDir(), "discover-chain"))
 	writeFile(t, filepath.Join(repo, "go.mod"), "module example.com/discover\n\ngo 1.26\n")
 	writeFile(t, filepath.Join(repo, "ok_test.go"), "package discover\nimport \"testing\"\nfunc TestOK(t *testing.T) {}\n")

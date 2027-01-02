@@ -22,7 +22,26 @@ var (
 	e2eEngineStubOnce sync.Once
 	e2eEngineStubPath string
 	e2eEngineStubErr  error
+	e2eSlots          = make(chan struct{}, e2eParallelLimit())
 )
+
+func e2eParallelLimit() int {
+	n := runtime.GOMAXPROCS(0)
+	if n < 2 {
+		return 2
+	}
+	if n > 6 {
+		return 6
+	}
+	return n
+}
+
+func e2eParallel(t *testing.T) {
+	t.Helper()
+	t.Parallel()
+	e2eSlots <- struct{}{}
+	t.Cleanup(func() { <-e2eSlots })
+}
 
 func TestMain(m *testing.M) {
 	os.Exit(runMain(m))

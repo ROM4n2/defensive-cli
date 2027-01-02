@@ -7,6 +7,7 @@ import (
 )
 
 func TestScopedAttemptFailureRequiresNewFullBaseline(t *testing.T) {
+	e2eParallel(t)
 	repo := seedImpactE2ERepo(t)
 	cfg := strings.Replace(e2eImpactTOML, `"go", "test", "./..."`, `"go", "test", "-count=1", "./..."`, 1)
 	cfg = strings.Replace(cfg, "[tests.cache]", "[tests.cache]\nenv_keys = []", 1)
@@ -58,6 +59,7 @@ func TestScopedAttemptFailureRequiresNewFullBaseline(t *testing.T) {
 }
 
 func TestScopesOnlyRecoveryExecutesGoWithoutNativeCache(t *testing.T) {
+	e2eParallel(t)
 	repo := seedImpactE2ERepo(t)
 	writeFile(t, filepath.Join(repo, ".dfs.toml"), `
 [tests]

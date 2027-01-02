@@ -9,6 +9,7 @@ import (
 )
 
 func TestInspectExecutableNeverRunsProjectCommands(t *testing.T) {
+	e2eParallel(t)
 	repo := initRepo(t, t.TempDir())
 	writeFile(t, filepath.Join(repo, "package.json"), `{"scripts":{"test":"node --test"}}`)
 	// A test file would create evidence if the proposed runner executed it.

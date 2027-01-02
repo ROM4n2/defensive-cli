@@ -11,6 +11,7 @@ import (
 )
 
 func TestScopeRecoveryRejectsCachedGoPackageEvidence(t *testing.T) {
+	runTestParallel(t)
 	proc := process.Result{
 		Argv: []string{"go", "test", "-json", "./..."},
 		Stdout: strings.Join([]string{
@@ -33,6 +34,7 @@ func TestScopeRecoveryRejectsCachedGoPackageEvidence(t *testing.T) {
 }
 
 func TestScopeRecoveryBypassesOtherReuseButPreservesTargetAndAcceptance(t *testing.T) {
+	runTestParallel(t)
 	dir := t.TempDir()
 	if err := storage.MarkScopeBaselineInvalidated(dir); err != nil {
 		t.Fatal(err)

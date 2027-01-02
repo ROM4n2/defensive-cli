@@ -44,6 +44,7 @@ func receiptState(t *testing.T, repo string) map[string]any {
 }
 
 func TestStopRejectsStaleReceiptAndReverification(t *testing.T) {
+	e2eParallel(t)
 	repo := initRepo(t, filepath.Join(t.TempDir(), "receipt repo"))
 	writeFile(t, filepath.Join(repo, "go.mod"), "module example.com/receipt\n\ngo 1.22\n")
 	writeFile(t, filepath.Join(repo, "value_test.go"), `package receipt
@@ -90,6 +91,7 @@ func TestPositiveValue(t *testing.T) {
 }
 
 func TestInstallKeepsLegacyHooksRunningOnRealCommits(t *testing.T) {
+	e2eParallel(t)
 	repo := initRepo(t, filepath.Join(t.TempDir(), "hook migration repo"))
 	hooks := filepath.Join(repo, ".githooks")
 	writeExecFile(t, filepath.Join(hooks, "pre-commit"),
@@ -166,6 +168,7 @@ func decodeHookJSON(t *testing.T, stdout string) map[string]any {
 }
 
 func TestInstalledClaudeStopRetriesThenReportsBlocker(t *testing.T) {
+	e2eParallel(t)
 	repo := initRepo(t, filepath.Join(t.TempDir(), "claude hook repo"))
 	writeFile(t, filepath.Join(repo, ".dfs.toml"), "[tests]\ncommand = [\"git\", \"--version\"]\n")
 	runCLI(t, repo, 0, []string{"install", "--agent", "claude"},
@@ -224,6 +227,7 @@ func TestInstalledClaudeStopRetriesThenReportsBlocker(t *testing.T) {
 }
 
 func TestIndependentAcceptanceRejectsQuickOnlyAndStaleEvidence(t *testing.T) {
+	e2eParallel(t)
 	base := t.TempDir()
 	builder := initRepo(t, filepath.Join(base, "builder repo"))
 	env := goHermeticEnv()
@@ -310,6 +314,7 @@ func TestIndependentAcceptanceRejectsQuickOnlyAndStaleEvidence(t *testing.T) {
 }
 
 func TestInstalledStructureDeltaReportsAddedFinding(t *testing.T) {
+	e2eParallel(t)
 	repo := initRepo(t, filepath.Join(t.TempDir(), "structure repo"))
 	writeFile(t, filepath.Join(repo, "old.py"), "def deferred():\n    pass\n")
 	runGit(t, repo, "add", "old.py")
@@ -330,6 +335,7 @@ func TestInstalledStructureDeltaReportsAddedFinding(t *testing.T) {
 }
 
 func TestGoTargetedRunNormalizesPathsAndPreservesFullReceipt(t *testing.T) {
+	e2eParallel(t)
 	repo := initRepo(t, filepath.Join(t.TempDir(), "go e2e repo"))
 	rootTest, childTest := seedGoModules(t, repo)
 	writeFile(t, filepath.Join(repo, "dirty.txt"), "pending change\n")
@@ -385,6 +391,7 @@ func TestGoTargetedRunNormalizesPathsAndPreservesFullReceipt(t *testing.T) {
 }
 
 func TestGoFullSuiteReuseWithBuiltCLI(t *testing.T) {
+	e2eParallel(t)
 	repo := initRepo(t, filepath.Join(t.TempDir(), "reuse repo"))
 	rootTest, childTest := seedGoModules(t, repo)
 	writeGoTest(t, rootTest, "demo", "")

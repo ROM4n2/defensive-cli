@@ -10,6 +10,7 @@ import (
 )
 
 func TestCollectPythonUnitBlobsFollowsConftestTransitiveImports(t *testing.T) {
+	runTestParallel(t)
 	sources := map[string][]byte{
 		"src/app/__init__.py":        []byte(""),
 		"src/app/fixtures_helper.py": []byte("VAL = 1\n"),
@@ -35,6 +36,7 @@ func TestCollectPythonUnitBlobsFollowsConftestTransitiveImports(t *testing.T) {
 }
 
 func TestReadPythonSourcesDoesNotIgnoreAppEnvPackage(t *testing.T) {
+	runTestParallel(t)
 	root := t.TempDir()
 	rel := "src/app/env/settings.py"
 	full := filepath.Join(root, filepath.FromSlash(rel))
@@ -54,6 +56,7 @@ func TestReadPythonSourcesDoesNotIgnoreAppEnvPackage(t *testing.T) {
 }
 
 func TestFailedPythonUnitsFromReportIncludesMissingAndSkippedFiles(t *testing.T) {
+	runTestParallel(t)
 	dir := t.TempDir()
 	reportPath := filepath.Join(dir, "junit.xml")
 	xml := `<?xml version="1.0" encoding="utf-8"?>

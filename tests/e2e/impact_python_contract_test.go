@@ -68,6 +68,7 @@ func writeE2EPytestStub(t *testing.T, dir, modePath string) string {
 }
 
 func TestImpactPythonE2ELifecycleAndSafeguards(t *testing.T) {
+	e2eParallel(t)
 	repo, modePath := seedPythonE2ERepo(t)
 	gitDir := strings.TrimSpace(runGit(t, repo, "rev-parse", "--absolute-git-dir").Stdout)
 	setMode := func(mode string) {

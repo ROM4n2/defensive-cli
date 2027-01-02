@@ -73,6 +73,7 @@ func TestLinkedWorktreeSharedHookAndCompactReceiptContract(t *testing.T) {
 }
 
 func TestGoMultiPackageOutputSNRContract(t *testing.T) {
+	e2eParallel(t)
 	repo := initRepo(t, t.TempDir())
 	writeFile(t, filepath.Join(repo, "go.mod"), "module example.com/snr12\n\ngo 1.26\n")
 	for i := 0; i < 12; i++ {
@@ -94,6 +95,7 @@ func TestGoMultiPackageOutputSNRContract(t *testing.T) {
 }
 
 func TestPolyglotNoTomlUnmatchedDiffLogsEventAndStaysFailClosed(t *testing.T) {
+	e2eParallel(t)
 	repo := initRepo(t, t.TempDir())
 	writeFile(t, filepath.Join(repo, "go.mod"), "module example.com/polyglot\n\ngo 1.26\n")
 	writeFile(t, filepath.Join(repo, "ok_test.go"), "package polyglot\nimport \"testing\"\nfunc TestOK(t *testing.T) {}\n")

@@ -22,6 +22,7 @@ func initStatsRepo(t *testing.T) string {
 }
 
 func TestInspectStatsBrokenConfigAndReadOnly(t *testing.T) {
+	runTestParallel(t)
 	repo := initStatsRepo(t)
 	gd := filepath.Join(repo, ".git")
 	if err := os.WriteFile(filepath.Join(repo, ".dfs.toml"), []byte("[future]\nunknown_key = true\n"), 0o644); err != nil {

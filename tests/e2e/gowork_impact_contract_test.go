@@ -51,6 +51,7 @@ func seedRootlessGoWorkE2E(t *testing.T, repo string) {
 }
 
 func TestGoWorkImpactSelectionAndStopReceipt(t *testing.T) {
+	e2eParallel(t)
 	opts := goWorkHermeticEnv(nil)
 	repo := filepath.Join(t.TempDir(), "ws-rootless")
 	seedRootlessGoWorkE2E(t, repo)
@@ -110,6 +111,7 @@ func TestGoWorkImpactSelectionAndStopReceipt(t *testing.T) {
 }
 
 func TestGoWorkWithRootModuleAndNestedModule(t *testing.T) {
+	e2eParallel(t)
 	opts := goWorkHermeticEnv(nil)
 	repo := initRepo(t, filepath.Join(t.TempDir(), "ws-rooted"))
 	files := map[string]string{
@@ -139,6 +141,7 @@ func TestGoWorkWithRootModuleAndNestedModule(t *testing.T) {
 }
 
 func TestGoWorkFailClosedFallbacks(t *testing.T) {
+	e2eParallel(t)
 	// 1. External use.
 	t.Run("external-use", func(t *testing.T) {
 		ext := t.TempDir()
@@ -200,6 +203,7 @@ func TestGoWorkFailClosedFallbacks(t *testing.T) {
 }
 
 func TestGoWorkInspectZeroMutationAndTargetedProofReuse(t *testing.T) {
+	e2eParallel(t)
 	opts := goWorkHermeticEnv(nil)
 	repo := filepath.Join(t.TempDir(), "ws-proof")
 	seedRootlessGoWorkE2E(t, repo)

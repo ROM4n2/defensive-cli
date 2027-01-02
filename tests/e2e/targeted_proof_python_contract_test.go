@@ -8,6 +8,7 @@ import (
 )
 
 func TestTargetedPytestProofReuseE2EContract(t *testing.T) {
+	e2eParallel(t)
 	repo, modePath := seedPythonE2ERepo(t)
 	gitDir := strings.TrimSpace(runGit(t, repo, "rev-parse", "--absolute-git-dir").Stdout)
 	env := []cliOption{withUnset(unsetCIEnv()...)}

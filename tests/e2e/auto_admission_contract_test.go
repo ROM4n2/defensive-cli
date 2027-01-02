@@ -36,6 +36,7 @@ func TestExec(t *testing.T) {
 }
 
 func TestAutoAdmissionGoZeroConfigAndSuspectGuard(t *testing.T) {
+	e2eParallel(t)
 	repo := seedAutoGoRepo(t)
 	opts := []cliOption{withEnv(goHermeticEnv()), withUnset(unsetCIEnv()...), withTimeout(180 * time.Second)}
 	gitDir := strings.TrimSpace(runGit(t, repo, "rev-parse", "--absolute-git-dir").Stdout)
@@ -94,6 +95,7 @@ func TestAutoAdmissionGoZeroConfigAndSuspectGuard(t *testing.T) {
 }
 
 func TestAutoAdmissionOptOutAndConfigConflicts(t *testing.T) {
+	e2eParallel(t)
 	for _, tc := range []struct {
 		name string
 		toml string
@@ -129,6 +131,7 @@ func TestAutoAdmissionOptOutAndConfigConflicts(t *testing.T) {
 }
 
 func TestAutoAdmissionMixedAndNestedHonesty(t *testing.T) {
+	e2eParallel(t)
 	// 1. Mixed root (go.mod + package.json) without [tests].command blocks.
 	mixed := initRepo(t, filepath.Join(t.TempDir(), "mixed-root"))
 	writeFile(t, filepath.Join(mixed, "go.mod"), "module example.com/mixed\n\ngo 1.26\n")
@@ -187,6 +190,7 @@ func TestAutoAdmissionMixedAndNestedHonesty(t *testing.T) {
 }
 
 func TestMultiModuleGoAutoImpactAndReplaceBoundaries(t *testing.T) {
+	e2eParallel(t)
 	opts := []cliOption{withEnv(goHermeticEnv()), withUnset(unsetCIEnv()...), withTimeout(180 * time.Second)}
 
 	t.Run("isolated-child-skips-root-e2e-suspect-and-signs-stop", func(t *testing.T) {
@@ -297,6 +301,7 @@ func TestRootE2E(t *testing.T) {
 }
 
 func TestMultiModuleGoExplicitScopesIssuesStopReceipt(t *testing.T) {
+	e2eParallel(t)
 	repo := initRepo(t, filepath.Join(t.TempDir(), "multi-go-scopes"))
 	writeFile(t, filepath.Join(repo, "go.mod"), "module example.com/root\n\ngo 1.26\n")
 	writeFile(t, filepath.Join(repo, "root_test.go"), "package root\nimport \"os\"\nimport \"testing\"\nfunc TestRoot(t *testing.T) { if os.Getenv(\"DFS_FORBID_ROOT\") == \"1\" { t.Fatal(\"root must not run\") } }\n")
@@ -332,6 +337,7 @@ func TestMultiModuleGoExplicitScopesIssuesStopReceipt(t *testing.T) {
 }
 
 func TestAutoAdmissionPythonAndNodeZeroImpactConfig(t *testing.T) {
+	e2eParallel(t)
 	t.Run("python-auto-and-subprocess-guard", func(t *testing.T) {
 		repo := initRepo(t, filepath.Join(t.TempDir(), "auto-py"))
 		stubDir := t.TempDir()

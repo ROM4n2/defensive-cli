@@ -177,17 +177,17 @@ func seedNodeE2ERepo(t *testing.T, adapter string) string {
 		"[tests.cache]\nenv_keys = []\nmax_full_entries = 4\n"
 
 	files := map[string]string{
-		".gitignore":                                      "node_modules/\n",
-		".dfs.toml":                                       tomlBody,
-		"package.json":                                    `{"name":"node-e2e","scripts":{"test":"` + script + `"},"devDependencies":{"` + adapter + `":"^1.0.0"}}`,
-		"src/a." + ext:                                    "export const a = 1;\n",
-		"src/a.test." + ext:                               "// test a\n",
-		"src/b." + ext:                                    "export const b = 2;\n",
-		"src/b.test." + ext:                               "// test b\n",
-		"src/c." + ext:                                    "export const c = 3;\n",
-		"src/c.test." + ext:                               "// test c\n",
-		"src/d." + ext:                                    "export const d = 4;\n",
-		"src/d.test." + ext:                               "// test d\n",
+		".gitignore":        "node_modules/\n",
+		".dfs.toml":         tomlBody,
+		"package.json":      `{"name":"node-e2e","scripts":{"test":"` + script + `"},"devDependencies":{"` + adapter + `":"^1.0.0"}}`,
+		"src/a." + ext:      "export const a = 1;\n",
+		"src/a.test." + ext: "// test a\n",
+		"src/b." + ext:      "export const b = 2;\n",
+		"src/b.test." + ext: "// test b\n",
+		"src/c." + ext:      "export const c = 3;\n",
+		"src/c.test." + ext: "// test c\n",
+		"src/d." + ext:      "export const d = 4;\n",
+		"src/d.test." + ext: "// test d\n",
 		"node_modules/" + adapter + "/package.json":       pkgManifest,
 		"node_modules/" + adapter + "/" + adapter + ".js": stub,
 	}
@@ -203,6 +203,7 @@ func seedNodeE2ERepo(t *testing.T, adapter string) string {
 }
 
 func TestImpactNodeE2EVitestAndJestLifecycle(t *testing.T) {
+	e2eParallel(t)
 	t.Run("vitest", func(t *testing.T) {
 		repo := seedNodeE2ERepo(t, "vitest")
 		gitDir := strings.TrimSpace(runGit(t, repo, "rev-parse", "--absolute-git-dir").Stdout)

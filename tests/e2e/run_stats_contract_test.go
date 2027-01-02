@@ -11,6 +11,7 @@ import (
 )
 
 func TestRunStatsEndToEndContract(t *testing.T) {
+	e2eParallel(t)
 	repo := initRepo(t, t.TempDir())
 	writeFile(t, filepath.Join(repo, "go.mod"), "module example.com/e2estats\n\ngo 1.26\n")
 	writeFile(t, filepath.Join(repo, "ok_test.go"), "package e2estats\nimport \"testing\"\nfunc TestOK(t *testing.T) {}\n")

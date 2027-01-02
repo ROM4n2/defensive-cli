@@ -28,8 +28,8 @@ func seedImpactE2ERepo(t *testing.T) string {
 	t.Helper()
 	repo := initRepo(t, filepath.Join(t.TempDir(), "repo"))
 	files := map[string]string{
-		"go.mod":    "module example.com/e2eimp\n\ngo 1.24.0\n",
-		".dfs.toml": e2eImpactTOML,
+		"go.mod":     "module example.com/e2eimp\n\ngo 1.24.0\n",
+		".dfs.toml":  e2eImpactTOML,
 		"pkg/a/a.go": "package a\nfunc Val() int { return 1 }\n",
 		"pkg/a/a_test.go": `package a
 import (
@@ -43,12 +43,12 @@ func TestA(t *testing.T) {
 	if Val() != 1 { t.Fatal("bad") }
 }
 `,
-		"pkg/b/b.go":        "package b\nfunc Val() int { return 2 }\n",
-		"pkg/b/b_test.go":   "package b\nimport \"testing\"\nfunc TestB(t *testing.T) { if Val() != 2 { t.Fatal(\"bad\") } }\n",
-		"pkg/c/c.go":        "package c\nfunc Val() int { return 3 }\n",
-		"pkg/c/c_test.go":   "package c\nimport \"testing\"\nfunc TestC(t *testing.T) { if Val() != 3 { t.Fatal(\"bad\") } }\n",
-		"pkg/d/d.go":        "package d\nfunc Val() int { return 4 }\n",
-		"pkg/d/d_test.go":   "package d\nimport \"testing\"\nfunc TestD(t *testing.T) { if Val() != 4 { t.Fatal(\"bad\") } }\n",
+		"pkg/b/b.go":          "package b\nfunc Val() int { return 2 }\n",
+		"pkg/b/b_test.go":     "package b\nimport \"testing\"\nfunc TestB(t *testing.T) { if Val() != 2 { t.Fatal(\"bad\") } }\n",
+		"pkg/c/c.go":          "package c\nfunc Val() int { return 3 }\n",
+		"pkg/c/c_test.go":     "package c\nimport \"testing\"\nfunc TestC(t *testing.T) { if Val() != 3 { t.Fatal(\"bad\") } }\n",
+		"pkg/d/d.go":          "package d\nfunc Val() int { return 4 }\n",
+		"pkg/d/d_test.go":     "package d\nimport \"testing\"\nfunc TestD(t *testing.T) { if Val() != 4 { t.Fatal(\"bad\") } }\n",
 		"pkg/e2e/e2e_test.go": "package e2e\nimport \"testing\"\nfunc TestE2E(t *testing.T) {}\n",
 	}
 	for rel, body := range files {
@@ -64,6 +64,7 @@ func unsetCIEnv() []string {
 }
 
 func TestImpactCacheE2ELifecycleAndReceiptDisclosure(t *testing.T) {
+	e2eParallel(t)
 	repo := seedImpactE2ERepo(t)
 
 	// 1. Cold run falls back to full all with [NOTE].
@@ -112,6 +113,7 @@ func TestImpactCacheE2ELifecycleAndReceiptDisclosure(t *testing.T) {
 }
 
 func TestImpactCacheE2EBranchSwitchNoiseFailureAndCorruptCache(t *testing.T) {
+	e2eParallel(t)
 	repo := seedImpactE2ERepo(t)
 	// This fixture's tested environment input is MY_TEST_SWITCH; opt into it
 	// explicitly instead of globally assuming terminal variables are noise.

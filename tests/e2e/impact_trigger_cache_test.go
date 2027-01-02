@@ -7,6 +7,7 @@ import (
 )
 
 func TestImpactCacheableTriggerBindsTrackedTree(t *testing.T) {
+	e2eParallel(t)
 	repo := seedImpactE2ERepo(t)
 	config := strings.Replace(e2eImpactTOML, "packages = [\"./pkg/e2e\"]", "packages = [\"./pkg/e2e\"]\ncacheable = true", 1)
 	writeFile(t, filepath.Join(repo, ".dfs.toml"), config)

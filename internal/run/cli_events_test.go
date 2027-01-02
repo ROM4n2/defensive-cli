@@ -14,11 +14,12 @@ import (
 )
 
 func TestCLIEventUnwritablePathDoesNotBlockRun(t *testing.T) {
+	runTestParallel(t)
 	repo := t.TempDir()
 	files := map[string]string{
-		"go.mod":    "module example.com/eventfail\n\ngo 1.26\n",
+		"go.mod":     "module example.com/eventfail\n\ngo 1.26\n",
 		"ok_test.go": "package eventfail\nimport \"testing\"\nfunc TestOK(t *testing.T) {}\n",
-		".dfs.toml": "[tests]\ncommand = [\"go\", \"test\", \"./...\"]\n\n[tests.impact]\nenabled = true\n",
+		".dfs.toml":  "[tests]\ncommand = [\"go\", \"test\", \"./...\"]\n\n[tests.impact]\nenabled = true\n",
 	}
 	for name, body := range files {
 		if err := os.WriteFile(filepath.Join(repo, name), []byte(body), 0o644); err != nil {
@@ -44,11 +45,12 @@ func TestCLIEventUnwritablePathDoesNotBlockRun(t *testing.T) {
 }
 
 func TestCLIEventOrdinaryTestFailureDoesNotEmit(t *testing.T) {
+	runTestParallel(t)
 	repo := t.TempDir()
 	files := map[string]string{
-		"go.mod":      "module example.com/failplain\n\ngo 1.26\n",
+		"go.mod":       "module example.com/failplain\n\ngo 1.26\n",
 		"fail_test.go": "package failplain\nimport \"testing\"\nfunc TestFail(t *testing.T) { t.Fatal(\"boom\") }\n",
-		".dfs.toml":   "[tests]\ncommand = [\"go\", \"test\", \"./...\"]\n",
+		".dfs.toml":    "[tests]\ncommand = [\"go\", \"test\", \"./...\"]\n",
 	}
 	for name, body := range files {
 		if err := os.WriteFile(filepath.Join(repo, name), []byte(body), 0o644); err != nil {
@@ -73,6 +75,7 @@ func TestCLIEventOrdinaryTestFailureDoesNotEmit(t *testing.T) {
 }
 
 func TestCLIEventRecordsRedactedDetail(t *testing.T) {
+	runTestParallel(t)
 	gitDir := t.TempDir()
 	secret := "sk-" + strings.Repeat("Q", 30)
 	hostPath := "/Users/" + "bob/app"
@@ -90,6 +93,7 @@ func TestCLIEventRecordsRedactedDetail(t *testing.T) {
 }
 
 func TestCLIEventHeartbeatStalledThreshold(t *testing.T) {
+	runTestParallel(t)
 	if HeartbeatStalledThreshold != 60*time.Second {
 		t.Fatalf("HeartbeatStalledThreshold = %v, want 60s", HeartbeatStalledThreshold)
 	}
@@ -120,6 +124,7 @@ func TestCLIEventHeartbeatStalledThreshold(t *testing.T) {
 }
 
 func TestCLIEventHeartbeatStalledSkippedWhenMainExitedOrAllPackagesFinished(t *testing.T) {
+	runTestParallel(t)
 	repo := t.TempDir()
 	cmd := exec.Command("git", "init", "-q")
 	cmd.Dir = repo
@@ -164,6 +169,7 @@ func TestCLIEventHeartbeatStalledSkippedWhenMainExitedOrAllPackagesFinished(t *t
 }
 
 func TestCLIEventRecordsCleanupIncomplete(t *testing.T) {
+	runTestParallel(t)
 	repo := t.TempDir()
 	cmd := exec.Command("git", "init", "-q")
 	cmd.Dir = repo
@@ -186,6 +192,7 @@ func TestCLIEventRecordsCleanupIncomplete(t *testing.T) {
 }
 
 func TestCLIEventRecordsConfigMismatchAndCorruptState(t *testing.T) {
+	runTestParallel(t)
 	repo := t.TempDir()
 	files := map[string]string{
 		"go.mod":    "module example.com/mismatch\n\ngo 1.26\n",

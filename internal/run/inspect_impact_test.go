@@ -79,19 +79,19 @@ func initMultiModuleImpactRepo(t *testing.T) string {
 	runGit("config", "commit.gpgsign", "false")
 
 	files := map[string]string{
-		"go.mod":             "module example.com/root\n\ngo 1.24.0\n",
-		"pkg/a/a.go":         "package a\nfunc Val() int { return 1 }\n",
-		"pkg/a/a_test.go":    "package a\nimport \"testing\"\nfunc TestA(t *testing.T) { if Val() != 1 { t.Fatal() } }\n",
-		"pkg/b/b.go":         "package b\nfunc Val() int { return 2 }\n",
-		"pkg/b/b_test.go":    "package b\nimport \"testing\"\nfunc TestB(t *testing.T) { if Val() != 2 { t.Fatal() } }\n",
+		"go.mod":              "module example.com/root\n\ngo 1.24.0\n",
+		"pkg/a/a.go":          "package a\nfunc Val() int { return 1 }\n",
+		"pkg/a/a_test.go":     "package a\nimport \"testing\"\nfunc TestA(t *testing.T) { if Val() != 1 { t.Fatal() } }\n",
+		"pkg/b/b.go":          "package b\nfunc Val() int { return 2 }\n",
+		"pkg/b/b_test.go":     "package b\nimport \"testing\"\nfunc TestB(t *testing.T) { if Val() != 2 { t.Fatal() } }\n",
 		"pkg/e2e/e2e_test.go": "package e2e\nimport (\n\t\"os/exec\"\n\t\"testing\"\n)\nfunc TestE2E(t *testing.T) { _ = exec.Command(\"true\") }\n",
-		"shared/go.mod":      "module example.com/shared\n\ngo 1.24.0\n",
-		"shared/s.go":        "package shared\nfunc Msg() string { return \"v1\" }\n",
-		"shared/s_test.go":   "package shared\nimport \"testing\"\nfunc TestMsg(t *testing.T) { if Msg() == \"\" { t.Fatal() } }\n",
-		"ui-app/go.mod":      "module example.com/ui\n\ngo 1.24.0\n\nreplace example.com/shared => ../shared\n\nrequire example.com/shared v0.0.0\n",
-		"ui-app/view.go":     "package ui\nimport \"example.com/shared\"\nfunc Title() string { return shared.Msg() }\n",
+		"shared/go.mod":       "module example.com/shared\n\ngo 1.24.0\n",
+		"shared/s.go":         "package shared\nfunc Msg() string { return \"v1\" }\n",
+		"shared/s_test.go":    "package shared\nimport \"testing\"\nfunc TestMsg(t *testing.T) { if Msg() == \"\" { t.Fatal() } }\n",
+		"ui-app/go.mod":       "module example.com/ui\n\ngo 1.24.0\n\nreplace example.com/shared => ../shared\n\nrequire example.com/shared v0.0.0\n",
+		"ui-app/view.go":      "package ui\nimport \"example.com/shared\"\nfunc Title() string { return shared.Msg() }\n",
 		"ui-app/view_test.go": "package ui\nimport \"testing\"\nfunc TestTitle(t *testing.T) { if Title() == \"\" { t.Fatal() } }\n",
-		"README.md":          "# demo\n",
+		"README.md":           "# demo\n",
 	}
 	for rel, body := range files {
 		full := filepath.Join(repo, filepath.FromSlash(rel))

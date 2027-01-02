@@ -11,6 +11,7 @@ import (
 )
 
 func TestInspectEventsWorksWithBrokenConfigAndIsReadOnly(t *testing.T) {
+	runTestParallel(t)
 	repo := t.TempDir()
 	cmd := exec.Command("git", "init", "-q")
 	cmd.Dir = repo

@@ -9,6 +9,7 @@ import (
 )
 
 func TestGoJSONPreviewDecodesBeforeRedaction(t *testing.T) {
+	runTestParallel(t)
 	policy := newOutputPolicy(config.Config{})
 	preview := policy.preview([]string{"go", "test", "-json", "./..."})
 	event := func(output string) string {
@@ -49,6 +50,7 @@ func TestGoJSONPreviewDecodesBeforeRedaction(t *testing.T) {
 }
 
 func TestGoJSONPreviewBoundsIncompleteEvents(t *testing.T) {
+	runTestParallel(t)
 	preview := newOutputPolicy(config.Config{}).preview([]string{"go", "test", "-json", "."})
 	got := preview(0, strings.Repeat("x", goPreviewEventLimit+1))
 	if !strings.Contains(got, "withheld") {
@@ -57,6 +59,7 @@ func TestGoJSONPreviewBoundsIncompleteEvents(t *testing.T) {
 }
 
 func TestGoJSONPreviewTracksActiveParallelPackages(t *testing.T) {
+	runTestParallel(t)
 	preview := newOutputPolicy(config.Config{}).preview([]string{"go", "test", "-json", "./..."})
 	lines := strings.Join([]string{
 		`{"Action":"start","Package":"example.com/pkgA"}`,
@@ -79,6 +82,7 @@ func TestGoJSONPreviewTracksActiveParallelPackages(t *testing.T) {
 }
 
 func TestGoJSONPreviewBlankLineFromActivePackageDoesNotShowStaleCompleted(t *testing.T) {
+	runTestParallel(t)
 	preview := newOutputPolicy(config.Config{}).preview([]string{"go", "test", "-json", "./..."})
 	lines := strings.Join([]string{
 		`{"Action":"start","Package":"example.com/pkgA"}`,
@@ -94,6 +98,7 @@ func TestGoJSONPreviewBlankLineFromActivePackageDoesNotShowStaleCompleted(t *tes
 }
 
 func TestGoJSONPreviewStructuredStatesAndFirstFailureRedaction(t *testing.T) {
+	runTestParallel(t)
 	policy := newOutputPolicy(config.Config{})
 	preview, signalFn := policy.previewWithSignal([]string{"go", "test", "-json", "./..."})
 	secret := "sk-" + strings.Repeat("M", 30)
@@ -141,6 +146,7 @@ func TestGoJSONPreviewStructuredStatesAndFirstFailureRedaction(t *testing.T) {
 }
 
 func TestGoJSONPreviewRedactsSecretsInTestIdentifierAndPropagatesInnerWithhold(t *testing.T) {
+	runTestParallel(t)
 	secret := "sk-" + strings.Repeat("N", 30)
 
 	// Subtest name containing a secret must be redacted even without a --- FAIL: Output line.
@@ -165,6 +171,7 @@ func TestGoJSONPreviewRedactsSecretsInTestIdentifierAndPropagatesInnerWithhold(t
 }
 
 func TestGoJSONPreviewCompactsLongModulePathsWithoutTruncatingCounters(t *testing.T) {
+	runTestParallel(t)
 	running := map[string]bool{
 		"github.com/ROM4n2/defensive-cli/internal/run": true,
 		"github.com/ROM4n2/defensive-cli/tests/e2e":    true,
@@ -180,6 +187,7 @@ func TestGoJSONPreviewCompactsLongModulePathsWithoutTruncatingCounters(t *testin
 }
 
 func TestCompactGoPkgNameStripsMajorVersionSuffix(t *testing.T) {
+	runTestParallel(t)
 	cases := []struct {
 		pkg  string
 		want string

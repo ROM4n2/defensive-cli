@@ -32,6 +32,7 @@ func TestRerun(t *testing.T) {
 }
 
 func TestSameTreeFailedRerunRevokesStopReceipt(t *testing.T) {
+	e2eParallel(t)
 	repo := makeRerunRepo(t)
 	pass := goHermeticEnv()
 	pass["DFS_RERUN_FAIL"] = "0"
@@ -83,6 +84,7 @@ func TestSameTreeFailedRerunRevokesStopReceipt(t *testing.T) {
 }
 
 func TestConcurrentRerunAndFailedInvalidationStayBlocked(t *testing.T) {
+	e2eParallel(t)
 	repo := makeRerunRepo(t)
 	pass := goHermeticEnv()
 	stop := []string{"check", "--mode", "stop"}
@@ -155,6 +157,7 @@ func TestConcurrentRerunAndFailedInvalidationStayBlocked(t *testing.T) {
 }
 
 func TestKilledRerunLeavesPendingReceiptUntilRecovery(t *testing.T) {
+	e2eParallel(t)
 	repo := makeRerunRepo(t)
 	pass := goHermeticEnv()
 	stop := []string{"check", "--mode", "stop"}

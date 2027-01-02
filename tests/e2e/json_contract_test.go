@@ -41,6 +41,7 @@ func listObjectFiles(t *testing.T, repo string) []string {
 }
 
 func TestReadOnlyJSONContracts(t *testing.T) {
+	e2eParallel(t)
 	opts := []cliOption{withEnv(goHermeticEnv()), withUnset(unsetCIEnv()...), withTimeout(180 * time.Second)}
 
 	t.Run("receipt stats events happy path and zero object writes", func(t *testing.T) {

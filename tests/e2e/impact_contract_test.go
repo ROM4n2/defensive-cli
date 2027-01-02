@@ -12,6 +12,7 @@ import (
 )
 
 func TestImpactReportUsesVerifiedTreeAndNativeTestImports(t *testing.T) {
+	e2eParallel(t)
 	repo := initRepo(t, t.TempDir())
 	writeFile(t, filepath.Join(repo, "go.mod"), "module example.org/impact\n\ngo 1.26\n")
 	writeFile(t, filepath.Join(repo, "leaf", "leaf.go"), "package leaf\nfunc Value() int {return 1}\n")
@@ -63,6 +64,7 @@ func TestImpactReportUsesVerifiedTreeAndNativeTestImports(t *testing.T) {
 }
 
 func TestInspectImpactUnifiedMultiModuleAndJSON(t *testing.T) {
+	e2eParallel(t)
 	opts := []cliOption{withEnv(goHermeticEnv()), withUnset(unsetCIEnv()...), withTimeout(180 * time.Second)}
 
 	type impactPayload struct {

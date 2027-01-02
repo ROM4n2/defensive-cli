@@ -6,6 +6,7 @@ import (
 )
 
 func TestImpactFreshCLIReallyRunsFullSuite(t *testing.T) {
+	e2eParallel(t)
 	repo := seedImpactE2ERepo(t)
 	env := withUnset(unsetCIEnv()...)
 	first := runCLI(t, repo, 0, []string{"run"}, env)

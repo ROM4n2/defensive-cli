@@ -14,6 +14,7 @@ import (
 )
 
 func TestClassifyFallbackReasonWhitelist(t *testing.T) {
+	runTestParallel(t)
 	cases := []struct {
 		reason string
 		want   string
@@ -53,6 +54,7 @@ func TestClassifyFallbackReasonWhitelist(t *testing.T) {
 }
 
 func TestRunStatsCollectorRecordsOnCanceledContextAndNeverTouchesEvents(t *testing.T) {
+	runTestParallel(t)
 	repo := initTestRepo(t)
 	gd := filepath.Join(repo, ".git")
 
@@ -111,6 +113,7 @@ func TestRunStatsCollectorRecordsOnCanceledContextAndNeverTouchesEvents(t *testi
 }
 
 func TestRunStatsCollectorResolvesStrategies(t *testing.T) {
+	runTestParallel(t)
 	c := newRunStatsCollector()
 	cases := []struct {
 		name     string
@@ -137,6 +140,7 @@ func TestRunStatsCollectorResolvesStrategies(t *testing.T) {
 }
 
 func TestRunWithCanceledContextRecordsStats(t *testing.T) {
+	runTestParallel(t)
 	repo := initTestRepo(t)
 	if err := os.WriteFile(filepath.Join(repo, "go.mod"), []byte("module example.com/cancelstats\n\ngo 1.26\n"), 0o600); err != nil {
 		t.Fatal(err)

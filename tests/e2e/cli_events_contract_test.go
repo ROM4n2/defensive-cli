@@ -8,6 +8,7 @@ import (
 )
 
 func TestCLIEventsEndToEndContract(t *testing.T) {
+	e2eParallel(t)
 	// 1. Unknown .dfs.toml key emits version hint, records config_version_mismatch,
 	//    and `inspect --events` reads it even though .dfs.toml fails to parse.
 	repoUnknown := initRepo(t, t.TempDir())

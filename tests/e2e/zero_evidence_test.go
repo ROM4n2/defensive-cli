@@ -9,6 +9,7 @@ import (
 )
 
 func TestZeroGoEvidenceCannotSignReceipt(t *testing.T) {
+	e2eParallel(t)
 	repo := initRepo(t, filepath.Join(t.TempDir(), "go zero evidence"))
 	writeFile(t, filepath.Join(repo, "go.mod"), "module example.com/zero\ngo 1.22\n")
 	writeFile(t, filepath.Join(repo, "skip_test.go"), `package zero
@@ -91,6 +92,7 @@ command = ["go", "test", "./empty/..."]
 }
 
 func TestZeroNodeEvidenceCannotSignReceipt(t *testing.T) {
+	e2eParallel(t)
 	if _, err := exec.LookPath("node"); err != nil {
 		t.Skip("Node runtime is unavailable; engine summary unit tests still run")
 	}

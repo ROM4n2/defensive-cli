@@ -10,6 +10,7 @@ import (
 )
 
 func TestResolveNodeImpactAdapterRejectsPnpmWorkspace(t *testing.T) {
+	runTestParallel(t)
 	root := t.TempDir()
 	if err := os.WriteFile(filepath.Join(root, "package.json"), []byte(`{"scripts":{"test":"vitest run"}}`), 0o600); err != nil {
 		t.Fatal(err)

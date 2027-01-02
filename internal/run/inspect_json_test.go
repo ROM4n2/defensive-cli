@@ -11,6 +11,7 @@ import (
 )
 
 func TestInspectStatsJSONStatusesAndBrokenConfig(t *testing.T) {
+	runTestParallel(t)
 	repo := initStatsRepo(t)
 	gd := filepath.Join(repo, ".git")
 	if err := os.WriteFile(filepath.Join(repo, ".dfs.toml"), []byte("[tests\nbroken"), 0o644); err != nil {
@@ -111,6 +112,7 @@ func TestInspectStatsJSONStatusesAndBrokenConfig(t *testing.T) {
 }
 
 func TestInspectEventsJSONEmptyPopulatedAndBrokenConfig(t *testing.T) {
+	runTestParallel(t)
 	repo := initStatsRepo(t)
 	gd := filepath.Join(repo, ".git")
 	if err := os.WriteFile(filepath.Join(repo, ".dfs.toml"), []byte("[future]\nunknown = true\n"), 0o644); err != nil {

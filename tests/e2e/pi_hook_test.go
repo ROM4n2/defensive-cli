@@ -40,6 +40,7 @@ func piHookKeys(t *testing.T, payload map[string]any, keys ...string) {
 }
 
 func TestPiHookBinaryPassCleanAndBlockedStates(t *testing.T) {
+	e2eParallel(t)
 	passRepo := initRepo(t, filepath.Join(t.TempDir(), "pass repo"))
 	writeFile(t, filepath.Join(passRepo, "go.mod"), "module example.com/pihook\n\ngo 1.22\n")
 	writeFile(t, filepath.Join(passRepo, "ok_test.go"), "package pihook\nimport \"testing\"\nfunc TestOK(t *testing.T) {}\n")
@@ -97,6 +98,7 @@ func TestPiHookBinaryPassCleanAndBlockedStates(t *testing.T) {
 }
 
 func TestPiHookBinaryUnavailableWriteFailureAndUsage(t *testing.T) {
+	e2eParallel(t)
 	badConfigRepo := initRepo(t, filepath.Join(t.TempDir(), "bad config"))
 	writeFile(t, filepath.Join(badConfigRepo, ".dfs.toml"), "[tests\n")
 	res := runCLI(t, badConfigRepo, 0, piHookArgs())

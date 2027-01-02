@@ -83,6 +83,7 @@ func decodeInspectImpactE2E(t *testing.T, raw string) inspectImpactE2EPayload {
 }
 
 func TestInspectImpactMultilangReadOnlyE2E(t *testing.T) {
+	e2eParallel(t)
 	t.Run("python", func(t *testing.T) {
 		repo, _ := seedPythonE2ERepo(t)
 		gitDir := strings.TrimSpace(runGit(t, repo, "rev-parse", "--absolute-git-dir").Stdout)

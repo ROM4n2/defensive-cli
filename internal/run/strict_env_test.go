@@ -31,8 +31,8 @@ func initStrictEnvGoRepo(t *testing.T, tomlBody string) string {
 	runGit("config", "commit.gpgsign", "false")
 
 	files := map[string]string{
-		"go.mod":    "module example.com/strictenv\n\ngo 1.24.0\n",
-		".dfs.toml": tomlBody,
+		"go.mod":     "module example.com/strictenv\n\ngo 1.24.0\n",
+		".dfs.toml":  tomlBody,
 		"pkg/a/a.go": "package a\nfunc Val() int { return 1 }\n",
 		"pkg/a/a_test.go": `package a
 import (

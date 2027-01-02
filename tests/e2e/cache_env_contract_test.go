@@ -8,6 +8,7 @@ import (
 )
 
 func TestCacheDefaultTerminalEnvChangeBlocks(t *testing.T) {
+	e2eParallel(t)
 	repo := initRepo(t, filepath.Join(t.TempDir(), "repo"))
 	writeFile(t, filepath.Join(repo, "go.mod"), "module example.com/termcache\n\ngo 1.24.0\n")
 	writeFile(t, filepath.Join(repo, ".dfs.toml"), `
