@@ -99,6 +99,7 @@ type ViewInput struct {
 	RecordedCommand []string
 	BaselineTree    string
 	ImpactSummary   *ImpactSummary
+	SkippedModules  []SkippedModule
 	CLIEvents       []CLIEventSummary
 }
 
@@ -132,6 +133,7 @@ type View struct {
 	AcceptanceNote     string
 	BaselineTree       string
 	ImpactSummary      *ImpactSummary
+	SkippedModules     []SkippedModule
 	CLIEvents          []CLIEventSummary
 }
 
@@ -267,6 +269,20 @@ func sanitizeImpactSummary(summary *ImpactSummary) *ImpactSummary {
 	return out
 }
 
+func sanitizeSkippedModules(mods []SkippedModule) []SkippedModule {
+	if len(mods) == 0 {
+		return nil
+	}
+	out := make([]SkippedModule, len(mods))
+	for i, mod := range mods {
+		out[i] = SkippedModule{
+			Path:   sanitizeLabel(mod.Path),
+			Reason: sanitizeLabel(mod.Reason),
+		}
+	}
+	return out
+}
+
 // Describe classifies a receipt against the current worktree. It never
 // upgrades a scoped or targeted result into a full one.
 func Describe(in ViewInput) View {
@@ -286,9 +302,10 @@ func Describe(in ViewInput) View {
 		VerifiedAt:    safeTimestamp(in.VerifiedAt),
 		ConfigCommand: sanitizeCommand(in.ConfigCommand),
 		Runner:        sanitizeLabel(in.Runner),
-		BaselineTree:  shortHash(in.BaselineTree),
-		ImpactSummary: sanitizeImpactSummary(in.ImpactSummary),
-		CLIEvents:     sanitizeCLIEvents(in.CLIEvents),
+		BaselineTree:   shortHash(in.BaselineTree),
+		ImpactSummary:  sanitizeImpactSummary(in.ImpactSummary),
+		SkippedModules: sanitizeSkippedModules(in.SkippedModules),
+		CLIEvents:      sanitizeCLIEvents(in.CLIEvents),
 	}
 	if !in.HasReceipt || in.TreeHash == "" {
 		view.Scope, view.ScopeLabel = ScopeUnknown, "unknown"

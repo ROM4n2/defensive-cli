@@ -45,6 +45,11 @@ func ConfigSchemaTOML() string {
 # strict_env = false                          # true strips undeclared env from both hash and test subprocesses
 # max_full_entries = 8                        # full-tree LRU entries (1..32)
 #
+# [[tests.go_modules]]                        # optional host-platform constraints for multi-module Go repos
+# path = "desktop-native"                     # exact normalized module path ("." or "sub/mod"; no globs)
+# platforms = ["windows"]                     # Go GOOS or GOOS/GOARCH specs (e.g. "linux", "darwin/arm64")
+# reason = "Windows-only native UI"           # optional single-line note (<= 160 chars)
+#
 # [gate]
 # protected_paths = [".github/workflows/**", ".dfs.toml", ".githooks/**", ".git/hooks/**"]
 # skip_markers = ["t.Skip(", "pytest.mark.skip", "it.skip("] # overrides defaults if set

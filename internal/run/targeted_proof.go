@@ -77,7 +77,21 @@ func prepareTargetedGoProof(root, base, gitDir string, cfg config.Config, engine
 		}
 		moduleLabel = filepath.ToSlash(rel)
 	}
-	fullFresh := uncachedImpactInvocations(goModuleInvocations(root, cfg.TestCommand))
+	activeInvs, _, modFail := goModuleInvocationsWithOptions(root, cfg.TestCommand, cfg, options)
+	if modFail != nil {
+		return targetedGoProofPlan{}, invocations
+	}
+	isActiveMod := false
+	for _, inv := range activeInvs {
+		if inv.Label == moduleLabel {
+			isActiveMod = true
+			break
+		}
+	}
+	if !isActiveMod {
+		return targetedGoProofPlan{}, invocations
+	}
+	fullFresh := uncachedImpactInvocations(activeInvs)
 	probeStart := time.Now()
 	fp, _, fpOK := impactFingerprintWithSession(root, cfg, fullFresh, deadline, options.snapshot)
 	options.stats.addProbe(probeStart)

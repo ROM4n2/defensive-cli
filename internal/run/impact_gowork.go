@@ -166,6 +166,10 @@ func validateGoWorkManifest(resolvedRoot, candidate string) (rel, resolvedDir st
 }
 
 func validateGoWorkCtx(ctx context.Context, root string, timeout time.Duration) (*validatedGoWork, string, bool) {
+	return validateGoWorkForModulesCtx(ctx, root, timeout, nil)
+}
+
+func validateGoWorkForModulesCtx(ctx context.Context, root string, timeout time.Duration, requiredModules []string) (*validatedGoWork, string, bool) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -275,7 +279,11 @@ func validateGoWorkCtx(ctx context.Context, root string, timeout time.Duration) 
 		})
 	}
 
-	for _, modDir := range testplan.GoModuleDirs(resolvedRoot) {
+	checkModules := requiredModules
+	if len(checkModules) == 0 {
+		checkModules = testplan.GoModuleDirs(resolvedRoot)
+	}
+	for _, modDir := range checkModules {
 		resolvedMod, modOK := resolveCleanAbs(modDir)
 		if !modOK {
 			return nil, goWorkMissingModuleReason, false

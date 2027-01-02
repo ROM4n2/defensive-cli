@@ -64,6 +64,7 @@ var allowedSectionKeys = map[string][]string{
 		"scopes",
 		"impact",
 		"cache",
+		"go_modules",
 	},
 	"gate": {
 		"protected_paths",
@@ -141,6 +142,7 @@ type Config struct {
 	Scopes              ScopeConfig
 	Impact              ImpactConfig
 	Cache               CacheConfig
+	GoModules           []GoModuleRule
 }
 
 func Defaults(root string, command []string) Config {
@@ -231,6 +233,10 @@ func Load(root string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	goModules, err := decodeGoModules(tests)
+	if err != nil {
+		return Config{}, err
+	}
 
 	protected, protectedPresent, err := asStringList(gate, "protected_paths", "gate.protected_paths")
 	if err != nil {
@@ -291,6 +297,7 @@ func Load(root string) (Config, error) {
 		Scopes:              scopes,
 		Impact:              impact,
 		Cache:               cache,
+		GoModules:           goModules,
 	}
 	if len(fast) > 0 {
 		cfg.FastCommand = append([]string(nil), fast...)

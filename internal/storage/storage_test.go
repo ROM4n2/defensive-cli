@@ -163,3 +163,39 @@ func TestSaveLoadProvenanceRoundTripAndMalformedSummary(t *testing.T) {
 		}
 	}
 }
+
+func TestSaveLoadSkippedModulesRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	path := StatePath(dir)
+	record := Record{
+		TreeHash:   strings.Repeat("c", 40),
+		Target:     "all",
+		VerifiedAt: "2027-01-02T12:00:00+00:00",
+		Source:     "executed",
+		Runner:     "go",
+		Command:    []string{"go", "test", "./..."},
+		SkippedModules: []SkippedModule{
+			{Path: "desktop-native", Reason: "Windows-only native UI; requires windows (host=linux/amd64)"},
+		},
+	}
+	if err := Save(path, record); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	loaded := Load(path)
+	if !reflect.DeepEqual(loaded.SkippedModules, record.SkippedModules) {
+		t.Fatalf("skipped_modules = %+v, want %+v", loaded.SkippedModules, record.SkippedModules)
+	}
+	for name, raw := range map[string]string{
+		"non-array":    `{"tree_hash":"t","skipped_modules":"bad"}`,
+		"missing-path": `{"tree_hash":"t","skipped_modules":[{"reason":"r"}]}`,
+		"bad-reason":   `{"tree_hash":"t","skipped_modules":[{"path":"m","reason":123}]}`,
+	} {
+		badPath := filepath.Join(dir, "skip-"+name+".json")
+		if err := os.WriteFile(badPath, []byte(raw), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if got := Load(badPath); got.SkippedModules != nil {
+			t.Errorf("%s: expected nil skipped_modules, got %+v", name, got.SkippedModules)
+		}
+	}
+}

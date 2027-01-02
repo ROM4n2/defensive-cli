@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ROM4n2/defensive-cli/v5/internal/config"
 	"github.com/ROM4n2/defensive-cli/v5/internal/engine"
 	"github.com/ROM4n2/defensive-cli/v5/internal/process"
 	"github.com/ROM4n2/defensive-cli/v5/internal/testplan"
@@ -205,8 +206,11 @@ func buildPytestShards(ctx context.Context, root string, plan testplan.Plan, bas
 	return shards, nil
 }
 
-func buildGoShards(ctx context.Context, root string, plan testplan.Plan, timeout time.Duration, deadline time.Time, options Options) ([]shard, *Result) {
-	modules := testplan.GoModuleDirs(root)
+func buildGoShards(ctx context.Context, root string, cfg config.Config, plan testplan.Plan, timeout time.Duration, deadline time.Time, options Options) ([]shard, *Result) {
+	modules, _, modFail := resolveGoModules(root, cfg, options)
+	if modFail != nil {
+		return nil, modFail
+	}
 	shards := []shard{}
 	seen := map[string]bool{}
 	for _, module := range modules {

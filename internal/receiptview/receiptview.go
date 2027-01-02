@@ -134,6 +134,13 @@ func Show(options Options) Result {
 			Triggers: record.ImpactSummary.Triggers,
 		}
 	}
+	var skipped []receipt.SkippedModule
+	if len(record.SkippedModules) > 0 {
+		skipped = make([]receipt.SkippedModule, len(record.SkippedModules))
+		for i, mod := range record.SkippedModules {
+			skipped[i] = receipt.SkippedModule{Path: mod.Path, Reason: mod.Reason}
+		}
+	}
 	var cliEvents []receipt.CLIEventSummary
 	if format != FormatMarkdown {
 		now := time.Now
@@ -176,6 +183,7 @@ func Show(options Options) Result {
 		RecordedCommand:      record.Command,
 		BaselineTree:         record.BaselineTree,
 		ImpactSummary:        summary,
+		SkippedModules:       skipped,
 		CLIEvents:            cliEvents,
 	})
 	var text string

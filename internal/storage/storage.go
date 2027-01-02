@@ -26,31 +26,39 @@ type ImpactSummary struct {
 	Triggers []string `json:"triggers,omitempty"`
 }
 
+// SkippedModule persists one Go module excluded on the host platform.
+type SkippedModule struct {
+	Path   string `json:"path"`
+	Reason string `json:"reason"`
+}
+
 type Record struct {
-	TreeHash      string
-	Target        string
-	VerifiedAt    string
-	FailCount     int
-	AcceptanceKey string
-	Source        string
-	Runner        string
-	Command       []string
-	BaselineTree  string
-	ImpactSummary *ImpactSummary
+	TreeHash       string
+	Target         string
+	VerifiedAt     string
+	FailCount      int
+	AcceptanceKey  string
+	Source         string
+	Runner         string
+	Command        []string
+	BaselineTree   string
+	ImpactSummary  *ImpactSummary
+	SkippedModules []SkippedModule
 }
 
 type wireRecord struct {
-	SchemaVersion string         `json:"schema_version"`
-	TreeHash      string         `json:"tree_hash"`
-	Target        string         `json:"target"`
-	VerifiedAt    string         `json:"verified_at"`
-	FailCount     int            `json:"fail_count"`
-	AcceptanceKey string         `json:"acceptance_key"`
-	Source        string         `json:"source,omitempty"`
-	Runner        string         `json:"runner,omitempty"`
-	Command       []string       `json:"command,omitempty"`
-	BaselineTree  string         `json:"baseline_tree,omitempty"`
-	ImpactSummary *ImpactSummary `json:"impact_summary,omitempty"`
+	SchemaVersion  string          `json:"schema_version"`
+	TreeHash       string          `json:"tree_hash"`
+	Target         string          `json:"target"`
+	VerifiedAt     string          `json:"verified_at"`
+	FailCount      int             `json:"fail_count"`
+	AcceptanceKey  string          `json:"acceptance_key"`
+	Source         string          `json:"source,omitempty"`
+	Runner         string          `json:"runner,omitempty"`
+	Command        []string        `json:"command,omitempty"`
+	BaselineTree   string          `json:"baseline_tree,omitempty"`
+	ImpactSummary  *ImpactSummary  `json:"impact_summary,omitempty"`
+	SkippedModules []SkippedModule `json:"skipped_modules,omitempty"`
 }
 
 func StatePath(gitDir string) string {
@@ -90,9 +98,34 @@ func ReadState(path string) (Record, error) {
 		Source:        pyString(object["source"]),
 		Runner:        pyString(object["runner"]),
 		Command:       cmd,
-		BaselineTree:  pyString(object["baseline_tree"]),
-		ImpactSummary: decodeImpactSummary(object["impact_summary"]),
+		BaselineTree:   pyString(object["baseline_tree"]),
+		ImpactSummary:  decodeImpactSummary(object["impact_summary"]),
+		SkippedModules: decodeSkippedModules(object["skipped_modules"]),
 	}, nil
+}
+
+func decodeSkippedModules(value any) []SkippedModule {
+	items, ok := value.([]any)
+	if !ok || len(items) == 0 {
+		return nil
+	}
+	out := make([]SkippedModule, 0, len(items))
+	for _, item := range items {
+		object, ok := item.(map[string]any)
+		if !ok {
+			return nil
+		}
+		modPath, ok := object["path"].(string)
+		if !ok || modPath == "" {
+			return nil
+		}
+		reason, ok := object["reason"].(string)
+		if !ok {
+			return nil
+		}
+		out = append(out, SkippedModule{Path: modPath, Reason: reason})
+	}
+	return out
 }
 
 func decodeImpactSummary(value any) *ImpactSummary {
@@ -216,8 +249,9 @@ func Save(path string, record Record) error {
 		Source:        record.Source,
 		Runner:        record.Runner,
 		Command:       record.Command,
-		BaselineTree:  record.BaselineTree,
-		ImpactSummary: record.ImpactSummary,
+		BaselineTree:   record.BaselineTree,
+		ImpactSummary:  record.ImpactSummary,
+		SkippedModules: record.SkippedModules,
 	}
 	var buffer bytes.Buffer
 	encoder := json.NewEncoder(&buffer)

@@ -87,7 +87,7 @@ func runWithImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 		wsProbeStart := time.Now()
 		var wsReason string
 		var wsCanceled bool
-		validatedWS, wsReason, wsCanceled = validateGoWorkCtx(ctx, root, impactProbeTimeout)
+		validatedWS, wsReason, wsCanceled = validateGoWorkForModulesCtx(ctx, root, impactProbeTimeout, activeModuleDirsForGoWork(root, cfg, options))
 		options.stats.addProbe(wsProbeStart)
 		if wsCanceled {
 			options.stats.setOutcome(storage.RunOutcomeCanceled)
@@ -126,24 +126,26 @@ func runWithImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 				reuse.UpsertFullPass(&cacheState, initialTree, fingerprint, ts, maxFullEntriesForConfig(cfg))
 				_ = storage.SaveUnitCache(storage.UnitCachePath(gitDir), reuseToStorageUnitCache(cacheState))
 				if _, failure := recordPassEvidenceWithGitDir(gitDir, root, "", receipt.PassEvidence{
-					TreeHash:     initialTree,
-					Target:       "all",
-					VerifiedAt:   ts,
-					Source:       receipt.ProvenanceReused,
-					Runner:       "go",
-					Command:      plan.Argv,
-					BaselineTree: initialTree,
+					TreeHash:       initialTree,
+					Target:         "all",
+					VerifiedAt:     ts,
+					Source:         receipt.ProvenanceReused,
+					Runner:         "go",
+					Command:        plan.Argv,
+					BaselineTree:   initialTree,
+					SkippedModules: options.skippedModules,
 				}); failure != nil {
 					return *failure, true
 				}
 				return Result{
-					ExitCode:     0,
-					Kind:         KindReused,
-					Scope:        "all",
-					TreeHash:     initialTree,
-					Source:       receipt.ProvenanceReused,
-					Runner:       "go",
-					BaselineTree: initialTree,
+					ExitCode:       0,
+					Kind:           KindReused,
+					Scope:          "all",
+					TreeHash:       initialTree,
+					Source:         receipt.ProvenanceReused,
+					Runner:         "go",
+					BaselineTree:   initialTree,
+					SkippedModules: options.skippedModules,
 				}, true
 			}
 		}
@@ -273,26 +275,28 @@ func runWithImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 				"stop concurrent edits, then re-run `dfs-cli run`."), true
 		}
 		if _, failure := recordPassEvidenceWithGitDir(gitDir, root, "", receipt.PassEvidence{
-			TreeHash:      initialTree,
-			Target:        scopeLabel,
-			VerifiedAt:    nowUTC(),
-			Source:        receipt.ProvenanceReused,
-			Runner:        "go",
-			Command:       plan.Argv,
-			BaselineTree:  baseline.Tree,
-			ImpactSummary: summary,
+			TreeHash:       initialTree,
+			Target:         scopeLabel,
+			VerifiedAt:     nowUTC(),
+			Source:         receipt.ProvenanceReused,
+			Runner:         "go",
+			Command:        plan.Argv,
+			BaselineTree:   baseline.Tree,
+			ImpactSummary:  summary,
+			SkippedModules: options.skippedModules,
 		}); failure != nil {
 			return *failure, true
 		}
 		return Result{
-			ExitCode:      0,
-			Kind:          KindReused,
-			Scope:         scopeLabel,
-			TreeHash:      initialTree,
-			Source:        receipt.ProvenanceReused,
-			Runner:        "go",
-			BaselineTree:  baseline.Tree,
-			ImpactSummary: summary,
+			ExitCode:       0,
+			Kind:           KindReused,
+			Scope:          scopeLabel,
+			TreeHash:       initialTree,
+			Source:         receipt.ProvenanceReused,
+			Runner:         "go",
+			BaselineTree:   baseline.Tree,
+			ImpactSummary:  summary,
+			SkippedModules: options.skippedModules,
 		}, true
 	}
 

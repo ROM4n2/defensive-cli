@@ -109,11 +109,15 @@ func Verified(w io.Writer, scope, treeHash string) {
 }
 
 func VerifiedWithProvenance(w io.Writer, scope, treeHash, runner, source, baseline string, ran, reused int) {
-	if source == "" && runner == "" {
+	VerifiedWithSkipped(w, scope, treeHash, runner, source, baseline, ran, reused, 0)
+}
+
+func VerifiedWithSkipped(w io.Writer, scope, treeHash, runner, source, baseline string, ran, reused, skippedModules int) {
+	if source == "" && runner == "" && skippedModules <= 0 {
 		Verified(w, scope, treeHash)
 		return
 	}
-	parts := make([]string, 0, 5)
+	parts := make([]string, 0, 6)
 	if runner != "" {
 		parts = append(parts, "runner="+runner)
 	}
@@ -127,6 +131,9 @@ func VerifiedWithProvenance(w io.Writer, scope, treeHash, runner, source, baseli
 		parts = append(parts, fmt.Sprintf("ran=%d", ran), fmt.Sprintf("reused=%d", reused))
 	} else if reused > 0 {
 		parts = append(parts, fmt.Sprintf("reused=%d", reused))
+	}
+	if skippedModules > 0 {
+		parts = append(parts, fmt.Sprintf("skipped_modules=%d", skippedModules))
 	}
 	fmt.Fprintf(w, "verified: %s @ tree %s (%s)\n", scope, ShortHash(treeHash), strings.Join(parts, ", "))
 }
@@ -155,7 +162,11 @@ func Reused(w io.Writer, scope, treeHash string) {
 }
 
 func ReusedWithProvenance(w io.Writer, scope, treeHash, runner, source, baseline string, ran, reused int) {
-	if source == "" && runner == "" {
+	ReusedWithSkipped(w, scope, treeHash, runner, source, baseline, ran, reused, 0)
+}
+
+func ReusedWithSkipped(w io.Writer, scope, treeHash, runner, source, baseline string, ran, reused, skippedModules int) {
+	if source == "" && runner == "" && skippedModules <= 0 {
 		Reused(w, scope, treeHash)
 		return
 	}
@@ -175,7 +186,17 @@ func ReusedWithProvenance(w io.Writer, scope, treeHash, runner, source, baseline
 	} else if reused > 0 {
 		extra += fmt.Sprintf(", reused=%d", reused)
 	}
+	if skippedModules > 0 {
+		extra += fmt.Sprintf(", skipped_modules=%d", skippedModules)
+	}
 	fmt.Fprintf(w, "reused: %s @ tree %s (%s)\n", scope, ShortHash(treeHash), extra)
+}
+
+func SkippedModulesNote(w io.Writer, summaries []string) {
+	if len(summaries) == 0 {
+		return
+	}
+	NoteLine(w, "skipped go module(s): "+strings.Join(summaries, ", "))
 }
 
 const maxShardSummaryItems = 5
