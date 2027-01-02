@@ -1,5 +1,30 @@
 # Changelog
 
+## v5.7.0 (2027-01-02)
+
+### Added
+
+- **Multi-language `inspect --impact [--json]` & safe `pytest` targeted `UnitProof` write-through:** extended `dfs-cli inspect --impact [--json]` to Python (`pytest`) and Node (`Vitest >= 3.0` / `Jest`) using read-only worktree diffs (`git.DiffWorktreeFromTreeReadOnly`), `*WithBlobs` fingerprint helpers, and isolated temp directories outside `.git/` (zero writes to `.git/`). Added safe `pytest` targeted `UnitProof` write-through via ephemeral `--junitxml` (cleaned via `defer`), preserving `#103`/`#104` fail-closed guards, never clearing `LastFailedUnits`/`dfs-scope-invalidated`, and never updating Stop receipts.
+- **Zero-config `go.work` multi-module workspace auto-impact:** added support for `go.work` workspaces (with or without root `go.mod`) across auto-admission, `run`, `inspect --impact`, and targeted Go `UnitProof` write-through. Probing uses an isolated `<tmp>/go.work` with `GOWORK` + `-mod=readonly` without mutating repository manifests; `GoImpactModule.Dir` (`Module.Dir`) derives `ModuleDir` so cross-module `-deps` imports avoid false duplicate-import failures. Fails closed to full suite on external `use`, external local `replace`, omitted repo `go.mod`, or custom `GOWORK` env values.
+- **Archived empirical investigation specs:** added `#152` static correctness investigation (`docs/specs/2027-01-01-static-correctness-investigation.md`, status quo retained) and ADR-0008 PR-4 cross-worktree CAS & env-drift assessment (`docs/specs/2027-01-02-cross-worktree-cas-pr4-assessment.md`, PR-5 held on `HOLD` pending multi-session `strict_env` drift evidence).
+
+### Changed
+
+- **Anti-god-file hotspot splits (`#155` follow-up):** split execution domain out of `internal/run/run.go` (`#155`) and split `internal/cli/cli.go`, `internal/audit/structure/analyze.go`, `internal/run/resume.go`, and `internal/run/impact_run.go` below 450 LOC each with zero contract or behavior changes.
+- **Bounded parallel E2E and split heavy `internal/run` integration tests:** added bounded parallel execution (`GOMAXPROCS` clamped to `[2, 6]`) to isolated `tests/e2e` and env-free `internal/run` tests, and extracted pure black-box integration suites into `tests/runimpact` and `tests/runproof` so full verification finishes comfortably below Go's default `10m0s` per-package timeout on Windows and CI (zero changes to `.dfs.toml` or production code).
+
+### Known Limitations
+
+- Node black-box adapters (`Vitest`/`Jest`) remain outside single-file `UnitProof` reuse.
+- External `go.work` `use` / local `replace` directives pointing outside the repository root, omitted repo `go.mod` modules, and custom `GOWORK` values fall back to the full suite.
+- Cross-worktree shared immutable CAS (PR-5) remains on `HOLD` pending empirical multi-session drift data under `[tests.cache].strict_env = true`.
+
+### Rollback Procedure
+
+1. **Artifact:** downgrade to `v5.6.0` from GitHub Releases (`dfs-cli-windows-amd64.exe` / `dfs-cli-linux-amd64` with `SHA256SUMS`) or `go install github.com/ROM4n2/defensive-cli/v5/cmd/dfs-cli@v5.6.0`.
+2. **Data / Schema:** `dfs-state.json` (`schema_version: "1"`), `dfs-impact-baseline.json` (`schema: 1`, env policy `v3`), `dfs-unit-cache.json` (`schema: 1`), and `dfs-run-stats.json` (`schema: 1`) remain backward-compatible.
+3. **Config / Channel:** `.dfs.toml` schema is unchanged; Git hook overlay remains `dfs-overlay-hook-version: 4`.
+
 ## v5.6.0 (2027-01-01)
 
 ### Added
