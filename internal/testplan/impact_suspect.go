@@ -78,7 +78,7 @@ func addPythonAutoSuspectUnits(units map[string]*SelectedUnit, oldSnap, newSnap 
 	}
 	for _, tf := range newSnap.TestFiles {
 		if isPythonSuspectFile(tf, oldSnap, newSnap) {
-			upsertPythonUnit(units, tf, "auto-suspect", false, false)
+			upsertPythonUnit(units, tf, "auto-suspect")
 		}
 	}
 }

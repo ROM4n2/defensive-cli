@@ -19,16 +19,16 @@ type inspectImpactUnitJSON struct {
 }
 
 type inspectImpactJSONPayload struct {
-	SchemaVersion     int                     `json:"schema_version"`
-	ReadOnly          bool                    `json:"read_only"`
-	Advisory          bool                    `json:"advisory"`
-	Adapter           string                  `json:"adapter"`
-	Mode              string                  `json:"mode"`
-	Decision          string                  `json:"decision"`
-	BaselineSource    string                  `json:"baseline_source"`
-	BaselineTree      string                  `json:"baseline_tree"`
-	CurrentTree       string                  `json:"current_tree"`
-	Modules           []string                `json:"modules"`
+	SchemaVersion       int                     `json:"schema_version"`
+	ReadOnly            bool                    `json:"read_only"`
+	Advisory            bool                    `json:"advisory"`
+	Adapter             string                  `json:"adapter"`
+	Mode                string                  `json:"mode"`
+	Decision            string                  `json:"decision"`
+	BaselineSource      string                  `json:"baseline_source"`
+	BaselineTree        string                  `json:"baseline_tree"`
+	CurrentTree         string                  `json:"current_tree"`
+	Modules             []string                `json:"modules"`
 	ChangedFilesCount   int                     `json:"changed_files_count"`
 	TotalTestable       int                     `json:"total_testable"`
 	SelectedCount       int                     `json:"selected_count"`
@@ -42,19 +42,35 @@ type inspectImpactJSONPayload struct {
 	RemovedEnvKeysCount int                     `json:"removed_env_keys_count"`
 }
 
-// InspectImpact computes the read-only Go impact preview using the same
-// single/multi-module selection logic as `dfs-cli run` when an impact baseline
-// exists, or falls back to the legacy shadow candidate report otherwise.
+func inspectImpactPlanLabel(adapter string) string {
+	switch adapter {
+	case "go":
+		return "Go"
+	case "pytest":
+		return "Python (pytest)"
+	case "vitest":
+		return "Node (vitest)"
+	case "jest":
+		return "Node (jest)"
+	default:
+		return "Impact"
+	}
+}
+
+// InspectImpact computes the read-only impact preview using the same selection
+// logic as `dfs-cli run` when an impact baseline exists, or falls back to the
+// legacy shadow candidate report for Go repositories without a baseline.
 func InspectImpact(options Options) InspectResult {
 	report, errRes, ok := evaluateImpactInspect(options.ExplicitCwd)
 	if !ok {
 		return errRes
 	}
+	label := inspectImpactPlanLabel(report.Adapter)
 	switch report.Decision {
 	case "impact":
 		lines := []string{
-			fmt.Sprintf("Go impact plan: IMPACT %d/%d (run=%d, reuse=%d; advisory only; no tests or receipt).",
-				report.SelectedCount, report.TotalTestable, report.RunCount, report.ReuseCount),
+			fmt.Sprintf("%s impact plan: IMPACT %d/%d (run=%d, reuse=%d; advisory only; no tests or receipt).",
+				label, report.SelectedCount, report.TotalTestable, report.RunCount, report.ReuseCount),
 			fmt.Sprintf("Baseline: %s -> current %s (mode=%s, modules=%s).",
 				report.BaselineTree, report.CurrentTree, report.Mode, strings.Join(report.Modules, ", ")),
 		}
@@ -79,14 +95,14 @@ func InspectImpact(options Options) InspectResult {
 	case "reuse_full":
 		return InspectResult{
 			Lines: []string{
-				"Go impact plan: REUSE_FULL (advisory only; no tests or receipt).",
+				fmt.Sprintf("%s impact plan: REUSE_FULL (advisory only; no tests or receipt).", label),
 				fmt.Sprintf("Baseline: %s -> current %s (mode=%s, modules=%s).",
 					report.BaselineTree, report.CurrentTree, report.Mode, strings.Join(report.Modules, ", ")),
 			},
 			Action: "run bare `dfs-cli run` to reuse the verified full-suite cache and issue a receipt.",
 		}
 	default:
-		lines := []string{"Go impact plan: FULL (advisory only; no tests or receipt)."}
+		lines := []string{fmt.Sprintf("%s impact plan: FULL (advisory only; no tests or receipt).", label)}
 		if report.BaselineSource == "receipt_only" && len(report.Units) > 0 {
 			lines = append(lines, fmt.Sprintf("Current reverse-import candidates: %d (from %d changed files).", len(report.Units), report.ChangedFilesCount))
 			for i, u := range report.Units {

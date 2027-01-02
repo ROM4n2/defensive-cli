@@ -352,11 +352,19 @@ func Run(options Options) (out Result) {
 		return runWithResume(ctx, root, plan, initialTree, timeout, deadline, engineName, effectiveCommand, changes, options)
 	}
 	var targetedProof targetedGoProofPlan
+	var targetedPyProof targetedPythonProofPlan
 	if targeted {
 		targetedProof, invocations = prepareTargetedGoProof(root, base, gitDir, cfg, engineName, acceptance, plan, options, deadline, invocations)
+		if !targetedProof.eligible {
+			targetedPyProof, invocations = prepareTargetedPythonProof(ctx, root, base, gitDir, initialTree, cfg, engineName, acceptance, plan, options, deadline, invocations)
+		}
+		defer cleanupTargetedPythonProof(&targetedPyProof)
 	}
 	results, failure := executeInvocations(ctx, root, invocations, timeout, deadline, options)
 	if failure != nil {
+		if targetedPyProof.eligible {
+			return appendCacheInvalidationErr(*failure, persistFailureCache(gitDir, initialTree, targetedPyProof.fallbackUnits))
+		}
 		return *failure
 	}
 
@@ -367,16 +375,18 @@ func Run(options Options) (out Result) {
 		if acceptance {
 			action = "configure a command that runs real checks; an empty run is not a pass."
 		}
-		return blockedWithTail(
-			combined,
-			fmt.Sprintf("run: zero test cases executed — %s.", emptyReason),
-			action,
-		)
+		res := blockedWithTail(combined, fmt.Sprintf("run: zero test cases executed — %s.", emptyReason), action)
+		if targetedPyProof.eligible {
+			return appendCacheInvalidationErr(res, persistFailureCache(gitDir, initialTree, failedPythonUnitsFromReport(root, targetedPyProof.reportPath, targetedPyProof.fallbackUnits)))
+		}
+		return res
 	}
 	if exitCode != 0 {
 		var cacheErr error
 		if targeted && engineName == "go" && len(results) > 0 {
 			cacheErr = persistFailureCache(gitDir, initialTree, failedPackagesFromStream(results[0].Stdout, nil))
+		} else if targetedPyProof.eligible {
+			cacheErr = persistFailureCache(gitDir, initialTree, failedPythonUnitsFromReport(root, targetedPyProof.reportPath, targetedPyProof.fallbackUnits))
 		}
 		reason := fmt.Sprintf("run: `%s` exited %d.", strings.Join(plan.Argv, " "), exitCode)
 		if len(failedModules) > 0 {
@@ -393,6 +403,8 @@ func Run(options Options) (out Result) {
 	var pendingProofs map[string]reuse.UnitProof
 	if targeted && targetedProof.eligible {
 		pendingProofs = buildTargetedGoProofs(ctx, root, cfg, initialTree, targetedProof, results, options)
+	} else if targeted && targetedPyProof.eligible {
+		pendingProofs = buildTargetedPythonProofs(root, cfg, initialTree, targetedPyProof, results)
 	}
 	finalTree, ok := timedWorktreeTreeHashWithSession(stats, root, snapshot)
 	if !ok {

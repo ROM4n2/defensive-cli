@@ -169,12 +169,11 @@ func probePythonAndPytestVersions(ctx context.Context, root string, command []st
 	return pyVer, ptVer, true
 }
 
-func pythonImpactFingerprint(ctx context.Context, root, initialTree string, cfg config.Config, command []string, deadline time.Time) (string, reuse.FingerprintParts, bool) {
-	pyVer, ptVer, ok := probePythonAndPytestVersions(ctx, root, command, effectiveTestBaseEnv(cfg, os.Environ()), deadline)
-	if !ok {
+func pythonImpactFingerprintWithBlobs(ctx context.Context, root string, blobs map[string]string, cfg config.Config, command []string, deadline time.Time) (string, reuse.FingerprintParts, bool) {
+	if blobs == nil {
 		return "", reuse.FingerprintParts{}, false
 	}
-	blobs, ok := git.TreeBlobHashes(root, initialTree)
+	pyVer, ptVer, ok := probePythonAndPytestVersions(ctx, root, command, effectiveTestBaseEnv(cfg, os.Environ()), deadline)
 	if !ok {
 		return "", reuse.FingerprintParts{}, false
 	}
@@ -214,6 +213,14 @@ func pythonImpactFingerprint(ctx context.Context, root, initialTree string, cfg 
 	}
 	fp, parts := reuse.PythonFingerprintWithOptions(command, tools, os.Environ(), envPolicyOptions(cfg))
 	return fp, parts, fp != ""
+}
+
+func pythonImpactFingerprint(ctx context.Context, root, initialTree string, cfg config.Config, command []string, deadline time.Time) (string, reuse.FingerprintParts, bool) {
+	blobs, ok := git.TreeBlobHashes(root, initialTree)
+	if !ok {
+		return "", reuse.FingerprintParts{}, false
+	}
+	return pythonImpactFingerprintWithBlobs(ctx, root, blobs, cfg, command, deadline)
 }
 
 func pythonSnapshotToBaseline(tree, fingerprint string, fpParts reuse.FingerprintParts, verifiedAt string, snap testplan.PythonGraphSnapshot) storage.ImpactBaselineRecord {

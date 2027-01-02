@@ -45,52 +45,18 @@ type PythonImpactInput struct {
 	Matcher          PathMatcher
 }
 
-func isRootLevelConftest(rel string) bool {
-	norm := normalizeChange(rel)
-	if !isPythonConftest(norm) {
-		return false
-	}
-	dir := path.Dir(norm)
-	return dir == "." || dir == "tests" || dir == "test"
-}
-
-func upsertPythonUnit(units map[string]*SelectedUnit, id, reason string, cacheable, treeBound bool) {
+func upsertPythonUnit(units map[string]*SelectedUnit, id, reason string) {
 	existing := units[id]
 	if existing == nil {
 		units[id] = &SelectedUnit{
-			ID:             id,
-			Reason:         reason,
-			Cacheable:      cacheable,
-			TreeBoundCache: treeBound,
+			ID:     id,
+			Reason: reason,
 		}
 		return
-	}
-	if !cacheable {
-		existing.Cacheable = false
-		existing.TreeBoundCache = false
-	} else if treeBound {
-		existing.TreeBoundCache = true
 	}
 	if reason != "" && !strings.Contains(existing.Reason, reason) {
 		existing.Reason += "; " + reason
 	}
-}
-
-func checkGraphDynamicRisks(snap *PythonGraphSnapshot) (string, bool) {
-	if snap == nil {
-		return "", false
-	}
-	paths := make([]string, 0, len(snap.Nodes))
-	for p := range snap.Nodes {
-		paths = append(paths, p)
-	}
-	sort.Strings(paths)
-	for _, p := range paths {
-		if risks := snap.Nodes[p].DynamicRisks; len(risks) > 0 {
-			return fmt.Sprintf("dynamic import risk (%s) in %s", strings.Join(risks, ","), p), true
-		}
-	}
-	return "", false
 }
 
 // SelectPythonImpact computes a fail-closed pytest test-file selection over
@@ -117,10 +83,10 @@ func SelectPythonImpact(input PythonImpactInput) ImpactDecision {
 	if input.NewGraph.TotalTestable <= 0 {
 		return impactFallback("no testable python files in current graph")
 	}
-	if reason, risky := checkGraphDynamicRisks(input.OldGraph); risky {
+	if reason, risky := CheckPythonGraphDynamicRisks(input.OldGraph); risky {
 		return impactFallback(reason)
 	}
-	if reason, risky := checkGraphDynamicRisks(input.NewGraph); risky {
+	if reason, risky := CheckPythonGraphDynamicRisks(input.NewGraph); risky {
 		return impactFallback(reason)
 	}
 
@@ -189,7 +155,7 @@ func SelectPythonImpact(input PythonImpactInput) ImpactDecision {
 				if !knownTests[targetNorm] {
 					return impactFallback(fmt.Sprintf("trigger %q target %q is not a known python test file", trig.Name, target))
 				}
-				upsertPythonUnit(selected, targetNorm, "trigger:"+trig.Name, trig.Cacheable, trig.Cacheable)
+				upsertPythonUnit(selected, targetNorm, "trigger:"+trig.Name)
 			}
 		}
 
@@ -207,13 +173,13 @@ func SelectPythonImpact(input PythonImpactInput) ImpactDecision {
 			prefix := path.Dir(norm) + "/"
 			for _, tf := range input.NewGraph.TestFiles {
 				if strings.HasPrefix(tf, prefix) {
-					upsertPythonUnit(selected, tf, "conftest:"+norm, true, false)
+					upsertPythonUnit(selected, tf, "conftest:"+norm)
 				}
 			}
 		}
 
 		if knownTests[norm] {
-			upsertPythonUnit(selected, norm, "changed", true, false)
+			upsertPythonUnit(selected, norm, "changed")
 		} else if !isPythonTestFile(norm) && !isPythonConftest(norm) {
 			hasProdChange = true
 		}
@@ -246,7 +212,7 @@ func SelectPythonImpact(input PythonImpactInput) ImpactDecision {
 			}
 			visitedFiles[impFile] = true
 			if knownTests[impFile] {
-				upsertPythonUnit(selected, impFile, "dep:"+mod, true, false)
+				upsertPythonUnit(selected, impFile, "dep:"+mod)
 			} else if isPythonConftest(impFile) {
 				if isRootLevelConftest(impFile) {
 					return impactFallback("root conftest depends on changed module: " + impFile)
@@ -254,7 +220,7 @@ func SelectPythonImpact(input PythonImpactInput) ImpactDecision {
 				prefix := path.Dir(impFile) + "/"
 				for _, tf := range input.NewGraph.TestFiles {
 					if strings.HasPrefix(tf, prefix) {
-						upsertPythonUnit(selected, tf, "conftest:"+impFile, true, false)
+						upsertPythonUnit(selected, tf, "conftest:"+impFile)
 					}
 				}
 			}
@@ -272,14 +238,14 @@ func SelectPythonImpact(input PythonImpactInput) ImpactDecision {
 		if !knownTests[norm] {
 			return impactFallback(fmt.Sprintf("always_run target %q is not a known python test file", raw))
 		}
-		upsertPythonUnit(selected, norm, "always_run", false, false)
+		upsertPythonUnit(selected, norm, "always_run")
 	}
 	for _, raw := range input.LastFailedUnits {
 		norm := normalizeChange(raw)
 		if !knownTests[norm] {
 			return impactFallback(fmt.Sprintf("last failed unit %q no longer exists", raw))
 		}
-		upsertPythonUnit(selected, norm, "last_failed", false, false)
+		upsertPythonUnit(selected, norm, "last_failed")
 	}
 
 	if input.AutoMode && hasProdChange {
@@ -288,6 +254,20 @@ func SelectPythonImpact(input PythonImpactInput) ImpactDecision {
 
 	if len(selected) == 0 {
 		return impactFallback("no testable python files affected")
+	}
+
+	for id, u := range selected {
+		pol := EvaluatePythonUnitCachePolicy(PythonUnitCachePolicyInput{
+			UnitID:          id,
+			OldGraph:        input.OldGraph,
+			NewGraph:        input.NewGraph,
+			Triggers:        input.Triggers,
+			AlwaysRun:       input.AlwaysRun,
+			LastFailedUnits: input.LastFailedUnits,
+			AutoMode:        input.AutoMode,
+		})
+		u.Cacheable = pol.Cacheable
+		u.TreeBoundCache = pol.TreeBoundCache
 	}
 
 	maxRatio := input.MaxAffectedRatio

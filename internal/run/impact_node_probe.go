@@ -163,7 +163,7 @@ func parseNodeListOutput(root string, raw []byte) ([]string, bool) {
 	return out, true
 }
 
-func runVitestNodeListProbe(ctx context.Context, root, gitDir, nodeExe, vitestNodeEntry string, changedFiles, baseEnv []string, deadline time.Time) ([]string, bool, string, bool) {
+func runVitestNodeListProbe(ctx context.Context, root, tempDir, nodeExe, vitestNodeEntry string, changedFiles, baseEnv []string, deadline time.Time) ([]string, bool, string, bool) {
 	if ctx.Err() != nil {
 		return nil, false, "canceled", true
 	}
@@ -177,7 +177,7 @@ func runVitestNodeListProbe(ctx context.Context, root, gitDir, nodeExe, vitestNo
 	if len(changedJSON) > maxNodeArgvBytes {
 		return nil, false, "impact probe changed-file payload exceeds 16 KiB limit", false
 	}
-	tmpFile, err := os.CreateTemp(gitDir, vitestListTempPattern)
+	tmpFile, err := os.CreateTemp(tempDir, vitestListTempPattern)
 	if err != nil {
 		return nil, false, "cannot create ephemeral vitest list file", false
 	}
@@ -224,7 +224,7 @@ func runVitestNodeListProbe(ctx context.Context, root, gitDir, nodeExe, vitestNo
 	return files, true, "", false
 }
 
-func runNodeListProbe(ctx context.Context, root, gitDir string, runner []string, adapter string, changedFiles, baseEnv []string, deadline time.Time) ([]string, bool, string, bool) {
+func runNodeListProbe(ctx context.Context, root, tempDir string, runner []string, adapter string, changedFiles, baseEnv []string, deadline time.Time) ([]string, bool, string, bool) {
 	if ctx.Err() != nil {
 		return nil, false, "canceled", true
 	}
@@ -233,7 +233,7 @@ func runNodeListProbe(ctx context.Context, root, gitDir string, runner []string,
 		if !ok {
 			return nil, false, reason, false
 		}
-		return runVitestNodeListProbe(ctx, root, gitDir, nodeExe, vitestNodeEntry, changedFiles, baseEnv, deadline)
+		return runVitestNodeListProbe(ctx, root, tempDir, nodeExe, vitestNodeEntry, changedFiles, baseEnv, deadline)
 	}
 	argv := append([]string(nil), runner...)
 	argv = append(argv, "--listTests", "--json")

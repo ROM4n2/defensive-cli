@@ -140,19 +140,19 @@ func evaluateImpactInspect(explicitCwd string) (inspectImpactJSONPayload, Inspec
 	baseline, hasBaseline := storage.LoadImpactBaseline(baselinePath)
 	corruptBaseline := !hasBaseline && isExistingRegularFile(baselinePath)
 
-	unsupportedNonGo := "inspect --impact currently supports Go repositories only; Python/Node adapters are not yet supported"
 	switch cfg.Impact.Adapter {
-	case "pytest", "vitest", "jest":
-		report.Adapter = cfg.Impact.Adapter
-		report.FallbackReason = unsupportedNonGo
-		return report, InspectResult{}, true
+	case "pytest":
+		return evaluatePythonImpactInspect(root, gitDir, cfg, report, baseline, hasBaseline, corruptBaseline), InspectResult{}, true
+	case "vitest", "jest":
+		return evaluateNodeImpactInspect(root, gitDir, cfg.Impact.Adapter, cfg, report, baseline, hasBaseline, corruptBaseline), InspectResult{}, true
 	}
-	if hasBaseline && baseline.Adapter != "" && baseline.Adapter != "go" {
-		report.Adapter = baseline.Adapter
-		report.BaselineSource = "impact_baseline"
-		report.BaselineTree = shortImpactHash(baseline.Tree)
-		report.FallbackReason = unsupportedNonGo
-		return report, InspectResult{}, true
+	if hasBaseline && cfg.Impact.Adapter != "go" {
+		switch baseline.Adapter {
+		case "pytest":
+			return evaluatePythonImpactInspect(root, gitDir, cfg, report, baseline, hasBaseline, corruptBaseline), InspectResult{}, true
+		case "vitest", "jest":
+			return evaluateNodeImpactInspect(root, gitDir, baseline.Adapter, cfg, report, baseline, hasBaseline, corruptBaseline), InspectResult{}, true
+		}
 	}
 	if admission.Verdict == testplan.AdmissionBlockMixedOrNested {
 		report.FallbackReason = "mixed, unknown or nested project; graph probe skipped"
@@ -164,18 +164,14 @@ func evaluateImpactInspect(explicitCwd string) (inspectImpactJSONPayload, Inspec
 			return report, InspectResult{}, true
 		}
 		if engineName == "pytest" {
-			report.Adapter = "pytest"
-			report.FallbackReason = unsupportedNonGo
-			return report, InspectResult{}, true
+			return evaluatePythonImpactInspect(root, gitDir, cfg, report, baseline, hasBaseline, corruptBaseline), InspectResult{}, true
 		}
 		if engineName != "go" {
 			info := config.DetectNodeRunner(root)
 			if info.Runner == "vitest" || info.Runner == "jest" {
-				report.Adapter = info.Runner
-				report.FallbackReason = unsupportedNonGo
-			} else {
-				report.FallbackReason = "mixed or unknown project; graph probe skipped"
+				return evaluateNodeImpactInspect(root, gitDir, info.Runner, cfg, report, baseline, hasBaseline, corruptBaseline), InspectResult{}, true
 			}
+			report.FallbackReason = "mixed or unknown project; graph probe skipped"
 			return report, InspectResult{}, true
 		}
 	}

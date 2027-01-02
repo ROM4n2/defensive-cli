@@ -155,6 +155,9 @@ func fakePytestImpactMain() bool {
 		fmt.Println("1 failed")
 		os.Exit(1)
 	}
+	if mode == "dirty" {
+		_ = os.WriteFile("midrun-dirty.txt", []byte("dirty\n"), 0o644)
+	}
 	if len(targets) == 0 {
 		targets = []string{"tests/sub/test_math.py", "tests/test_text.py", "tests/test_a.py", "tests/test_b.py"}
 	}
