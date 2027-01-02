@@ -97,10 +97,10 @@ Measured on `main` (2027-01-02, after the Wave 1 hotspot splits on top of `run.g
 | `internal/cli/cli.go` | 193 | **SPLIT DONE (2027-01-02)** — `check_cmd.go` (231), `handoff_cmd.go` (126), `install_cmd.go` (84); `var version` stays in `cli.go`. |
 | `internal/audit/structure/analyze.go` | 288 | **SPLIT DONE (2027-01-02)** — `checks.go` (210) and `tolerance.go` (105). |
 | `internal/run/resume.go` | 293 | **SPLIT DONE (2027-01-02)** — shard types/discovery/output combining live in `resume_shards.go` (275). |
-| `internal/run/impact_run.go` | 286 | **SPLIT DONE (2027-01-02)** — `runFullWithImpactBaseline` and Go impact execution/settlement live in `impact_go_exec.go` (294, reusing `execution.go` helpers). |
+| `internal/run/impact_run.go` | 305 | **SPLIT DONE (2027-01-02)** — `runFullWithImpactBaseline` and Go impact execution/settlement live in `impact_go_exec.go` (294, reusing `execution.go` helpers); `go.work` workspace validation/probing live in `impact_gowork.go` (299) and `impact_gowork_probe.go` (265). |
 | `internal/run/impact_python.go` | 473 | **WATCH** — do not append new features here; place targeted proof logic in sibling `targeted_proof_python.go`. |
-| `internal/run/run.go` | 470 | **SPLIT DONE (2027-01-01)** — `invocation`, `executeInvocations`, `timeoutBlocked`, `combineResults`, `aggregateResults` live in `run/execution.go` (159 LOC, with the shared `renderModuleOutputs`/`moduleLabel` aggregation helpers); scoped orchestration stays in `run/scope.go`; keep contract types + `Run()` orchestration here and do not regrow past 500. |
-| `internal/config/config.go` | 465 | **WATCH** — Keep `[tests.scopes]` schema decoding in `config/scopes.go`. |
+| `internal/run/run.go` | 482 | **SPLIT DONE (2027-01-01)** — `invocation`, `executeInvocations`, `timeoutBlocked`, `combineResults`, `aggregateResults` live in `run/execution.go` (159 LOC, with the shared `renderModuleOutputs`/`moduleLabel` aggregation helpers); scoped orchestration stays in `run/scope.go`; targeted Go/Python proof write-through lives in `targeted_proof.go` / `targeted_proof_python.go`; keep contract types + `Run()` orchestration here and do not regrow past 500. |
+| `internal/config/config.go` | 466 | **WATCH** — Keep `[tests.scopes]` schema decoding in `config/scopes.go` and `go.work` detection in `config/gowork.go` (209). |
 | `internal/audit/hygiene/hygiene.go` | 399 | Resolved by #78/#79 — rule evaluation, config/ratchet parsing (`config.go`) and patterns (`patterns.go`) are separate files. |
 | `internal/check/audit.go` | 393 | Resolved by #78/#79 — `pre-push` in `check/push.go`, CI step scheduling in `check/ci_runner.go`, plus `structure.go` and `hygiene_audit.go`. |
 
