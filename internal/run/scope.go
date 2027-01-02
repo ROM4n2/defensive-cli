@@ -51,15 +51,12 @@ func runScoped(ctx context.Context, options Options, root string, cfg config.Con
 		return Result{}, false, ""
 	}
 	if options.scopeRecovery {
-		options.stats.setFallback("previous ordinary attempt failed or was interrupted; full verification required before scoped selection")
 		return Result{}, false, "previous ordinary attempt failed or was interrupted; full verification required before scoped selection"
 	}
 	if options.Fresh {
-		options.stats.setFallback("fresh run bypasses scoped selection")
 		return Result{}, false, "fresh run bypasses scoped selection"
 	}
 	if reuse.DisabledByCI(os.Environ()) {
-		options.stats.setFallback("CI environment disables scoped selection")
 		return Result{}, false, "CI environment disables scoped selection"
 	}
 	gitDir, ok := options.resolvedGitDir(root)
@@ -67,12 +64,10 @@ func runScoped(ctx context.Context, options Options, root string, cfg config.Con
 		return Result{}, false, "cannot resolve the git directory for the scoped baseline"
 	}
 	if storage.ScopeBaselineInvalidated(gitDir) {
-		options.stats.setFallback("previous ordinary attempt failed or was interrupted; full verification required before scoped selection")
 		return Result{}, false, "previous ordinary attempt failed or was interrupted; full verification required before scoped selection"
 	}
 	previous := storage.Load(storage.StatePath(gitDir))
 	if reason := scopeBaselineReason(previous); reason != "" {
-		options.stats.setFallback(reason)
 		return Result{}, false, reason
 	}
 	var paths []string
@@ -101,7 +96,6 @@ func runScoped(ctx context.Context, options Options, root string, cfg config.Con
 		if reason == "" {
 			reason = "scoped selection is inactive"
 		}
-		options.stats.setFallback(reason)
 		return Result{}, false, reason
 	}
 	if decision.NoTestsAllowed || len(decision.Required) == 0 {

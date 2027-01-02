@@ -336,7 +336,12 @@ func Run(options Options) (out Result) {
 		return result
 	}
 	if scopedFallback != "" {
-		defer func() { out.Notice = scopedFallback }()
+		defer func() {
+			out.Notice = scopedFallback
+			if out.Kind != KindReused {
+				stats.setFallback(scopedFallback)
+			}
+		}()
 	}
 	invocationName := runInvocationName(options, plan.Label)
 

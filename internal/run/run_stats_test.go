@@ -180,3 +180,141 @@ func TestRunWithCanceledContextRecordsStats(t *testing.T) {
 		t.Fatalf("expected canceled=1 timed_out=1, got status=%v rec=%+v", status2, rec2)
 	}
 }
+
+func TestScopedFallbackDoesNotPolluteImpactOrReuseStats(t *testing.T) {
+	clearImpactTestCIEnv(t)
+
+	t.Run("scopes_and_impact_reuse_and_impact_exec", func(t *testing.T) {
+		repo := initStrictEnvGoRepo(t, `
+[tests]
+command = ["go", "test", "./..."]
+
+[[tests.scopes.rules]]
+name = "pkg-a-tests"
+paths = ["pkg/a/*_test.go"]
+command = ["go", "test", "-count=1", "./pkg/a"]
+
+[tests.impact]
+enabled = true
+
+[tests.cache]
+max_full_entries = 8
+strict_env = true
+`)
+		statsPath := storage.RunStatsPath(filepath.Join(repo, ".git"))
+
+		r1 := Run(Options{ExplicitCwd: repo, Version: "5.7.0"})
+		if r1.ExitCode != 0 {
+			t.Fatalf("run 1 failed: %+v", r1)
+		}
+
+		// Same tree: runScoped returns "no changed paths", runAdmittedImpact hits full_reused.
+		r2 := Run(Options{ExplicitCwd: repo, Version: "5.7.0"})
+		if r2.ExitCode != 0 || r2.Kind != KindReused {
+			t.Fatalf("run 2 expected KindReused exit 0, got %+v", r2)
+		}
+		rec2, status2 := storage.LoadRunStatsStatus(statsPath)
+		if status2 != storage.RunStatsOK || rec2.FullReused != 1 {
+			t.Fatalf("run 2 unexpected stats: status=%v rec=%+v", status2, rec2)
+		}
+		last2 := rec2.Recent[len(rec2.Recent)-1]
+		if last2.Strategy != storage.RunStrategyFullReused || last2.FallbackCategory != "" || rec2.FallbackCounts[storage.FallbackOther] != 0 {
+			t.Fatalf("run 2 leaked fallback into full_reused: last=%+v counts=%+v", last2, rec2.FallbackCounts)
+		}
+
+		// Production edit: runScoped returns "unmatched changed path: pkg/a/a.go", runAdmittedImpact runs impact:1/2.
+		if err := os.WriteFile(filepath.Join(repo, "pkg/a/a.go"), []byte("package a\n// change\nfunc Val() int { return 1 }\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		r3 := Run(Options{ExplicitCwd: repo, Version: "5.7.0"})
+		if r3.ExitCode != 0 || !strings.HasPrefix(r3.Scope, "impact:") {
+			t.Fatalf("run 3 expected impact run exit 0, got %+v", r3)
+		}
+		rec3, status3 := storage.LoadRunStatsStatus(statsPath)
+		if status3 != storage.RunStatsOK {
+			t.Fatalf("run 3 unexpected stats status=%v rec=%+v", status3, rec3)
+		}
+		last3 := rec3.Recent[len(rec3.Recent)-1]
+		if last3.Strategy != storage.RunStrategyImpactExecuted || last3.FallbackCategory != "" || rec3.FallbackCounts[storage.FallbackUnownedFile] != 0 {
+			t.Fatalf("run 3 leaked fallback into impact_executed: last=%+v counts=%+v", last3, rec3.FallbackCounts)
+		}
+	})
+
+	t.Run("scopes_only_true_fallback_still_recorded", func(t *testing.T) {
+		repo := initStrictEnvGoRepo(t, `
+[tests]
+command = ["go", "test", "./..."]
+
+[[tests.scopes.rules]]
+name = "pkg-a-tests"
+paths = ["pkg/a/*_test.go"]
+command = ["go", "test", "-count=1", "./pkg/a"]
+
+[tests.impact]
+enabled = false
+`)
+		statsPath := storage.RunStatsPath(filepath.Join(repo, ".git"))
+
+		r1 := Run(Options{ExplicitCwd: repo, Version: "5.7.0"})
+		if r1.ExitCode != 0 {
+			t.Fatalf("run 1 failed: %+v", r1)
+		}
+		rec1, status1 := storage.LoadRunStatsStatus(statsPath)
+		if status1 != storage.RunStatsOK {
+			t.Fatalf("run 1 unexpected stats status=%v rec=%+v", status1, rec1)
+		}
+		if last1 := rec1.Recent[len(rec1.Recent)-1]; last1.FallbackCategory != storage.FallbackMissingBaseline {
+			t.Fatalf("run 1 expected missing_baseline fallback, got %+v", last1)
+		}
+
+		if err := os.WriteFile(filepath.Join(repo, "pkg/a/a.go"), []byte("package a\n// change\nfunc Val() int { return 1 }\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		r2 := Run(Options{ExplicitCwd: repo, Version: "5.7.0"})
+		if r2.ExitCode != 0 || r2.Scope != "all" || !strings.Contains(r2.Notice, "unmatched changed path") {
+			t.Fatalf("run 2 expected full fallback with notice, got %+v", r2)
+		}
+		rec2, status2 := storage.LoadRunStatsStatus(statsPath)
+		if status2 != storage.RunStatsOK {
+			t.Fatalf("run 2 unexpected stats status=%v rec=%+v", status2, rec2)
+		}
+		last2 := rec2.Recent[len(rec2.Recent)-1]
+		if last2.Strategy != storage.RunStrategyFullExecuted || last2.FallbackCategory != storage.FallbackUnownedFile || rec2.FallbackCounts[storage.FallbackUnownedFile] != 1 {
+			t.Fatalf("run 2 expected unowned_file fallback, got last=%+v counts=%+v", last2, rec2.FallbackCounts)
+		}
+	})
+
+	t.Run("scopes_and_reuse_full_reused_clears_fallback", func(t *testing.T) {
+		repo := initStrictEnvGoRepo(t, `
+[tests]
+command = ["go", "test", "./..."]
+reuse_full = true
+
+[[tests.scopes.rules]]
+name = "pkg-a-tests"
+paths = ["pkg/a/*_test.go"]
+command = ["go", "test", "-count=1", "./pkg/a"]
+
+[tests.impact]
+enabled = false
+`)
+		statsPath := storage.RunStatsPath(filepath.Join(repo, ".git"))
+
+		r1 := Run(Options{ExplicitCwd: repo, Version: "5.7.0"})
+		if r1.ExitCode != 0 {
+			t.Fatalf("run 1 failed: %+v", r1)
+		}
+		r2 := Run(Options{ExplicitCwd: repo, Version: "5.7.0"})
+		if r2.ExitCode != 0 || r2.Kind != KindReused {
+			t.Fatalf("run 2 expected KindReused exit 0, got %+v", r2)
+		}
+		rec2, status2 := storage.LoadRunStatsStatus(statsPath)
+		if status2 != storage.RunStatsOK || rec2.FullReused != 1 {
+			t.Fatalf("run 2 unexpected stats: status=%v rec=%+v", status2, rec2)
+		}
+		last2 := rec2.Recent[len(rec2.Recent)-1]
+		if last2.Strategy != storage.RunStrategyFullReused || last2.FallbackCategory != "" || rec2.FallbackCounts[storage.FallbackOther] != 0 {
+			t.Fatalf("run 2 leaked fallback into full_reused: last=%+v counts=%+v", last2, rec2.FallbackCounts)
+		}
+	})
+}
