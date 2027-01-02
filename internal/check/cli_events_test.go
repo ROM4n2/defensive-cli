@@ -117,6 +117,17 @@ func TestCheckConfigUnknownKeyEmitsEvent(t *testing.T) {
 	}
 }
 
+func nonSlowCheckEvents(events []storage.CLIEvent) []storage.CLIEvent {
+	filtered := make([]storage.CLIEvent, 0, len(events))
+	for _, ev := range events {
+		if ev.Kind == storage.CLIEventSlowCheck {
+			continue
+		}
+		filtered = append(filtered, ev)
+	}
+	return filtered
+}
+
 func TestCheckStopLegacyReceiptEmitsDegradedEvent(t *testing.T) {
 	repo := t.TempDir()
 	runGit := func(args ...string) {
@@ -147,12 +158,42 @@ func TestCheckStopLegacyReceiptEmitsDegradedEvent(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	eventsPath := storage.CLIEventsPath(gitDir)
 	res := Stop(Options{ExplicitCwd: repo, Version: "5.2.1-dev"})
 	if res.ExitCode != 0 || !res.Allowed || res.Status != StatusPass {
 		t.Fatalf("legacy valid receipt must still pass Stop, got %+v", res)
 	}
-	events := storage.LoadCLIEvents(storage.CLIEventsPath(gitDir))
-	if len(events) != 1 || events[0].Kind != storage.CLIEventReceiptDegraded || events[0].Severity != storage.CLIEventSeverityWarn {
-		t.Fatalf("expected receipt_degraded warn event, got %+v", events)
+	events := storage.LoadCLIEvents(eventsPath)
+	nonSlow := nonSlowCheckEvents(events)
+	if len(nonSlow) != 1 || nonSlow[0].Kind != storage.CLIEventReceiptDegraded || nonSlow[0].Severity != storage.CLIEventSeverityWarn {
+		t.Fatalf("expected receipt_degraded warn event, got nonSlow=%+v raw=%+v", nonSlow, events)
+	}
+
+	// Simulate high-load slow_check co-emission deterministically.
+	if err := os.Remove(eventsPath); err != nil {
+		t.Fatal(err)
+	}
+	prev := slowCheckThreshold
+	slowCheckThreshold = -1
+	defer func() { slowCheckThreshold = prev }()
+
+	res = Stop(Options{ExplicitCwd: repo, Version: "5.2.1-dev"})
+	if res.ExitCode != 0 || !res.Allowed || res.Status != StatusPass {
+		t.Fatalf("legacy valid receipt must still pass Stop with slow_check, got %+v", res)
+	}
+	events = storage.LoadCLIEvents(eventsPath)
+	seenSlow := false
+	for _, ev := range events {
+		if ev.Kind == storage.CLIEventSlowCheck {
+			seenSlow = true
+			break
+		}
+	}
+	if !seenSlow {
+		t.Fatalf("expected co-emitted slow_check event, got %+v", events)
+	}
+	nonSlow = nonSlowCheckEvents(events)
+	if len(nonSlow) != 1 || nonSlow[0].Kind != storage.CLIEventReceiptDegraded || nonSlow[0].Severity != storage.CLIEventSeverityWarn {
+		t.Fatalf("expected receipt_degraded warn event alongside slow_check, got nonSlow=%+v raw=%+v", nonSlow, events)
 	}
 }

@@ -57,16 +57,49 @@ func TestDiagnoseOverlayHook(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(gitDir, "dfs-hooks", "pre-commit"), []byte(body), 0o755); err != nil {
 			t.Fatal(err)
 		}
+		eventsPath := storage.CLIEventsPath(gitDir)
 		res := PreCommit(Options{ExplicitCwd: repo, Version: "5.2.1-dev"})
 		if res.ExitCode != 0 {
 			t.Fatalf("PreCommit should not block on hook anomaly, got exit=%d events=%+v", res.ExitCode, res.Events)
 		}
-		events := storage.LoadCLIEvents(storage.CLIEventsPath(gitDir))
-		if len(events) != 1 || events[0].Kind != storage.CLIEventHookUpstreamAnomaly || events[0].Severity != storage.CLIEventSeverityWarn {
-			t.Fatalf("unexpected events: %+v", events)
+		events := storage.LoadCLIEvents(eventsPath)
+		nonSlow := nonSlowCheckEvents(events)
+		if len(nonSlow) != 1 || nonSlow[0].Kind != storage.CLIEventHookUpstreamAnomaly || nonSlow[0].Severity != storage.CLIEventSeverityWarn {
+			t.Fatalf("unexpected events: nonSlow=%+v raw=%+v", nonSlow, events)
 		}
-		if !strings.Contains(events[0].Detail, "another worktree") {
-			t.Fatalf("unexpected detail: %q", events[0].Detail)
+		if !strings.Contains(nonSlow[0].Detail, "another worktree") {
+			t.Fatalf("unexpected detail: %q", nonSlow[0].Detail)
+		}
+
+		// Simulate high-load slow_check co-emission deterministically.
+		if err := os.Remove(eventsPath); err != nil {
+			t.Fatal(err)
+		}
+		prev := slowCheckThreshold
+		slowCheckThreshold = -1
+		defer func() { slowCheckThreshold = prev }()
+
+		res = PreCommit(Options{ExplicitCwd: repo, Version: "5.2.1-dev"})
+		if res.ExitCode != 0 {
+			t.Fatalf("PreCommit should not block on hook anomaly with slow_check, got exit=%d events=%+v", res.ExitCode, res.Events)
+		}
+		events = storage.LoadCLIEvents(eventsPath)
+		seenSlow := false
+		for _, ev := range events {
+			if ev.Kind == storage.CLIEventSlowCheck {
+				seenSlow = true
+				break
+			}
+		}
+		if !seenSlow {
+			t.Fatalf("expected co-emitted slow_check event, got %+v", events)
+		}
+		nonSlow = nonSlowCheckEvents(events)
+		if len(nonSlow) != 1 || nonSlow[0].Kind != storage.CLIEventHookUpstreamAnomaly || nonSlow[0].Severity != storage.CLIEventSeverityWarn {
+			t.Fatalf("unexpected events alongside slow_check: nonSlow=%+v raw=%+v", nonSlow, events)
+		}
+		if !strings.Contains(nonSlow[0].Detail, "another worktree") {
+			t.Fatalf("unexpected detail alongside slow_check: %q", nonSlow[0].Detail)
 		}
 	})
 
