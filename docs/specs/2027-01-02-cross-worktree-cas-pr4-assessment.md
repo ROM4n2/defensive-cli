@@ -1,6 +1,6 @@
 # Assessment Report: 跨工作树 Go 不可变 CAS 与环境漂移实证评估 (ADR-0008 PR-4)
 
-> **状态**：已完成只读诊断与临时双工作树实证评估（2027-01-02），未修改 `.go` 代码、`.dfs.toml`、`go.mod`、`go.sum` 或 CI；所有 `%TEMP%` 临时仓、工作树与二进制已在记录测量后彻底删除。
+> **状态**：已完成只读诊断与临时双工作树实证评估（2027-01-02）；同日（`v5.7.0 @ c2d1486`+）用户已批准在 `.dfs.toml` 试点 `[tests.cache].strict_env = true` 以采集真实跨会话漂移数据（不改 `.go` 代码、`go.mod`、`go.sum` 或 CI）。PR-5（`<git-common-dir>/dfs-cas/v1/`）实施仍维持 **`HOLD`**，直至试点采集满足 §4 复评门槛。此前所有 `%TEMP%` 临时仓、工作树与二进制已在记录测量后彻底删除。
 > **评估基线**：`main @ be786b9`（`v5.6.0 @ f84aab6` + `#155`），`dfs-cli 5.6.0`，Windows amd64（`go.mod` `go 1.26.0`）。
 > **隐私声明**：本文仅记录聚合统计、哈希相等性、非敏感环境变量**键名**（不含值）与 7 类固定公开分类，不含个人主机路径、CSRF Token、密钥或原始环境值。
 
@@ -138,3 +138,35 @@
 4. **顺带可独立评估的小改进**（非 PR-5 阻塞项）：
    - `internal/reuse/env_category.go` 增补 `CHROME_DEVTOOLS_MCP_`（归入 `agent_harness`）与 `GIT_EDITOR`（归入 `shell_terminal`），提升分类诊断准确性；
    - 审视 `internal/reuse/env_fingerprint.go` 中 `MandatoryEnvKey` 的宽前缀 `GO*`（避免将 `GoLand` 等无关 IDE 变量视为强制工具链键）。
+
+## 5. 试点启动与跨会话漂移采集方案（v5.7.0+）
+
+### 5.1 试点前基线快照（`v5.7.0 @ c2d1486`，`full` 策略）
+
+- `dfs-cli inspect --stats --json`（累计 `9` 次）：`9/9 full_executed`（`passed: 7`、`blocked: 2`、`canceled: 0`、`timed_out: 0`），`rates.reuse: 0`、`rates.impact: 0`、`rates.unit_reuse: null`，回退分布 `env_changed: 6`（`66.7%`）、`fresh_flag: 3`（`33.3%`）。
+- 试点前实时 `dfs-cli inspect --impact --json`（同树 `be0bad38f9`，`changed_files_count: 0`，`total_testable: 24`）：因 `ANTIGRAVITY_SOURCE_METADATA`、`__MISE_SESSION` 2 个会话键变化触发 `decision: "fallback"`（`categories: agent_harness, other`，`removed_env_keys_count: 0`）。
+
+### 5.2 试点配置变更
+
+- 在 `.dfs.toml` 的 `[tests.cache]` 下启用 `strict_env = true`（保留 `max_full_entries = 8`），不修改 `.go` 代码、`go.mod`/`go.sum`、`[tests.scopes]`、`[tests.impact]` 或 CI 配置。
+- 首次运行预期因策略域从 `full` 切换至 `strict` 触发一次性 `policy_changed` 全量基线重建；此后未声明的 `agent_harness`、`shell_terminal`、Windows 隐藏驱动器条目与 `other` 变量将同时从缓存指纹与测试子进程环境中剥离（保留 `PATH`/`PATHEXT`、最小 OS 运行时键及强制工具链/CI/locale 键，`--acceptance` 保持完整环境）。
+
+### 5.3 跨会话漂移与复用采集规程（零隐私泄露）
+
+- 后续每次跨会话或跨 linked worktree 运行自然累积到 `<git-dir>/dfs-run-stats.json`（上限 `<= 64 KiB`）。
+- 使用只读命令定期复盘（不落盘原始键名、值或主机路径）：
+  - `dfs-cli inspect --stats --json`：追踪 `reuse`/`impact`/`unit_reuse` 命中率与 `fallbacks` 分类分布；
+  - `dfs-cli inspect --impact --json`：核查实时会话漂移键名与分类（仅实时 stdout，不持久化）；
+  - `dfs-cli inspect --events`：观察策略切换、`env_changed` 及异常/停滞事件。
+- 重点观测项：
+  1. 启用 `strict_env = true` 后，非 `PATH` 会话漂移（如 `ANTIGRAVITY_*`、`__MISE_*`、`CHROME_DEVTOOLS_MCP_*`、`GIT_EDITOR`、`PSModulePath`）是否清零；
+  2. 日常会话与终端之间 `PATH`/`PATHEXT` 是否仍引发 `toolchain` 类 `env_changed`；
+  3. 并行 linked worktree 间是否出现真实的 `(tree, fingerprint)` 或 `(baseline_tree, fingerprint, unit_hash)` 重复执行。
+
+### 5.4 PR-5 复评放行门槛（沿用 §4）
+
+- 在启用 `strict_env = true` 后积累 **`>= 20–30` 次**有效跨会话 / 跨工作树运行记录，且同时满足：
+  - `env_changed` 回退率 **`< 20%`**；
+  - 本地复用 + 影响选测率（`full_reused + impact_*`）**`>= 30%`**；
+  - 证实 sibling linked worktree 间存在真实的树/单元重叠重复执行。
+- 达标后再启动 PR-5（`<git-common-dir>/dfs-cas/v1/`）最小契约设计与实现；在此之前保持 **`HOLD`**。
