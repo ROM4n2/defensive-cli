@@ -18,7 +18,24 @@ type GoImpactPackage struct {
 	Error                                        any
 	DepsErrors                                   []any
 }
-type GoImpactModule struct{ Main bool }
+type GoImpactModule struct {
+	Main bool
+	Dir  string
+}
+
+func effectiveGoModuleDir(resolvedRoot string, pkg GoImpactPackage) string {
+	if pkg.Module != nil && pkg.Module.Dir != "" {
+		rel, err := filepath.Rel(resolvedRoot, resolve(pkg.Module.Dir))
+		if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			slash := filepath.ToSlash(rel)
+			if slash == "." {
+				return ""
+			}
+			return slash
+		}
+	}
+	return pkg.ModuleDir
+}
 
 // GoGraphNode is a normalized, repo-relative snapshot of one main-module Go package.
 type GoGraphNode struct {
@@ -101,6 +118,7 @@ func relEmbedFiles(local string, files []string) []string {
 // snapshot of main-module packages. Any package/deps error or overlapping file
 // ownership fails closed with an explicit reason.
 func BuildGoGraphSnapshot(root string, packages []GoImpactPackage) (GoGraphSnapshot, string, bool) {
+	resolvedRoot := resolve(root)
 	nodes := make(map[string]*GoGraphNode)
 	ensureNode := func(importPath string) *GoGraphNode {
 		node := nodes[importPath]
@@ -134,10 +152,11 @@ func BuildGoGraphSnapshot(root string, packages []GoImpactPackage) (GoGraphSnaps
 		if pkg.Module == nil || !pkg.Module.Main {
 			continue
 		}
-		local, err := filepath.Rel(root, pkg.Dir)
+		local, err := filepath.Rel(resolvedRoot, resolve(pkg.Dir))
 		if err != nil || local == ".." || strings.HasPrefix(local, ".."+string(filepath.Separator)) {
 			continue
 		}
+		modDir := effectiveGoModuleDir(resolvedRoot, pkg)
 		localSlash := normalizeChange(filepath.ToSlash(local))
 		rawName := graphPackage(pkg.ImportPath)
 		if rawName == "" {
@@ -184,12 +203,12 @@ func BuildGoGraphSnapshot(root string, packages []GoImpactPackage) (GoGraphSnaps
 			plainSeen[target] = true
 		}
 		node := ensureNode(target)
-		if node.Dir != "" && node.ModuleDir != pkg.ModuleDir {
+		if node.Dir != "" && node.ModuleDir != modDir {
 			return GoGraphSnapshot{}, fmt.Sprintf("duplicate import path across modules: %s", target), false
 		}
 		if node.Dir == "" {
 			node.Dir = localSlash
-			node.ModuleDir = pkg.ModuleDir
+			node.ModuleDir = modDir
 		}
 		if len(pkg.TestGoFiles) > 0 || len(pkg.XTestGoFiles) > 0 {
 			node.HasTests = true
@@ -277,18 +296,19 @@ func BuildGoGraphSnapshot(root string, packages []GoImpactPackage) (GoGraphSnaps
 			continue
 		}
 		pkg := variantPkgs[rawName]
-		local, err := filepath.Rel(root, pkg.Dir)
+		local, err := filepath.Rel(resolvedRoot, resolve(pkg.Dir))
 		if err != nil || local == ".." || strings.HasPrefix(local, ".."+string(filepath.Separator)) {
 			continue
 		}
 		localSlash := normalizeChange(filepath.ToSlash(local))
+		modDir := effectiveGoModuleDir(resolvedRoot, pkg)
 		node := ensureNode(rawName)
-		if node.Dir != "" && node.ModuleDir != pkg.ModuleDir {
+		if node.Dir != "" && node.ModuleDir != modDir {
 			return GoGraphSnapshot{}, fmt.Sprintf("duplicate import path across modules: %s", rawName), false
 		}
 		if node.Dir == "" {
 			node.Dir = localSlash
-			node.ModuleDir = pkg.ModuleDir
+			node.ModuleDir = modDir
 		}
 		codeFiles := append(relFiles(localSlash, pkg.GoFiles), relEmbedFiles(localSlash, pkg.EmbedFiles)...)
 		if reason, ok := registerFiles(rawName, codeFiles); !ok {

@@ -44,6 +44,7 @@ var SkipMarkers = []string{
 
 var rootMarkerNames = []string{
 	"go.mod",
+	"go.work",
 	"package.json",
 	"pyproject.toml",
 	"setup.py",
@@ -423,7 +424,7 @@ func asBool(table map[string]any, key, fullKey string) (bool, bool, error) {
 }
 
 func DetectTestCommand(root string) []string {
-	if isRegularFile(filepath.Join(root, "go.mod")) {
+	if isRegularFile(filepath.Join(root, "go.mod")) || HasValidGoWork(root) {
 		return []string{"go", "test", "./..."}
 	}
 	if isRegularFile(filepath.Join(root, "package.json")) {

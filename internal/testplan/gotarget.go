@@ -159,13 +159,20 @@ func WithGoDir(argv []string, moduleDir, root string) []string {
 	return result
 }
 
-// GoModuleDirs returns the root module followed by sorted nested modules.
+// GoModuleDirs returns the root module (when present) followed by sorted nested
+// modules. When go.mod is absent at root but a regular non-symlink go.work
+// exists, nested modules under root are still discovered.
 func GoModuleDirs(root string) []string {
 	rootResolved := resolve(root)
-	if !isRegularFile(filepath.Join(rootResolved, "go.mod")) {
+	hasRootMod := isRegularFile(filepath.Join(rootResolved, "go.mod"))
+	hasRootWork := isRegularNonSymlink(filepath.Join(rootResolved, "go.work"))
+	if !hasRootMod && !hasRootWork {
 		return nil
 	}
-	modules := []string{rootResolved}
+	modules := make([]string, 0)
+	if hasRootMod {
+		modules = append(modules, rootResolved)
+	}
 	nested := make([]string, 0)
 	_ = filepath.WalkDir(rootResolved, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
@@ -190,6 +197,11 @@ func GoModuleDirs(root string) []string {
 		return relPosix(rootResolved, nested[i]) < relPosix(rootResolved, nested[j])
 	})
 	return append(modules, nested...)
+}
+
+func isRegularNonSymlink(path string) bool {
+	info, err := os.Lstat(path)
+	return err == nil && info.Mode()&os.ModeSymlink == 0 && info.Mode().IsRegular()
 }
 
 var goModuleIgnoreDirs = map[string]struct{}{

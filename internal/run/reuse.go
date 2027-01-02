@@ -28,7 +28,7 @@ var goEnvKeys = []string{
 }
 
 func runWithLocalReuse(ctx context.Context, root string, cfg config.Config, plan testplan.Plan, initialTree string, timeout time.Duration, deadline time.Time, invocations []invocation, options Options) (Result, bool) {
-	hasGoMod := isRegularFile(root, "go.mod")
+	hasGoMod := hasGoProjectRoot(root)
 	if !reuse.GoReuseEligible(cfg.ReuseFull, cfg.Resume, engine.For(plan.Argv), plan.Argv, hasGoMod) {
 		return Result{}, false
 	}
@@ -319,6 +319,10 @@ func probeGoInputs(root string, invocations []invocation, end time.Time) ([]any,
 }
 
 func probeGoInputsWithSession(root string, invocations []invocation, end time.Time, session *git.WorktreeSnapshotSession) ([]any, bool) {
+	return probeGoInputsWithSessionAndWork(root, invocations, end, session, nil)
+}
+
+func probeGoInputsWithSessionAndWork(root string, invocations []invocation, end time.Time, session *git.WorktreeSnapshotSession, ws *validatedGoWork) ([]any, bool) {
 	if len(invocations) == 0 {
 		return nil, false
 	}
@@ -342,8 +346,32 @@ func probeGoInputsWithSession(root string, invocations []invocation, end time.Ti
 	if err != nil {
 		return nil, false
 	}
-	probes := make([]any, 0, len(invocations))
+	goWorkMode, _ := config.GoWorkEnvState(resolvedRoot)
+	if goWorkMode == config.GoWorkModeCustom {
+		return nil, false
+	}
+	wsActive := goWorkMode != config.GoWorkModeOff && config.HasValidGoWork(resolvedRoot)
+	var wsFingerprint any
 	names := map[string]bool{}
+	if wsActive {
+		if ws == nil {
+			var reason string
+			var canceled bool
+			ws, reason, canceled = validateGoWorkCtx(context.Background(), resolvedRoot, time.Until(end))
+			if canceled || reason != "" || ws == nil {
+				return nil, false
+			}
+		}
+		var wsVisible []string
+		wsFingerprint, wsVisible, ok = goWorkFingerprintData(ws, goWorkMode)
+		if !ok {
+			return nil, false
+		}
+		for _, name := range wsVisible {
+			names[name] = true
+		}
+	}
+	probes := make([]any, 0, len(invocations))
 	for _, inv := range invocations {
 		directory := resolvedRoot
 		if inv.Label != "" {
@@ -363,7 +391,14 @@ func probeGoInputsWithSession(root string, invocations []invocation, end time.Ti
 			return nil, false
 		}
 		gowork, ok := envProbe["GOWORK"].(string)
-		if !ok || (gowork != "" && gowork != "off") {
+		if !ok {
+			return nil, false
+		}
+		if wsActive {
+			if !config.SameResolvedPath(gowork, filepath.Join(resolvedRoot, "go.work")) {
+				return nil, false
+			}
+		} else if gowork != "" && !strings.EqualFold(gowork, "off") {
 			return nil, false
 		}
 		gotooldir, ok := envProbe["GOTOOLDIR"].(string)
@@ -415,6 +450,9 @@ func probeGoInputsWithSession(root string, invocations []invocation, end time.Ti
 		}
 	} else if !git.VisibleFiles(resolvedRoot, visibleNames) {
 		return nil, false
+	}
+	if wsActive {
+		return []any{executableIdentity, probes, wsFingerprint}, true
 	}
 	return []any{executableIdentity, probes}, true
 }

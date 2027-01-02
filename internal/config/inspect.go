@@ -57,6 +57,11 @@ func InspectRoot(root string) (Inspection, error) {
 			hint.Note = "go.mod has no readable bounded module declaration"
 		}
 		result.Projects = append(result.Projects, hint)
+	} else if HasValidGoWork(root) {
+		hint := ProjectHint{Engine: "Go", Runner: "go test",
+			Capabilities: "go list -deps -test -json; native test/build cache",
+			Command:      DetectTestCommand(root)}
+		result.Projects = append(result.Projects, hint)
 	}
 	for _, name := range []string{"pyproject.toml", "pytest.ini", "setup.cfg", "setup.py", "tox.ini"} {
 		if markerPresent(dir, name) {

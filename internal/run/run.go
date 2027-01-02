@@ -279,20 +279,7 @@ func Run(options Options) (out Result) {
 			plan.Argv = filtered
 		}
 		if options.Target == nil && (len(cfg.FastCommand) == 0 || options.Filter != "") && engineName == "go" {
-			modules := testplan.GoModuleDirs(root)
-			if len(modules) > 1 {
-				invocations = make([]invocation, 0, len(modules))
-				for _, module := range modules {
-					label := ""
-					if rel, relErr := filepath.Rel(root, module); relErr == nil && rel != "." {
-						label = filepath.ToSlash(rel)
-					}
-					invocations = append(invocations, invocation{
-						Argv:  testplan.WithGoDir(plan.Argv, module, root),
-						Label: label,
-					})
-				}
-			}
+			invocations = goModuleInvocations(root, plan.Argv)
 		}
 	}
 	if len(invocations) == 0 {

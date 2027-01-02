@@ -34,7 +34,10 @@ func prepareTargetedGoProof(root, base, gitDir string, cfg config.Config, engine
 	if options.Target == nil || acceptance || options.Fresh || options.Filter != "" || plan.RecordReceipt {
 		return targetedGoProofPlan{}, invocations
 	}
-	if engineName != "go" || !isRegularFile(root, "go.mod") || !engine.IsGoTest(cfg.TestCommand) || !reuse.FullGoCommand(cfg.TestCommand) || len(cfg.FastCommand) > 0 {
+	if engineName != "go" || !hasGoProjectRoot(root) || !engine.IsGoTest(cfg.TestCommand) || !reuse.FullGoCommand(cfg.TestCommand) || len(cfg.FastCommand) > 0 {
+		return targetedGoProofPlan{}, invocations
+	}
+	if mode, _ := config.GoWorkEnvState(root); mode == config.GoWorkModeCustom {
 		return targetedGoProofPlan{}, invocations
 	}
 	if reuse.DisabledByCI(os.Environ()) || len(invocations) != 1 {

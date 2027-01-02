@@ -36,7 +36,7 @@ func runWithImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 	case "pytest":
 		return runPythonImpactAndCache(ctx, root, cfg, plan, initialTree, timeout, deadline, invocations, options)
 	case "go":
-		if !isRegularFile(root, "go.mod") || !engine.IsGoTest(plan.Argv) {
+		if !hasGoProjectRoot(root) || !engine.IsGoTest(plan.Argv) {
 			if cfg.Impact.Enabled {
 				if gitDir, ok := options.resolvedGitDir(root); ok {
 					return runFullWithImpactBaseline(ctx, root, gitDir, cfg, plan, initialTree, "", reuse.FingerprintParts{}, `configured adapter "go" requires go.mod and a go test command`, false, timeout, deadline, invocations, options), true
@@ -61,7 +61,7 @@ func runWithImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 			return runNodeImpactAndCache(ctx, root, cfg, plan, initialTree, timeout, deadline, invocations, options)
 		}
 	}
-	if !isRegularFile(root, "go.mod") || !engine.IsGoTest(plan.Argv) {
+	if !hasGoProjectRoot(root) || !engine.IsGoTest(plan.Argv) {
 		return Result{}, false
 	}
 	gitDir, ok := options.resolvedGitDir(root)
@@ -78,8 +78,27 @@ func runWithImpactAndCache(ctx context.Context, root string, cfg config.Config, 
 		return runFullWithImpactBaseline(ctx, root, gitDir, cfg, plan, initialTree, "", reuse.FingerprintParts{}, "custom go test flags require full run", false, timeout, deadline, fullFallbackInvocations(root, invocations, deadline), options), true
 	}
 	freshInvocations := uncachedImpactInvocations(invocations)
+	goWorkMode, customGoWorkReason := config.GoWorkEnvState(root)
+	if goWorkMode == config.GoWorkModeCustom {
+		return runFullWithImpactBaseline(ctx, root, gitDir, cfg, plan, initialTree, "", reuse.FingerprintParts{}, customGoWorkReason, false, timeout, deadline, fullFallbackInvocations(root, invocations, deadline), options), true
+	}
+	var validatedWS *validatedGoWork
+	if goWorkMode != config.GoWorkModeOff && config.HasValidGoWork(root) {
+		wsProbeStart := time.Now()
+		var wsReason string
+		var wsCanceled bool
+		validatedWS, wsReason, wsCanceled = validateGoWorkCtx(ctx, root, impactProbeTimeout)
+		options.stats.addProbe(wsProbeStart)
+		if wsCanceled {
+			options.stats.setOutcome(storage.RunOutcomeCanceled)
+			return blocked("run: canceled; no new receipt was issued.", "re-run `dfs-cli run` when ready."), true
+		}
+		if wsReason != "" {
+			return runFullWithImpactBaseline(ctx, root, gitDir, cfg, plan, initialTree, "", reuse.FingerprintParts{}, wsReason, false, timeout, deadline, fullFallbackInvocations(root, invocations, deadline), options), true
+		}
+	}
 	probeStart := time.Now()
-	fingerprint, fpParts, fpOK := impactFingerprintWithSession(root, cfg, freshInvocations, deadline, options.snapshot)
+	fingerprint, fpParts, fpOK := impactFingerprintWithGoWork(root, cfg, freshInvocations, deadline, options.snapshot, validatedWS)
 	options.stats.addProbe(probeStart)
 	if !fpOK {
 		if options.autoMode() && !cfg.Cache.Configured {

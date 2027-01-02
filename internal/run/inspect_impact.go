@@ -179,7 +179,7 @@ func evaluateImpactInspect(explicitCwd string) (inspectImpactJSONPayload, Inspec
 			return report, InspectResult{}, true
 		}
 	}
-	if !isRegularFile(root, "go.mod") || !engine.IsGoTest(cfg.TestCommand) {
+	if !hasGoProjectRoot(root) || !engine.IsGoTest(cfg.TestCommand) {
 		report.FallbackReason = "mixed or unknown project; graph probe skipped"
 		return report, InspectResult{}, true
 	}

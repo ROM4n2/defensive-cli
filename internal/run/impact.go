@@ -20,10 +20,10 @@ const impactProbeLimit = 8 * 1024 * 1024
 
 func goModuleInvocations(root string, argv []string) []invocation {
 	modules := testplan.GoModuleDirs(root)
-	if len(modules) <= 1 {
+	resolvedRoot := git.ResolveAbs(root)
+	if len(modules) == 0 || (len(modules) == 1 && git.ResolveAbs(modules[0]) == resolvedRoot) {
 		return []invocation{{Argv: argv}}
 	}
-	resolvedRoot := git.ResolveAbs(root)
 	invocations := make([]invocation, 0, len(modules))
 	for _, module := range modules {
 		label := ""
@@ -160,6 +160,13 @@ func probeImpactPackagesForModulesCtx(ctx context.Context, root string, moduleLa
 	if len(moduleLabels) == 0 {
 		moduleLabels = []string{""}
 	}
+	goWorkMode, customReason := config.GoWorkEnvState(root)
+	if goWorkMode == config.GoWorkModeCustom {
+		return nil, customReason, false
+	}
+	if goWorkMode != config.GoWorkModeOff && config.HasValidGoWork(root) {
+		return probeImpactPackagesForGoWorkCtx(ctx, root, moduleLabels, "./...")
+	}
 	packages := []testplan.GoImpactPackage{}
 	for _, label := range moduleLabels {
 		modPkgs, reason, canceled := probeImpactPackagesForPatternCtx(ctx, root, label, "./...")
@@ -176,13 +183,20 @@ func probeImpactPackagesForModulesCtx(ctx context.Context, root string, moduleLa
 
 // probeImpactPackagesForPatternCtx runs offline `go list -deps -test -json` for
 // one module and package pattern (e.g., "./..." or "./internal/reuse") using an
-// isolated scratch go.mod so repository files remain untouched.
+// isolated scratch go.mod or go.work so repository files remain untouched.
 func probeImpactPackagesForPatternCtx(ctx context.Context, root, moduleLabel, pattern string) ([]testplan.GoImpactPackage, string, bool) {
 	if ctx != nil && ctx.Err() != nil {
 		return nil, "canceled before Go list probe", true
 	}
 	if strings.TrimSpace(pattern) == "" {
 		pattern = "./..."
+	}
+	goWorkMode, customReason := config.GoWorkEnvState(root)
+	if goWorkMode == config.GoWorkModeCustom {
+		return nil, customReason, false
+	}
+	if goWorkMode != config.GoWorkModeOff && config.HasValidGoWork(root) {
+		return probeImpactPackagesForGoWorkCtx(ctx, root, []string{moduleLabel}, pattern)
 	}
 	resolvedRoot, err := filepath.EvalSymlinks(root)
 	if err != nil {
@@ -191,7 +205,7 @@ func probeImpactPackagesForPatternCtx(ctx context.Context, root, moduleLabel, pa
 	if abs, absErr := filepath.Abs(resolvedRoot); absErr == nil {
 		resolvedRoot = abs
 	}
-	fields := "Dir,ImportPath,Name,ForTest,Module,Imports,TestImports,XTestImports,Deps,GoFiles,CgoFiles,TestGoFiles,XTestGoFiles,EmbedFiles,TestEmbedFiles,XTestEmbedFiles,IgnoredGoFiles,InvalidGoFiles,Error,DepsErrors"
+	fields := goImpactListFields
 	overrides := map[string]string{
 		"GOTOOLCHAIN": "local", "GOPROXY": "off", "GOSUMDB": "off", "GOVCS": "*:off", "GONOPROXY": "none",
 		"GOENV": "off", "GOWORK": "off", "GOFLAGS": "",
