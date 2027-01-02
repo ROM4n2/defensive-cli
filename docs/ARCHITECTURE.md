@@ -90,14 +90,15 @@ Enforced mechanically on both Linux and Windows by `go test ./tests/architecture
 
 ### Current File-Size Hotspots & Anti-God-File Thresholds
 
-Measured on `main` at `937fdaf` (2027-01-01, after the `run.go` execution-domain split):
+Measured on `main` (2027-01-02, after the Wave 1 hotspot splits on top of `run.go` #155):
 
 | File | Current LOC | Status & Mandatory Split Rule |
 |---|---:|---|
-| `internal/cli/cli.go` | 607 | **HOTSPOT** — Keep command parsers in sibling files (`cli/check_cmd.go`, `cli/run_cmd.go`) when adding flags. |
-| `internal/audit/structure/analyze.go` | 589 | **WATCH** — Isolate new AST checks into sibling files. |
-| `internal/run/resume.go` | 556 | **WATCH** — Do not mix scheduling/scope logic here; `runWithResume` is a ~270-line single function — split shard building from progress settlement on next touch. |
-| `internal/run/impact_run.go` | 544 | **WATCH** — `runWithImpactAndCache` is a ~430-line single use-case; its inline grouped-execution loop (run.go `combineResults`/`timeoutBlocked` pattern) is a dedup candidate against `execution.go` helpers on next touch. |
+| `internal/cli/cli.go` | 193 | **SPLIT DONE (2027-01-02)** — `check_cmd.go` (231), `handoff_cmd.go` (126), `install_cmd.go` (84); `var version` stays in `cli.go`. |
+| `internal/audit/structure/analyze.go` | 288 | **SPLIT DONE (2027-01-02)** — `checks.go` (210) and `tolerance.go` (105). |
+| `internal/run/resume.go` | 293 | **SPLIT DONE (2027-01-02)** — shard types/discovery/output combining live in `resume_shards.go` (275). |
+| `internal/run/impact_run.go` | 286 | **SPLIT DONE (2027-01-02)** — `runFullWithImpactBaseline` and Go impact execution/settlement live in `impact_go_exec.go` (294, reusing `execution.go` helpers). |
+| `internal/run/impact_python.go` | 473 | **WATCH** — do not append new features here; place targeted proof logic in sibling `targeted_proof_python.go`. |
 | `internal/run/run.go` | 470 | **SPLIT DONE (2027-01-01)** — `invocation`, `executeInvocations`, `timeoutBlocked`, `combineResults`, `aggregateResults` live in `run/execution.go` (159 LOC, with the shared `renderModuleOutputs`/`moduleLabel` aggregation helpers); scoped orchestration stays in `run/scope.go`; keep contract types + `Run()` orchestration here and do not regrow past 500. |
 | `internal/config/config.go` | 465 | **WATCH** — Keep `[tests.scopes]` schema decoding in `config/scopes.go`. |
 | `internal/audit/hygiene/hygiene.go` | 399 | Resolved by #78/#79 — rule evaluation, config/ratchet parsing (`config.go`) and patterns (`patterns.go`) are separate files. |
