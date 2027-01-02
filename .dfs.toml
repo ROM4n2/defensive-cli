@@ -143,3 +143,6 @@ cacheable = false
 
 [tests.cache]
 max_full_entries = 8
+# ADR-0008 PR-4/PR-5 pilot: strip undeclared ambient/session env vars from both
+# cache fingerprints and test subprocesses to measure real cross-session drift.
+strict_env = true
